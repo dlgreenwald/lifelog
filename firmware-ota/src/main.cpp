@@ -21,6 +21,8 @@
 #include "i2s_fe.h"
 #include "writer.h"
 #include "upload.h"
+#include "touch_input.h"
+#include "photo_task.h"
 #include "led.h"
 #include "oauth2_client.h"
 #ifdef BUILD_DEVELOPMENT
@@ -146,8 +148,7 @@ static void addKnownNetwork(const char* ssid, const char* password) {
 
 static RisalUI dash(HOSTNAME);
 
-// Task priorities (higher = more important)
-#define PRIO_AUDIO          5
+// Task priorities live in config.h (PRIO_AUDIO / PRIO_PHOTO / PRIO_TOUCH).
 
 // ── Dashboard widget state (bound by pointer) ──────────────────────
 // Settings (editable)
@@ -515,6 +516,9 @@ void setup() {
     esp_log_level_set("AFE_FEED", ESP_LOG_INFO);
     esp_log_level_set("WRITER", ESP_LOG_INFO);
     esp_log_level_set("UPLOAD", ESP_LOG_INFO);
+    esp_log_level_set("TOUCH", ESP_LOG_INFO);
+    esp_log_level_set("CAMERA", ESP_LOG_INFO);
+    esp_log_level_set("PHOTO", ESP_LOG_INFO);
     esp_log_level_set("WIFI", ESP_LOG_INFO);
     esp_log_level_set("ASYNC_TCP", ESP_LOG_ERROR);
     esp_log_level_set("ENERGY", ESP_LOG_INFO);
@@ -605,6 +609,11 @@ void setup() {
     xTaskCreatePinnedToCore(afeFeedTask, "afe_feed", 8192, NULL, PRIO_AUDIO, &feedTaskHandle, 0);
     xTaskCreatePinnedToCore(afeFetchTask, "afe_fetch", 8192, NULL, PRIO_AUDIO, &fetchTaskHandle, 1);
     xTaskCreatePinnedToCore(writerTask, "writer", 49152, NULL, PRIO_AUDIO, &writerTaskHandle, 1);
+
+    // On-demand photo capture + touch input (camera initializes lazily on first
+    // triple-tap — never at boot).
+    photoTaskStart(PRIO_PHOTO, 1);
+    touchInputStart(PRIO_TOUCH, 1);
 
     bootConfirm();
 

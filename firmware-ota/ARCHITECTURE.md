@@ -12,6 +12,8 @@ graph TB
         mic["PDM Mic<br/>(GPIO 42/41)"]
         sd["SD Card<br/>(GPIO 21, SPI 10MHz)"]
         wifi["WiFi<br/>(ESP32-S3)"]
+        touchpad["Touch Pad T1<br/>(GPIO 1)"]
+        camera["OV2640 Camera<br/>(Sense expansion board)"]
     end
 
     subgraph Core0["Core 0"]
@@ -22,7 +24,9 @@ graph TB
         fetch["afeFetchTask<br/>8KB stack, pri=5"]
         writer["writerTask<br/>48KB stack, pri=5"]
         upload["uploadTask<br/>16KB stack, pri=2"]
+        photo["photoTask<br/>16KB stack, pri=2"]
         mon["uploadMonitorTask<br/>12KB stack, pri=1"]
+        touch["touchTask<br/>4KB stack, pri=1"]
         loop["Arduino loop<br/>(OTA + stats)"]
     end
 
@@ -55,6 +59,12 @@ graph TB
     mon -->|"sdDirCache iteration<br/>every 30s"| wifi
     wifi -->|"multipart upload"| server
 
+    touchpad -->|"touchRead()<br/>50Hz poll"| touch
+    touch -->|"adaptive baseline<br/>triple-tap via Button2"| photo
+    photo -->|"cameraInit/capture/deinit<br/>on each tap"| camera
+    photo -->|"whole-file sdMutex lock<br/>64KB chunks"| sd
+    photo -.->|"/photos/photo_<name>.jpg<br/>never enters upload cache"| sd
+
     style Core0 fill:#e8f5e9
     style Core1 fill:#e3f2fd
     style Shared fill:#fff3e0
@@ -62,7 +72,7 @@ graph TB
 ```
 
 > **Core 0** — isolated I2S reads. Keeps DMA off core 1 where SD and WiFi run.
-> **Core 1** — audio processing, SD I/O, and upload monitoring. `uploadMonitorTask` is low-priority (pri=1) and sleeps 30s between cycles.
+> **Core 1** — audio processing, SD I/O, and upload monitoring. `uploadMonitorTask` is low-priority (pri=1) and sleeps 30s between cycles. `photoTask` (pri=2) runs the on-demand camera capture below the audio tasks (pri=5); `touchTask` (pri=1) polls the touch pad via Button2 and stays schedulable during captures.
 
 ## Core Assignment
 
@@ -71,7 +81,7 @@ The dual-core ESP32-S3 is split deliberately:
 | Core | Tasks | Rationale |
 |------|-------|-----------|
 | **Core 0** | `afeFeedTask` only | Isolates I2S DMA reads from SD/WiFi contention. DMA and FSPI share internal bus resources — keeping DMA on a separate core prevents bus conflicts. |
-| **Core 1** | `afeFetchTask`, `writerTask`, `uploadTask`, `uploadMonitorTask`, Arduino `loop()` | All audio processing, file I/O, and network operations run here. `uploadTask` (pri=2) owns all HTTP uploads — never blocks the writer. `uploadMonitorTask` (pri=1) wakes every 30s and handles SD-resident orphan files. |
+| **Core 1** | `afeFetchTask`, `writerTask`, `uploadTask`, `photoTask`, `uploadMonitorTask`, `touchTask`, Arduino `loop()` | All audio processing, file I/O, and network operations run here. `uploadTask` (pri=2) owns all HTTP uploads — never blocks the writer. `photoTask` (pri=2, 16KB stack) is parked on a notification and runs camera init → UXGA JPEG capture → `/photos/` SD save → camera deinit per triple-tap, below the audio tasks (pri=5). `uploadMonitorTask` (pri=1) wakes every 30s and handles SD-resident orphan files. `touchTask` (pri=1, 4KB stack) polls `touchRead(T1)` at 50 Hz through Button2's virtual-button loop with an adaptive baseline (EMA, quiet-window gated, NVS-persisted). |
 
 ```mermaid
 graph TB
@@ -273,6 +283,8 @@ flowchart TB
     G --> H["xTaskCreatePinnedToCore<br/>afe_feed → Core 0"]
     G --> I["xTaskCreatePinnedToCore<br/>afe_fetch → Core 1"]
     G --> J["xTaskCreatePinnedToCore<br/>writer → Core 1"]
+    J --> P["photoTaskStart()<br/>16KB stack, Core 1, pri=2<br/>parked on notification"]
+    P --> T["touchInputStart()<br/>4KB stack, Core 1, pri=1<br/>Button2 loop @50Hz"]
     H --> K["setWriterTaskHandle()"]
     I --> K
     J --> K
@@ -442,6 +454,16 @@ flowchart TB
 - Segments are individual OGG streams (complete with OpusHead + OpusTags + audio + EOS).
 - Deleted after successful upload by `uploadMonitorTask` or `uploadFile()` PSRAM tier.
 
+```
+/photos/
+  photo_<epoch>.jpg    ← triple-tap capture, wall clock valid (epoch > 1.5e9)
+  photo_boot<millis>.jpg ← capture taken before SNTP sync (clock at boot seconds)
+```
+
+- Written by `photoTask` on demand (TOUCH1 triple-tap): camera init → one UXGA JPEG → chunked write under `sdMutex` → camera deinit.
+- Photos are deliberately **not** added to `sdDirCache` — they stay outside the upload pipeline until a future PR wires device-side photo upload.
+- `photoFilename()` falls back to boot-relative names when `time(nullptr)` is not sane (< 1.5e9); SNTP syncs once via RisalDash's server start and is never retried.
+
 ## Dependencies
 
 | Library | Version | Purpose |
@@ -450,6 +472,8 @@ flowchart TB
 | `sh123/esp32_opus` | ^1.0.3 | Opus encoder |
 | `pschatzmann/codec-ogg` | GitHub HEAD | OGG container mux |
 | `espressif/esp-sr` | Commit `4f1b5607` | AFE (NSNET2 + VAD) |
+| `LennartHennigs/Button2` | ^2.5.0 | Touch pad input: virtual-button mode (`setButtonStateFunction` over `touchRead(T1)`), multi-click + long-press detection |
+| `esp32-camera` | bundled with Arduino core (precompiled, linked by default) | OV2640 driver — `esp_camera_init`/`fb_get`/`fb_return`/`deinit`, no `lib_dep` needed |
 
 Linked esp-sr precompiled libraries: `esp_audio_front_end`, `esp_audio_processor`, `dl_lib`, `vadnet`, `nsnet`, `c_speech_features`, `fst`, `hufzip`, `multinet`, `wakenet`
 

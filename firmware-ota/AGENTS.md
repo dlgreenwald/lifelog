@@ -36,7 +36,9 @@ PDM Mic (GPIO42 CLK, GPIO41 DIN)
 | `afe_feed` | 0 | 8192 | 5 | I2S DMA reads → AFE feed |
 | `afe_fetch` | 1 | 8192 | 5 | AFE fetch → VAD → ring buffer |
 | `writer` | 1 | 49152 | 5 | Ring buffer → Opus → SD |
-| `uploader` | 1 | 8192 | 1 | Background HTTP uploads |
+| `uploader` | 1 | 16384 | 2 | Background HTTP uploads |
+| `photo` | 1 | 16384 | 2 | Parked on notification; camera init → UXGA JPEG → `/photos/` save → deinit per triple-tap |
+| `touch` | 1 | 4096 | 1 | Button2 virtual-button loop @50Hz, adaptive `touchRead(T1)` baseline |
 | `loop` (Arduino) | 1 | default | 1 | OTA, stats logging |
 
 **Core 0**: Only `afe_feed` — keeps I2S DMA off core 1 where SD/WiFi run.
@@ -85,6 +87,13 @@ PDM Mic (GPIO42 CLK, GPIO41 DIN)
 | `src/writer.cpp` | Consumer: Opus/OGG encode, SD write, upload queue, upload worker (TAG="WRITER") |
 | `src/upload.cpp` | HTTP multipart upload, file streaming, bulk re-upload (TAG="UPLOAD") |
 | `src/upload.h` | Public: uploadFile(), uploadAllRecordings() |
+| `src/touch_logic.h` | Header-only pure logic: adaptive touch baseline (EMA, outlier reject, quiet gate, rate cap, stuck timeout), trigger decision — natively testable, zero Arduino deps |
+| `src/touch_input.h` | Public: touchInputStart(prio, core) |
+| `src/touch_input.cpp` | TOUCH1 input: Button2 virtual button over touchRead(T1), triple-click → photo request, NVS baseline persistence (TAG="TOUCH") |
+| `src/camera.h` | Public: cameraInit/Deinit, cameraCaptureJpeg, cameraReturnFb |
+| `src/camera.cpp` | OV2640 wrapper: lazy esp_camera_init, UXGA JPEG capture, PSRAM framebuffer, deinit per capture (TAG="CAMERA") |
+| `src/photo_task.h` | Public: photoTaskStart(prio, core), photoRequestCapture(), photoCaptureBusy() |
+| `src/photo_task.cpp` | Capture worker: notify-parked task, camera capture, whole-file sdMutex SD write to /photos/, never enters sdDirCache (TAG="PHOTO") |
 | `src/oauth2_client.cpp` | ESP32 OAuth2 Preferences-backed storage for device flow |
 | `src/oauth2_client.h` | Public: oauth2ClientInit(), oauth2Client() |
 | `src/afe_stubs.h` | Weak stubs for esp-dl/FFT, wakenet, and dl/base symbols not in precompiled libs |
@@ -93,7 +102,8 @@ PDM Mic (GPIO42 CLK, GPIO41 DIN)
 | `lib/lifelog_core/filename.h` | Recording filename generation |
 | `test/mocks.h` | Complete ESP32/FreeRTOS/Arduino/Opus/OGG mock layer |
 | `test/test_agc.h` | Fixed-point AGC unit tests (9 tests — inlined into test_all.cpp) |
-| `test/test_all.cpp` | 87 Unity tests across 13 categories |
+| `test/test_touch.h` | Touch baseline pure-logic tests (12 tests) — header-only SUT, no mocks needed |
+| `test/test_all.cpp` | 93 Unity tests across categories (+ 12 touch-baseline tests in `test/test_touch.h`) |
 | `partitions/partitions_ota.csv` | OTA partition table with model partition |
 
 ## Development Commands
@@ -160,7 +170,7 @@ esptool.py --chip esp32s3 --port /dev/ttyACM1 --baud 921600 \
 ### Tests
 
 ```bash
-pio test -e test                  # Run all 78 native tests
+pio test -e test                  # Run all native tests (93 + 12 touch = 105)
 ```
 
 ### Serial Monitor

@@ -27,6 +27,10 @@
 // 9 RUN_TESTs below find their test_* symbols.
 #include "test_agc.h"
 
+// Pull in touch baseline tests + their SUT (header-only touch_logic.h) so all
+// 10 RUN_TESTs below find their test_* symbols. Pure logic — no mocks needed.
+#include "test_touch.h"
+
 // ═══════════════════════════════════════════════════════════════════
 // Test state — reset each test via setUp()
 // ═══════════════════════════════════════════════════════════════════
@@ -546,6 +550,20 @@ int main() {
     RUN_TEST(test_100ms_guard_skips_rapid_calls);
     RUN_TEST(test_voice_restart_resets_listen_timer);
     RUN_TEST(test_idle_after_listen_clears_immediately);
+
+    // ── Touch Baseline Logic (12 tests — pure header touch_logic.h) ──
+    RUN_TEST(test_baseline_first_sample);
+    RUN_TEST(test_baseline_ema_converges);
+    RUN_TEST(test_baseline_outlier_ignored);
+    RUN_TEST(test_baseline_quiet_gate);
+    RUN_TEST(test_baseline_rate_cap);
+    RUN_TEST(test_touched_detection);
+    RUN_TEST(test_touched_false_above_baseline);
+    RUN_TEST(test_stuck_timeout);
+    RUN_TEST(test_stuck_not_before_timeout);
+    RUN_TEST(test_transition_marks_timestamp);
+    RUN_TEST(test_quiet_starts_at_touch_end);
+    RUN_TEST(test_rebase_resets_state);
 
     UNITY_END();
     return 0;
