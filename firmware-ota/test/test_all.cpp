@@ -28,7 +28,7 @@
 #include "test_agc.h"
 
 // Pull in touch baseline tests + their SUT (header-only touch_logic.h) so all
-// 10 RUN_TESTs below find their test_* symbols. Pure logic — no mocks needed.
+// 12 RUN_TESTs below find their test_* symbols. Pure logic — no mocks needed.
 #include "test_touch.h"
 
 // ═══════════════════════════════════════════════════════════════════
@@ -558,7 +558,7 @@ int main() {
     RUN_TEST(test_baseline_quiet_gate);
     RUN_TEST(test_baseline_rate_cap);
     RUN_TEST(test_touched_detection);
-    RUN_TEST(test_touched_false_above_baseline);
+    RUN_TEST(test_touched_false_below_baseline);
     RUN_TEST(test_stuck_timeout);
     RUN_TEST(test_stuck_not_before_timeout);
     RUN_TEST(test_transition_marks_timestamp);

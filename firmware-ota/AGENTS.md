@@ -56,6 +56,8 @@ PDM Mic (GPIO42 CLK, GPIO41 DIN)
 | `flushDropCount`, `totalSamplesCaptured` | `uint32_t` | Buffer health counters (extern in audio.h) |
 | `ogg_buf` | `uint8_t *` (PSRAM, 16KB) | Deferred SD open — OGG pages buffered until ≥4KB (writer.cpp) |
 | `pages_flushed` | `bool` | True after first SD write; false = still buffering (writer.cpp) |
+| `busy` | `volatile bool` (photo_task.cpp) | Capture-in-progress flag — touch task checks before requesting (photoCaptureBusy) |
+| `photoTaskHandle` | `TaskHandle_t` (photo_task.cpp) | Photo task notify target; photoRequestCapture no-ops if NULL |
 | `uploadQueue` | FreeRTOS queue (depth 8) | `UploadRequest` structs (writer.cpp) |
 
 ### Ring Buffer
@@ -192,6 +194,8 @@ Device creates AP `LifeLog-Setup` on first boot or connection failure. Connect a
 | GPIO 21 | SD CS + LED | **Shared** — LED toggle disabled to avoid bus contention |
 | GPIO 42 | I2S PDM CLK | Sense built-in mic |
 | GPIO 41 | I2S PDM DIN | Sense built-in mic |
+| GPIO 1 | Touch pad T1 | Capacitive input, adaptive baseline (`touch_input.cpp`) |
+| GPIO 10, 39, 40, 13–18, 38, 47, 48 | OV2640 camera bus | Sense expansion board (XCLK/SIOC/SIOD/PCLK/D0–D7/VSYNC/HREF); no PWDN/RESET pin — init/deinit is the power mechanism |
 
 ### Audio Settings
 
@@ -202,7 +206,7 @@ Device creates AP `LifeLog-Setup` on first boot or connection failure. Connect a
 | Opus bitrate | 24 kbps | `AUDIO_OPUS_BITRATE` |
 | VAD pre-cache | 512ms | `vad_delay_ms` in `i2s_fe.cpp` |
 | VAD mode | WebRTC | `vad_model_name = NULL` in `i2s_fe.cpp` |
-| SD SPI clock | 25 MHz | `SD.begin(SD_CS_PIN, SPI, 25000000)` |
+| SD SPI clock | 10 MHz | `SD.begin(SD_CS_PIN, SPI, 10000000)` in `main.cpp` (down from 25 MHz for stability) |
 
 ### Server
 
@@ -232,8 +236,8 @@ Device creates AP `LifeLog-Setup` on first boot or connection failure. Connect a
 ESP-IDF `esp_log.h` — runtime-adjustable per TAG via `esp_log_level_set()` in `setup()`:
 
 - Default: `ESP_LOG_DEBUG` for all TAGs (`"*"`)
-- Explicit overrides: `SD` → DEBUG, `AFE_FEED` → INFO, `WRITER` → INFO, `UPLOAD` → INFO, `WIFI` → INFO, `ASYNC_TCP` → ERROR
-- TAGs: `BOOT`, `WIFI`, `OTA`, `SD`, `AFE_FEED`, `AUDIO`, `WRITER`, `UPLOAD`, `OAUTH`, `ASYNC_TCP`
+- Explicit overrides: `SD` → DEBUG, `AFE_FEED` → INFO, `WRITER` → INFO, `UPLOAD` → INFO, `TOUCH` → INFO, `CAMERA` → INFO, `PHOTO` → INFO, `WIFI` → INFO, `ASYNC_TCP` → ERROR
+- TAGs: `BOOT`, `WIFI`, `OTA`, `SD`, `AFE_FEED`, `AUDIO`, `WRITER`, `UPLOAD`, `TOUCH`, `CAMERA`, `PHOTO`, `OAUTH`, `ASYNC_TCP`
 - Format: `I (12345) AUDIO: message` with ANSI color on Serial
 
 ## Partition Table
@@ -361,12 +365,13 @@ To fix this properly: restructure tests to `#include` the actual `.cpp` files (w
 ### Framework
 
 - **Unity** (throwtheswitch/Unity@^2.5.2) — native platform, no hardware needed
-- **87 tests** across 12 categories (LED state machine + fixed-point AGC added in 2026-Q3)
+- **105 tests** across 13 categories (LED state machine + fixed-point AGC added in 2026-Q3; touch baseline added with the photo-capture feature)
 
 ### Categories
 
 | Category | Tests | Description |
 |---|---|---|
+| Touch baseline | 12 | EMA adaptation, outlier/quiet/rate-cap gates, trigger detection, stuck timeout, touch-end quiet stamp, rebase |
 | WAV header | 13 | RIFF/WAVE magic, fmt chunk, sample rate, data chunk, sizes |
 | Opus Head | 8 | Magic, version, channels, preskip, sample rate, gain, mapping, size |
 | Opus Tags | 5 | Magic, vendor string, tag count, total size |
@@ -438,7 +443,7 @@ pio test -e test
 
 | Script | Steps |
 |---|---|
-| `build.sh` | pio compile → native tests (87 tests) |
+| `build.sh` | pio compile → srmodels pack → native tests (105 tests) |
 
 ## Dependencies
 
@@ -452,6 +457,8 @@ pio test -e test
 | `pschatzmann/codec-ogg` | GitHub HEAD | OGG container mux |
 | `espressif/esp-sr` | Commit `4f1b5607` | Speech recognition (AFE, NSNET2) |
 | `WiFiClientSecure` | — | TLS for server uploads |
+| `LennartHennigs/Button2` | ^2.5.0 | Touch pad input: virtual-button mode, multi-click/long-press detection |
+| `esp32-camera` | bundled with Arduino core | OV2640 driver — precompiled, linked by default, no `lib_dep` |
 
 Linked esp-sr libs: `esp_audio_front_end`, `esp_audio_processor`, `dl_lib`, `vadnet`, `nsnet`, `c_speech_features`, `fst`, `hufzip`, `multinet`, `wakenet`
 

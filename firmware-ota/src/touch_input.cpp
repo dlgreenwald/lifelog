@@ -1,6 +1,6 @@
 // TOUCH1 input: Button2 virtual button over touchRead(T1) with an adaptive
 // baseline (EMA of idle readings, quiet-window gated, rate-capped, persisted
-// to NVS). See src/touch_logic.h for the pure logic and docs/adr/ for the
+// to NVS). See src/touch_logic.h for the pure logic and docs/adr/0002 for the
 // design record. (TAG="TOUCH")
 
 #include "touch_input.h"
@@ -81,7 +81,7 @@ static byte touchStateHandler() {
     // Stuck pad (leaned on / pocket contact): report not touched regardless,
     // and once the pad reads as released again, re-baseline from it.
     if (baseline_stuck(s_baseline, nowMs)) {
-        if ((float)raw >= s_baseline.value - TOUCH_TRIGGER_DELTA * 0.5f) {
+        if ((float)raw <= s_baseline.value + TOUCH_TRIGGER_DELTA * 0.5f) {
             baseline_rebase(s_baseline, (float)raw, nowMs);
             s_consecutiveOutliers = 0;
             ESP_LOGW(TAG, "stuck pad released; re-baselined to %u", raw);
@@ -116,10 +116,11 @@ static byte touchStateHandler() {
     baseline_update(s_baseline, (float)raw, nowMs);
     persistBaseline(nowMs);
 
-    // NOTE polarity: this code assumes a touch LOWERS touchRead() below the
-    // baseline (standard ESP32-S3 touch v2 behaviour). If hardware calibration
-    // (docs/plans/touch-camera-capture.md §3) shows the opposite direction,
-    // invert here: raw = 2 * (uint32_t)s_baseline.value - raw.
+    // Polarity: ESP32-S3 touch sensor v2 reports values that RISE above the
+    // idle baseline on touch (esp32-hal-touch-ng.h: "value rises by given
+    // increment"); baseline_is_touched assumes that direction. The first
+    // hardware calibration run should confirm the delta — if it shows the
+    // opposite, invert here: raw = 2 * value - raw.
     return HIGH;
 }
 

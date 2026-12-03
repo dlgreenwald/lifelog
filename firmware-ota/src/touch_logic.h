@@ -1,10 +1,11 @@
 // Touch baseline pure logic — header-only, no Arduino/FreeRTOS/ESP includes so
 // it compiles both in the firmware build and the native Unity test environment.
 //
-// Polarity is the caller's job: the caller converts touchRead() into a raw
-// value where "below baseline" means pressed, so everything here is
-// polarity-agnostic. Pre-filtering of update samples (judging them idle) is
-// also the caller's job; a defensive outlier guard remains in baseline_update().
+// Polarity: ESP32-S3 touch sensor v2 reports touchRead() values that RISE above
+// the idle baseline when the pad is touched (esp32-hal-touch-ng.h: "Set
+// function to be called if touch pad value rises by given increment";
+// TOUCH_SENSOR_VERSION 2 uses active_thresh = increment above benchmark).
+// All comparisons here assume that direction.
 
 #ifndef TOUCH_LOGIC_H
 #define TOUCH_LOGIC_H
@@ -15,7 +16,7 @@
 // duplicates the same names and values; the #ifndef guards let a config.h (or
 // -D) definition win when both end up in the same translation unit.
 #ifndef TOUCH_TRIGGER_DELTA
-#define TOUCH_TRIGGER_DELTA 200.0f  // distance below baseline counted as a touch
+#define TOUCH_TRIGGER_DELTA 200.0f  // rise above baseline counted as a touch
 #endif
 #ifndef TOUCH_OUTLIER_FACTOR
 #define TOUCH_OUTLIER_FACTOR 2.0f   // idle samples beyond factor*value are rejected
@@ -63,7 +64,7 @@ inline float baseline_update(TouchBaseline &b, float idle_sample, uint32_t nowMs
         return b.value;
     }
     if (b.value > 0.0f && idle_sample > TOUCH_OUTLIER_FACTOR * b.value) {
-        return b.value;  // spike: ignore, never re-baseline from it here
+        return b.value;  // touched-range sample: ignore, never re-baseline from it
     }
     if (nowMs - b.quietSinceMs < (uint32_t)TOUCH_QUIET_MS) {
         return b.value;  // not quiet long enough yet
@@ -86,7 +87,7 @@ inline bool baseline_is_touched(TouchBaseline &b, uint32_t raw, uint32_t nowMs) 
     if (!b.valid) {
         return false;
     }
-    bool touched = (b.value - (float)raw) >= TOUCH_TRIGGER_DELTA;
+    bool touched = ((float)raw - b.value) >= TOUCH_TRIGGER_DELTA;
     if (touched) {
         if (b.touchedSinceMs == 0) {
             b.touchedSinceMs = nowMs;

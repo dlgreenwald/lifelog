@@ -31,14 +31,11 @@
 #define I2S_MIC_DIN  41
 
 // Touch pad T1 (GPIO1, XIAO D0 pad) — multifunction input via Button2.
-// Polarity/trigger delta confirmed by hardware calibration (docs/plans/touch-camera-capture.md).
+// Baseline tuning constants (TOUCH_TRIGGER_DELTA etc.) live in touch_logic.h —
+// the single source, so the native tests exercise the shipped values.
+// TOUCH_TRIGGER_DELTA starts at 200.0f; confirm on the first hardware
+// calibration run (see issue #149).
 #define TOUCH_PAD              T1
-#define TOUCH_TRIGGER_DELTA    200.0f  // distance below baseline counted as a touch
-#define TOUCH_OUTLIER_FACTOR   2.0f    // idle samples beyond factor*value are rejected
-#define TOUCH_QUIET_MS         10000   // baseline adapts only after this much quiet
-#define TOUCH_RATE_CAP_MS      60000   // full EMA step takes >= this long (~1%/min)
-#define TOUCH_ALPHA_MAX        0.05f   // per-update EMA ceiling
-#define TOUCH_STUCK_TIMEOUT_MS 10000   // prolonged contact forces re-baseline
 #define TOUCH_NVS_KEY          "touch_base"
 #define TOUCH_POLL_MS          20      // Button2 loop rate (50 Hz)
 #define TOUCH_DEBOUNCE_MS      35

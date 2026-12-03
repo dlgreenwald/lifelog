@@ -69,10 +69,14 @@ static void photoTask(void *pvParameters) {
         }
 
         uint32_t written = 0;
+        bool writeFailed = false;
         while (written < fb->len) {
             uint32_t chunk = fb->len - written;
             if (chunk > 65536) chunk = 65536;
-            f.write(fb->buf + written, chunk);
+            if (f.write(fb->buf + written, chunk) != chunk) {
+                writeFailed = true;
+                break;
+            }
             written += chunk;
             vTaskDelay(pdMS_TO_TICKS(1));  // yield to avoid watchdog
         }
@@ -80,12 +84,19 @@ static void photoTask(void *pvParameters) {
         f.flush();
         f.close();
         sdGive();
-        ESP_LOGI(TAG, "saved %s (%lu bytes in %lums)", path,
-                 (unsigned long)written, (unsigned long)(millis() - t0));
+        if (writeFailed) {
+            // Truncated JPEG left on SD — caller-inspectable, log-only feedback.
+            ESP_LOGE(TAG, "SD write failed at %lu/%lu bytes: %s",
+                     (unsigned long)written, (unsigned long)fb->len, path);
+        } else {
+            ESP_LOGI(TAG, "saved %s (%lu bytes in %lums)", path,
+                     (unsigned long)written, (unsigned long)(millis() - t0));
+        }
 
         // Deliberately NOT calling sdDirCacheAdd(): photos must stay invisible
-        // to the upload pipeline (uploadAllRecordings enumerates that cache).
-        // Photo upload to server is a separate PR.
+        // to the upload pipeline (uploadAllRecordings enumerates the /lifelog
+        // directory directly, not this cache). Photo upload to server is a
+        // separate PR.
 
         cameraReturnFb(fb);
         cameraDeinit();

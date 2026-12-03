@@ -76,18 +76,18 @@ void test_baseline_rate_cap(void) {
 
 void test_touched_detection(void) {
     TouchBaseline b = seededBaseline();
-    // 1000 - 700 = 300 >= 200 → touched
-    TEST_ASSERT_TRUE(baseline_is_touched(b, 700, 1000));
+    // 1300 - 1000 = 300 >= 200 → touched (S3 v2: touched value RISES)
+    TEST_ASSERT_TRUE(baseline_is_touched(b, 1300, 1000));
     // Boundary: delta exactly TOUCH_TRIGGER_DELTA counts as touched
-    TEST_ASSERT_TRUE(baseline_is_touched(b, 800, 1100));
+    TEST_ASSERT_TRUE(baseline_is_touched(b, 1200, 1100));
     // Below the delta threshold → not touched
-    TEST_ASSERT_FALSE(baseline_is_touched(b, 950, 1200));
+    TEST_ASSERT_FALSE(baseline_is_touched(b, 1050, 1200));
 }
 
-void test_touched_false_above_baseline(void) {
+void test_touched_false_below_baseline(void) {
     TouchBaseline b = seededBaseline();
-    // Raw above the baseline → delta negative → never touched
-    TEST_ASSERT_FALSE(baseline_is_touched(b, 1100, 1000));
+    // Raw below the baseline → delta negative → never touched
+    TEST_ASSERT_FALSE(baseline_is_touched(b, 900, 1000));
     // Idle polls do NOT re-stamp the quiet window (it only starts at a touch
     // end, and stays 0 here since no touch ever began)
     TEST_ASSERT_EQUAL_UINT32(0, b.quietSinceMs);
@@ -97,7 +97,7 @@ void test_touched_false_above_baseline(void) {
 
 void test_stuck_timeout(void) {
     TouchBaseline b = seededBaseline();
-    baseline_is_touched(b, 700, 1000);            // touchedSinceMs = 1000
+    baseline_is_touched(b, 1300, 1000);           // touchedSinceMs = 1000
     // Held: 11000 - 1000 = 10000 >= TOUCH_STUCK_TIMEOUT_MS → stuck
     TEST_ASSERT_TRUE(baseline_stuck(b, 11000));
     TEST_ASSERT_TRUE(baseline_stuck(b, 20000));
@@ -105,7 +105,7 @@ void test_stuck_timeout(void) {
 
 void test_stuck_not_before_timeout(void) {
     TouchBaseline b = seededBaseline();
-    baseline_is_touched(b, 700, 1000);            // touchedSinceMs = 1000
+    baseline_is_touched(b, 1300, 1000);           // touchedSinceMs = 1000
     TEST_ASSERT_FALSE(baseline_stuck(b, 10999));  // 9999 < 10000
     TEST_ASSERT_FALSE(baseline_stuck(b, 1000));   // touch just started
     // A baseline that has never been touched is never stuck
@@ -119,18 +119,18 @@ void test_transition_marks_timestamp(void) {
     TouchBaseline b = seededBaseline();
     TEST_ASSERT_EQUAL_UINT32(0, b.touchedSinceMs);
     // idle→touched transition stamps the touch start
-    TEST_ASSERT_TRUE(baseline_is_touched(b, 700, 5000));
+    TEST_ASSERT_TRUE(baseline_is_touched(b, 1300, 5000));
     TEST_ASSERT_EQUAL_UINT32(5000, b.touchedSinceMs);
     // Still touched later: the start timestamp is NOT overwritten
-    TEST_ASSERT_TRUE(baseline_is_touched(b, 650, 5100));
+    TEST_ASSERT_TRUE(baseline_is_touched(b, 1350, 5100));
     TEST_ASSERT_EQUAL_UINT32(5000, b.touchedSinceMs);
 }
 
 void test_quiet_starts_at_touch_end(void) {
     TouchBaseline b = seededBaseline();  // value=1000, quietSinceMs=0
-    TEST_ASSERT_TRUE(baseline_is_touched(b, 700, 5000));   // touch starts
+    TEST_ASSERT_TRUE(baseline_is_touched(b, 1300, 5000));  // touch starts
     // While touched: quietSinceMs untouched (still 0)
-    TEST_ASSERT_TRUE(baseline_is_touched(b, 700, 5100));
+    TEST_ASSERT_TRUE(baseline_is_touched(b, 1300, 5100));
     TEST_ASSERT_EQUAL_UINT32(0, b.quietSinceMs);
     // Release: touched→idle stamps quietSinceMs at the END of the touch
     TEST_ASSERT_FALSE(baseline_is_touched(b, 1000, 5200));
@@ -143,7 +143,7 @@ void test_quiet_starts_at_touch_end(void) {
 
 void test_rebase_resets_state(void) {
     TouchBaseline b = seededBaseline();
-    TEST_ASSERT_TRUE(baseline_is_touched(b, 700, 5000));   // touch starts
+    TEST_ASSERT_TRUE(baseline_is_touched(b, 1300, 5000));  // touch starts
     // Stuck-pad recovery: caller rebases with the released reading
     baseline_rebase(b, 1000.0f, 20000);
     TEST_ASSERT_EQUAL_FLOAT(1000.0f, b.value);
