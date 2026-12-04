@@ -20,13 +20,7 @@ from lifelog.instant_client import (
     feed_audio as instant_feed_audio,
 )
 from lifelog.instant_client import (
-    mark_fallback as instant_mark_fallback,
-)
-from lifelog.instant_client import (
     open_session as instant_open_session,
-)
-from lifelog.instant_client import (
-    uses_fallback as instant_uses_fallback,
 )
 from lifelog.instant_client import (
     wait_for_event as instant_wait_for_event,
@@ -64,9 +58,12 @@ async def _session_worker(session_id: int) -> None:
     is always the correct one for that audio.
 
     Error handling:
-    - Feed error: reconnect and retry once; if it fails again, fall back to a
-      quick job and stop the instant pipeline for this session.
-    - Transcription timeout (30s): fall back to a quick job, keep processing.
+    - Feed error: reconnect and retry once; if it fails again, stop instant
+      transcription for this session and log.  No quick fallback — utterances
+      stay untranscribed until the finalize (full) pass produces them.
+    - Transcription timeout (30s): retry the wait once; if it still times out,
+      stop instant for the session.  No quick fallback — utterances stay
+      untranscribed until finalize.
     - Queue empty for 300s: close the WebSocket and exit.  A new worker starts
       when the next utterance arrives.
     """
@@ -76,14 +73,18 @@ async def _session_worker(session_id: int) -> None:
         return
     logger.info("session_worker_started", session_id=session_id)
 
+    transcription_timeout = 30.0
+    idle_timeout = 300.0
+    # Once True this worker never touches the WebSocket again: every remaining
+    # item is stored untranscribed and picked up by the finalize pass.
+    instant_stopped = False
+
     try:
         await instant_open_session(session_id)
     except Exception:
         logger.exception("session_worker_ws_open_error", session_id=session_id)
-        return
-
-    transcription_timeout = 30.0
-    idle_timeout = 300.0
+        # Degrade to transcript-at-finalize instead of dropping the queued audio.
+        instant_stopped = True
 
     while True:
         # 1. Wait for next item (with idle timeout so we don't block forever).
@@ -97,7 +98,6 @@ async def _session_worker(session_id: int) -> None:
         utt_id = item["utterance_id"]
         audio_opus = item["audio_opus"]
         utterance_time = item["utterance_timestamp"]
-        language = item.get("language", "auto")
         audio_fn = item.get("audio_filename", "")
         done_event = item["done_event"]
 
@@ -120,92 +120,72 @@ async def _session_worker(session_id: int) -> None:
             queue.task_done()
             continue
 
-        if instant_uses_fallback(session_id):
-            done_event.set()
-            queue.task_done()
-            continue
-
-        # 2. Feed audio.  On failure, reconnect and retry once.
-        feed_error = False
-        try:
-            await instant_feed_audio(session_id, audio_opus)
-        except Exception:  # noqa: BLE001
-            logger.warning(
-                "session_worker_feed_error_retry",
-                session_id=session_id,
-                utterance_id=utt_id,
-            )
-            feed_error = True
-
-        if feed_error:
-            # Reconnect and retry once.
-            try:
-                await instant_close_session(session_id)
-                await instant_open_session(session_id)
-                await instant_feed_audio(session_id, audio_opus)
-                feed_error = False
-            except Exception:
-                logger.exception(
-                    "session_worker_feed_error_giving_up",
-                    session_id=session_id,
-                    utterance_id=utt_id,
-                )
-
-        if feed_error:
-            # Fall back to quick job and stop the instant pipeline.
-            done_event.set()
-            queue.task_done()
-            try:
-                await db.create_session_quick_job(
-                    session_id,
-                    [utt_id],
-                    utterance_time,
-                    utterance_time,
-                    language=language,
-                )
-                instant_mark_fallback(session_id)
-            except Exception:
-                logger.exception(
-                    "session_worker_fallback_error",
-                    session_id=session_id,
-                    utterance_id=utt_id,
-                )
-            await instant_close_session(session_id)
-            _drain_session_queue(session_id)
-            return
-
-        # 3. Wait for transcription result (30s timeout).
-        event = await instant_wait_for_event(session_id, timeout=transcription_timeout)
-
-        # 4. Create DB row with the transcript (or empty if timeout/silent).
+        # 4. Create DB row with the transcript (or empty if degraded/silent).
         segments: list[dict] = []
-        if event is None:
-            logger.warning(
-                "session_worker_transcribe_timeout",
-                session_id=session_id,
-                utterance_id=utt_id,
-            )
-            # Fall back to quick job for this utterance.
+
+        if not instant_stopped:
+            # 2. Feed audio.  On failure, reconnect and retry once.
+            feed_error = False
             try:
-                await db.create_session_quick_job(
-                    session_id,
-                    [utt_id],
-                    utterance_time,
-                    utterance_time,
-                    language=language,
-                )
-            except Exception:
-                logger.exception(
-                    "session_worker_fallback_error",
+                await instant_feed_audio(session_id, audio_opus)
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "session_worker_feed_error_retry",
                     session_id=session_id,
                     utterance_id=utt_id,
                 )
-        elif event.get("is_silent"):
-            # Short/rejected chunk — row gets empty segments.
-            pass
-        else:
-            if event.get("type") == "segment":
-                segments = event.get("segments", [])
+                feed_error = True
+
+            if feed_error:
+                # Reconnect and retry once.
+                try:
+                    await instant_close_session(session_id)
+                    await instant_open_session(session_id)
+                    await instant_feed_audio(session_id, audio_opus)
+                    feed_error = False
+                except Exception:
+                    logger.exception(
+                        "session_worker_feed_error_giving_up",
+                        session_id=session_id,
+                        utterance_id=utt_id,
+                    )
+
+            if feed_error:
+                # Instant is unavailable — stop it for this session.  No quick
+                # fallback: the utterance stays untranscribed until finalize.
+                instant_stopped = True
+                logger.warning(
+                    "session_worker_instant_stopped",
+                    session_id=session_id,
+                    utterance_id=utt_id,
+                    reason="feed_error",
+                )
+                await instant_close_session(session_id)
+            else:
+                # 3. Wait for transcription result (30s timeout, one retry).
+                event = await instant_wait_for_event(
+                    session_id, timeout=transcription_timeout
+                )
+                if event is None:
+                    event = await instant_wait_for_event(
+                        session_id, timeout=transcription_timeout
+                    )
+
+                if event is None:
+                    # No transcript after the retry — stop instant for this
+                    # session and let finalize produce the transcript.
+                    instant_stopped = True
+                    logger.warning(
+                        "session_worker_transcribe_timeout",
+                        session_id=session_id,
+                        utterance_id=utt_id,
+                    )
+                    await instant_close_session(session_id)
+                elif event.get("is_silent"):
+                    # Short/rejected chunk — row gets empty segments.
+                    pass
+                elif event.get("type") == "segment":
+                    segments = event.get("segments", [])
 
         try:
             await db.append_session_utterance(
@@ -385,7 +365,13 @@ async def get_user_secret(user_id: int) -> dict | None:
 
 
 async def process_utterance(user_id: int, utterance_id: int):
-    """Encrypt audio and assign to a session for later quick transcription."""
+    """Encrypt audio and assign to a session for live transcription.
+
+    Late-arrival containment: when the utterance timestamp falls inside an
+    already ended/processed session's window (device upload lag), it is
+    attached to that session and the session is scheduled for re-finalization
+    after a debounce instead of creating a backdated session.
+    """
     start = time.monotonic()
     logger.info("processing_utterance", user_id=user_id, utterance_id=utterance_id)
     # Claim immediately so the worker loop's batch poller doesn't race to claim the same utterance
@@ -431,6 +417,7 @@ async def process_utterance(user_id: int, utterance_id: int):
         if queue_entry
         else datetime.now(UTC).replace(tzinfo=None)
     )
+    audio_filename = audio_filenames[0] if audio_filenames else ""
     active_session = await db.get_active_session(user_id)
     if active_session:
         last_time = await db.get_last_utterance_time(active_session["id"])
@@ -441,10 +428,16 @@ async def process_utterance(user_id: int, utterance_id: int):
         if gap_minutes <= settings.session_gap_minutes:
             session_id = active_session["id"]
         else:
-            if settings.instant_transcribe_enabled:
-                _drain_session_queue(active_session["id"])
-                await instant_close_session(active_session["id"])
-                _session_high_water.pop(active_session["id"], None)
+            # The active session would be left behind — before closing it,
+            # check whether this utterance belongs to an earlier session.
+            if await _attach_late_utterance(
+                user_id, utterance_id, utterance_time, audio_filename
+            ):
+                await complete_utterance(user_id, utterance_id, None)
+                return
+            _drain_session_queue(active_session["id"])
+            await instant_close_session(active_session["id"])
+            _session_high_water.pop(active_session["id"], None)
             await db.end_session(active_session["id"])
             try:
                 await _reprocess_session(active_session)
@@ -452,6 +445,11 @@ async def process_utterance(user_id: int, utterance_id: int):
                 logger.exception("session_queue_error", session_id=active_session["id"])
             session_id = await db.create_session(user_id, utterance_time)
     else:
+        if await _attach_late_utterance(
+            user_id, utterance_id, utterance_time, audio_filename
+        ):
+            await complete_utterance(user_id, utterance_id, None)
+            return
         session_id = await db.create_session(user_id, utterance_time)
 
     # ── Instant transcription: submit to ordered session queue ────────
@@ -460,326 +458,75 @@ async def process_utterance(user_id: int, utterance_id: int):
     # transcript before feeding the next. Out-of-order utterances are dropped.
     # Silent utterances are marked on the item dict; we wait for the result
     # before deciding whether to store the utterance in the session.
-    audio_filename = audio_filenames[0] if audio_filenames else ""
-    if settings.instant_transcribe_enabled:
-        user_settings = await db.get_user_settings(user_id)
-        language = user_settings.get("language", "auto") if user_settings else "auto"
-        audio_opus = b"".join(decrypted_chunks)
-        _submit_to_session_queue(
-            session_id=session_id,
-            user_id=user_id,
-            utterance_id=utterance_id,
-            audio_opus=audio_opus,
-            utterance_timestamp=utterance_time,
-            language=language,
-            audio_filename=audio_filename,
-        )
-        logger.info(
-            "utterance_queued_for_instant",
-            session_id=session_id,
-            utterance_id=utterance_id,
-        )
-        # Fire-and-forget: the session worker owns audio feeding, event draining,
-        # and DB appending.  We do NOT wait here — doing so would block the HTTP
-        # response and hold up the next upload from the device.  The worker sets
-        # done_event after feeding audio (not after transcription), so waiting would
-        # either see is_silent=True before the transcript arrived or hang forever
-        # if the worker exited before setting the event.
-        # The worker handles append_session_utterance / skip-silent internally.
-        await complete_utterance(user_id, utterance_id, None)
-    else:
-        # Non-instant path: store immediately without waiting
-        await db.append_session_utterance(
-            session_id,
-            utterance_id,
-            audio_filename,
-            {},
-            [],
-            utterance_timestamp=utterance_time,
-        )
-        await complete_utterance(user_id, utterance_id, None)
-        logger.info(
-            "utterance_assigned_to_session",
-            user_id=user_id,
-            utterance_id=utterance_id,
-            session_id=session_id,
-            duration_s=time.monotonic() - start,
-        )
+    user_settings = await db.get_user_settings(user_id)
+    language = user_settings.get("language", "auto") if user_settings else "auto"
+    audio_opus = b"".join(decrypted_chunks)
+    _submit_to_session_queue(
+        session_id=session_id,
+        user_id=user_id,
+        utterance_id=utterance_id,
+        audio_opus=audio_opus,
+        utterance_timestamp=utterance_time,
+        language=language,
+        audio_filename=audio_filename,
+    )
+    logger.info(
+        "utterance_queued_for_instant",
+        session_id=session_id,
+        utterance_id=utterance_id,
+    )
+    # Fire-and-forget: the session worker owns audio feeding, event draining,
+    # and DB appending.  We do NOT wait here — doing so would block the HTTP
+    # response and hold up the next upload from the device.  The worker sets
+    # done_event after feeding audio (not after transcription), so waiting would
+    # either see is_silent=True before the transcript arrived or hang forever
+    # if the worker exited before setting the event.
+    # The worker handles append_session_utterance / skip-silent internally.
+    await complete_utterance(user_id, utterance_id, None)
+    logger.info(
+        "utterance_assigned_to_session",
+        user_id=user_id,
+        utterance_id=utterance_id,
+        session_id=session_id,
+        duration_s=time.monotonic() - start,
+    )
 
 
-async def _create_session_quick_jobs() -> None:
-    """Create one quick job per active session, batching utterances for ``quick_window_minutes``.
+async def _attach_late_utterance(
+    user_id: int,
+    utterance_id: int,
+    utterance_time: datetime,
+    audio_filename: str,
+) -> bool:
+    """Attach a late utterance to an ended/processed session whose window contains it.
 
-    Waits at least ``quick_window_minutes`` after the last completed job before
-    creating the next one, so the transcription worker gets adequate audio context
-    for quality ASR output. When the window expires, processes every utterance
-    from the last completion boundary through the newest utterance.
+    The target session is scheduled for re-finalization after
+    ``LATE_ARRIVAL_DEBOUNCE_MINUTES``; the hourly reprocess loop re-queues its
+    full jobs via ``reset_session_for_reprocessing`` once the deadline passes.
+    Returns True when the utterance was attached.
     """
-    sessions = await db.get_active_sessions_with_utterances()
-    for session in sessions:
-        utterances = await db.get_session_all_utterances(session["id"])
-        untranscribed = [
-            u
-            for u in utterances
-            if not u.get("transcript")
-            or not u["transcript"].get("segments")
-            or len(u["transcript"].get("segments", [])) == 0
-        ]
-        if not untranscribed:
-            continue
-
-        existing = await db.get_pending_session_quick_job(session["id"])
-        if existing:
-            logger.debug(
-                "session_has_pending_quick_job",
-                session_id=session["id"],
-                job_id=existing["id"],
-            )
-            continue
-
-        user_settings = await db.get_user_settings(session["user_id"])
-        last_completed = await db.get_latest_completed_quick_job(session["id"])
-
-        if last_completed and last_completed.get("completed_at"):
-            window_floor = last_completed["completed_at"].replace(tzinfo=None)
-            elapsed = (
-                datetime.now(UTC).replace(tzinfo=None) - window_floor
-            ).total_seconds()
-            if elapsed < settings.quick_window_minutes * 60:
-                logger.debug(
-                    "session_quick_job_too_soon",
-                    session_id=session["id"],
-                    elapsed_seconds=round(elapsed, 1),
-                    window_minutes=settings.quick_window_minutes,
-                )
-                continue
-        else:
-            # No prior job: process immediately — nothing to batch with yet
-            window_floor = untranscribed[0]["created_at"].replace(tzinfo=None)
-
-        batched = [
-            u
-            for u in untranscribed
-            if u["created_at"].replace(tzinfo=None) >= window_floor
-        ]
-        if not batched:
-            continue
-
-        utterance_ids = [u["utterance_id"] for u in batched]
-        window_start = window_floor
-        window_end = batched[-1]["created_at"].replace(tzinfo=None)
-        language = user_settings.get("language", "auto")
-        try:
-            await db.create_session_quick_job(
-                session["id"],
-                utterance_ids,
-                window_start,
-                window_end,
-                language=language,
-            )
-            extra = (
-                {"elapsed_seconds": round(elapsed, 1)}
-                if last_completed and last_completed.get("completed_at")
-                else {}
-            )
-            logger.info(
-                "session_quick_job_queued",
-                session_id=session["id"],
-                utterance_count=len(utterance_ids),
-                window_start=window_start.isoformat(),
-                window_end=window_end.isoformat(),
-                **extra,
-            )
-        except Exception:
-            logger.exception("session_quick_job_error", session_id=session["id"])
-
-
-async def _apply_quick_transcripts() -> None:
-    """Apply completed quick jobs: map combined diarized segments back to individual utterances."""
-    jobs = await db.get_completed_quick_jobs()
-    for job in jobs:
-        try:
-            result = job.get("result") or {}
-            if isinstance(result, str):
-                import json
-
-                result = json.loads(result)
-            session_id = result.get("session_id") or job.get("session_id")
-            # Reconstruct from utterance_spans if missing (result overwritten by prior worker run)
-            utterance_ids = result.get("utterance_ids") or []
-            if not utterance_ids:
-                utterance_ids = [
-                    span["utterance_id"]
-                    for span in (result.get("utterance_spans") or [])
-                    if span.get("utterance_id")
-                ]
-            if not utterance_ids:
-                # Legacy per-utterance job: single-utterance path
-                utterance_id = result.get("utterance_id") or job.get("chunk_index")
-                if utterance_id is None:
-                    utterance_id = (result.get("utterances") or [{}])[0].get(
-                        "utterance_id"
-                    )
-                if utterance_id is None:
-                    raise ValueError("quick result has no utterance_id")
-                segments = result.get("segments", [])
-                if not isinstance(segments, list):
-                    raise TypeError("quick result segments is not a list")
-                await db.update_session_utterance_transcript(
-                    job["session_id"], utterance_id, {"segments": segments}
-                )
-                await db.mark_quick_job_applied(job["id"])
-                continue
-            # Session-level job: map combined segments back to individual utterances
-            window_start = job.get("window_start")
-            window_end = job.get("window_end")
-            if window_start and window_end:
-                utterances = await db.get_session_utterances_in_range(
-                    session_id, window_start, window_end
-                )
-            else:
-                utterances = await db.get_session_all_utterances(session_id)
-            utterances = [
-                u for u in utterances if u["utterance_id"] in set(utterance_ids)
-            ]
-            if not utterances:
-                logger.warning("no_utterances_for_quick_job", job_id=job["id"])
-                await db.mark_quick_job_applied(job["id"])
-                continue
-            # Build an utterance → combined-stream-seconds span lookup from
-            # the worker's reported ``utterance_spans``. Each entry declares
-            # where the utterance's audio sits in the concatenated waveform
-            # so a WhisperX segment overlaps exactly one span. We fall back
-            # to the wall-clock offsets only for legacy results that
-            # arrived without the spans field.
-            span_by_utt: dict[int, tuple[float, float]] = {}
-            for span in result.get("utterance_spans") or []:
-                utt_id = span.get("utterance_id")
-                if utt_id is None:
-                    continue
-                try:
-                    sp_start = float(span["start"])
-                    sp_end = float(span["end"])
-                except (KeyError, TypeError, ValueError):
-                    continue
-                span_by_utt[utt_id] = (sp_start, sp_end)
-            # Per-utterance destination buffer; we always write into this
-            # even when the span map is empty.
-            utterance_segments: dict[int, list] = {
-                u["utterance_id"]: [] for u in utterances
-            }
-            all_segments = result.get("segments", []) or []
-            if span_by_utt:
-                # Use a midpoint-overlap rule. Spans never overlap, so a
-                # single pass per segment is sufficient; we still pick
-                # the largest-overlap span to be robust against noise in
-                # the diarizer.
-                for seg in all_segments:
-                    seg_start = float(seg.get("start", 0.0) or 0.0)
-                    seg_end = float(seg.get("end", 0.0) or 0.0)
-                    text = (seg.get("text") or "").strip()
-                    speaker = seg.get("speaker", "SPEAKER_00")
-                    midpoint = (seg_start + seg_end) / 2.0
-                    assigned: int | None = None
-                    best_overlap = -1.0
-                    for utt_id, (sp_start, sp_end) in span_by_utt.items():
-                        if sp_start <= midpoint < sp_end:
-                            overlap = min(seg_end, sp_end) - max(seg_start, sp_start)
-                            if overlap > best_overlap:
-                                best_overlap = overlap
-                                assigned = utt_id
-                    if assigned is None:
-                        # Span map gaps during diarizer drift — drop seg.
-                        continue
-                    utt_start, _ = span_by_utt[assigned]
-                    utterance_segments[assigned].append(
-                        {
-                            "start": max(0.0, seg_start - utt_start),
-                            "end": max(seg_start - utt_start, seg_end - utt_start),
-                            "text": text,
-                            "speaker": speaker,
-                        }
-                    )
-            else:
-                # Legacy wall-clock partition: assign each segment to the
-                # utterance whose [off_start, off_end) bracket still
-                # contains seg_start. Drift from clock skew lands in the
-                # nearest neighbour.
-                offsets: dict[int, float] = {}
-                first_ts = utterances[0]["created_at"].replace(tzinfo=None)
-                for utt in utterances:
-                    offsets[utt["utterance_id"]] = (
-                        utt["created_at"].replace(tzinfo=None) - first_ts
-                    ).total_seconds()
-                for seg in all_segments:
-                    seg_start = seg.get("start", 0.0)
-                    seg_end = seg.get("end", 0.0)
-                    text = seg.get("text", "").strip()
-                    speaker = seg.get("speaker", "SPEAKER_00")
-                    assigned = False
-                    for i, utt in enumerate(utterances):
-                        off_start = offsets[utt["utterance_id"]]
-                        if i + 1 < len(utterances):
-                            off_end = offsets[utterances[i + 1]["utterance_id"]]
-                        else:
-                            # Last utterance: cover rest of combined audio
-                            if i > 0:
-                                prev_end = offsets[utterances[i - 1]["utterance_id"]]
-                                off_end = (
-                                    off_start + (off_start - prev_end)
-                                    if off_start > prev_end
-                                    else 2.0
-                                )
-                            else:
-                                off_end = off_start + 2.0
-                        if off_start <= seg_start < off_end:
-                            utterance_segments[utt["utterance_id"]].append(
-                                {
-                                    "start": seg_start - off_start,
-                                    "end": seg_end - off_start,
-                                    "text": text,
-                                    "speaker": speaker,
-                                }
-                            )
-                            assigned = True
-                            break
-                    if not assigned and utterances:
-                        last = utterances[-1]
-                        off_start = offsets[last["utterance_id"]]
-                        utterance_segments[last["utterance_id"]].append(
-                            {
-                                "start": seg_start - off_start,
-                                "end": seg_end - off_start,
-                                "text": text,
-                                "speaker": speaker,
-                            }
-                        )
-            for utt in utterances:
-                await db.update_session_utterance_transcript(
-                    session_id,
-                    utt["utterance_id"],
-                    {"segments": utterance_segments.get(utt["utterance_id"], [])},
-                )
-            # After applying quick transcript, check for 5-min inactivity
-            ended = await db.check_and_end_inactive_session(session_id)
-            if ended:
-                logger.info("session_ended_on_inactivity", session_id=session_id)
-                try:
-                    await _reprocess_session({"id": session_id})
-                except Exception:
-                    logger.exception(
-                        "inactivity_session_queue_error", session_id=session_id
-                    )
-
-            await db.mark_quick_job_applied(job["id"])
-            logger.info(
-                "quick_job_applied",
-                job_id=job["id"],
-                utterance_count=len(utterances),
-                segment_count=len(all_segments),
-            )
-        except Exception:
-            logger.exception("quick_job_apply_error", job_id=job.get("id"))
+    candidate = await db.get_session_containing_time(user_id, utterance_time)
+    if candidate is None:
+        return False
+    await db.append_session_utterance(
+        candidate["id"],
+        utterance_id,
+        audio_filename,
+        {},
+        [],
+        utterance_timestamp=utterance_time,
+    )
+    due = datetime.now(UTC).replace(tzinfo=None) + timedelta(
+        minutes=settings.late_arrival_debounce_minutes
+    )
+    await db.schedule_session_refinalize(candidate["id"], due)
+    logger.info(
+        "late_utterance_attached",
+        session_id=candidate["id"],
+        utterance_id=utterance_id,
+        refinalize_after=due.isoformat(),
+    )
+    return True
 
 
 def _window_ranges(utterances: list[dict]) -> list[tuple[datetime, datetime]]:
@@ -1352,8 +1099,7 @@ async def _finalize_completed_sessions() -> None:
     2. Pass 2 — per-partition analysis via ``summarize_partition()``.
 
     Pre-filter (Python): skip LLM for solo-speaker recordings shorter than ~2
-    minutes and for single-utterance recordings. Mark as ``not_meaningful`` and
-    store the quick transcript for searchability.
+    minutes and for single-utterance recordings.
     """
     sessions = await db.get_sessions_for_reprocessing()
     for session in sessions:
@@ -1813,7 +1559,7 @@ async def _cleanup_audio() -> None:
 
 
 async def worker_loop():
-    """Poll uploads, apply quick results, and orchestrate full jobs."""
+    """Poll uploads, end idle sessions, and orchestrate full jobs."""
     logger.info("worker_started", poll_interval=POLL_INTERVAL)
     while True:
         try:
@@ -1836,30 +1582,12 @@ async def worker_loop():
                         utterance["user_id"], utterance["utterance_id"], str(exc)
                     )
             try:
-                await _apply_quick_transcripts()
-            except Exception:
-                logger.exception("quick_transcripts_apply_error")
-            if not settings.instant_transcribe_enabled:
-                # Only create quick jobs when instant (per-utterance) transcription is disabled.
-                # When instant is enabled, WebSocket transcription handles per-utterance
-                # transcripts and the finalize path (full WhisperX + diarization) produces
-                # the final quality output at session end.
-                try:
-                    await _create_session_quick_jobs()
-                except Exception:
-                    logger.exception("session_quick_jobs_error")
-            try:
                 for session in await db.get_idle_active_sessions(
                     settings.session_gap_minutes
                 ):
-                    if settings.instant_transcribe_enabled:
-                        _drain_session_queue(session["id"])
-                        await instant_close_session(session["id"])
-                        _session_high_water.pop(session["id"], None)
-                        # Access the module-level set directly for cleanup
-                        import lifelog.instant_client as _ic
-
-                        _ic._session_uses_fallback.discard(session["id"])
+                    _drain_session_queue(session["id"])
+                    await instant_close_session(session["id"])
+                    _session_high_water.pop(session["id"], None)
                     await db.end_session(session["id"])
                     try:
                         await _reprocess_session(session)
@@ -1895,6 +1623,43 @@ async def worker_loop():
         await asyncio.sleep(POLL_INTERVAL)
 
 
+async def _reprocess_due_sessions() -> None:
+    """Reprocess ended sessions needing work + sessions due for refinalization.
+
+    Late-arrival containment: sessions with an expired ``refinalize_after``
+    deadline are reset so their full jobs are re-queued from scratch, folding
+    the late-attached utterances into a fresh transcription + finalize pass.
+    """
+    sessions = await db.get_sessions_for_reprocessing()
+    logger.info(
+        "hourly_reprocess_check",
+        session_count=len(sessions),
+        session_ids=[s["id"] for s in sessions] if sessions else [],
+    )
+    for session in sessions:
+        logger.info(
+            "hourly_reprocess_session_start",
+            session_id=session["id"],
+            user_id=session["user_id"],
+            started=session["started_at"],
+        )
+        try:
+            await _reprocess_session(session)
+        except Exception:
+            logger.exception("session_reprocess_error", session_id=session["id"])
+
+    for session in await db.get_sessions_due_for_refinalize():
+        logger.info(
+            "session_refinalize_due",
+            session_id=session["id"],
+            user_id=session["user_id"],
+        )
+        try:
+            await db.reset_session_for_reprocessing(session["id"])
+        except Exception:
+            logger.exception("session_refinalize_error", session_id=session["id"])
+
+
 async def hourly_reprocess_loop():
     """Run every hour: process ended sessions that need LLM summarization."""
     interval = settings.hourly_reprocess_interval_minutes * 60
@@ -1907,25 +1672,7 @@ async def hourly_reprocess_loop():
         await asyncio.sleep(interval)
 
         try:
-            sessions = await db.get_sessions_for_reprocessing()
-            logger.info(
-                "hourly_reprocess_check",
-                session_count=len(sessions),
-                session_ids=[s["id"] for s in sessions] if sessions else [],
-            )
-            for session in sessions:
-                logger.info(
-                    "hourly_reprocess_session_start",
-                    session_id=session["id"],
-                    user_id=session["user_id"],
-                    started=session["started_at"],
-                )
-                try:
-                    await _reprocess_session(session)
-                except Exception:
-                    logger.exception(
-                        "session_reprocess_error", session_id=session["id"]
-                    )
+            await _reprocess_due_sessions()
         except Exception:
             logger.exception("hourly_reprocess_loop_error")
 

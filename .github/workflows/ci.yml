@@ -8,7 +8,6 @@ on:
 #
 #   detect-changes
 #   ├── server             (runs ./server/build.sh)
-#   ├── diarization        (runs ./diarization/build.sh)
 #   ├── speaker-id         (runs ./speaker-id/build.sh)
 #   ├── transcription-worker (runs ./transcription-worker/build.sh)
 #   ├── dashboard          (npm ci / tsc / vitest)
@@ -20,7 +19,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       server: ${{ steps.filter.outputs.server }}
-      diarization: ${{ steps.filter.outputs.diarization }}
       speaker-id: ${{ steps.filter.outputs.speaker-id }}
       transcription-worker: ${{ steps.filter.outputs.transcription-worker }}
       dashboard: ${{ steps.filter.outputs.dashboard }}
@@ -35,8 +33,6 @@ jobs:
           filters: |
             server:
               - 'server/**'
-            diarization:
-              - 'diarization/**'
             speaker-id:
               - 'speaker-id/**'
             transcription-worker:
@@ -54,7 +50,6 @@ jobs:
               - 'README.md'
             python-source:
               - 'server/**'
-              - 'diarization/**'
               - 'speaker-id/**'
               - 'transcription-worker/**'
               - 'dashboard/**'
@@ -81,29 +76,6 @@ jobs:
       - name: Run build
         run: ./build.sh
         working-directory: ./server
-
-  diarization:
-    needs: detect-changes
-    if: |
-      needs.detect-changes.outputs.ci-config == 'true' ||
-      needs.detect-changes.outputs.diarization == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: '3.11'
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v7
-        with:
-          enable-cache: true
-
-      - name: Run build
-        run: ./build.sh
-        working-directory: ./diarization
 
   speaker-id:
     needs: detect-changes

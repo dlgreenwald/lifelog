@@ -65,26 +65,10 @@ def concatenate_segments(
 ) -> tuple[np.ndarray, int]:
     """Decode segments and place them at their relative timestamps.
 
-    Returns the assembled waveform and the detected sample rate. For
-    callers that also need per-utterance offsets/lengths (so the result
-    segments can be mapped back to the right utterance on the server),
-    use ``concatenate_segments_with_spans`` instead.
-    """
-    waveform, sample_rate, _ = concatenate_segments_with_spans(
-        audio_segments, timestamps
-    )
-    return waveform, sample_rate
-
-
-def concatenate_segments_with_spans(
-    audio_segments: list[bytes], timestamps: list[str]
-) -> tuple[np.ndarray, int, list[tuple[float, float]]]:
-    """Assemble per-utterance audio and emit combined-stream spans.
-
-    The third return value is a list of ``(start_seconds, end_seconds)``
-    tuples in the same order as ``audio_segments``/``timestamps``. The
-    server uses these spans to map WhisperX segments back to the right
-    utterance — independent of timestamp drift on either end.
+    Returns the assembled waveform and the detected sample rate. Segments
+    start at 0.0 in the returned waveform's timebase; the server maps the
+    result back onto the session by adding the job's window offset
+    (see ``asr`` module docstring for the timestamp convention).
     """
     if not audio_segments or not timestamps:
         raise ValueError("audio segments and timestamps are required")
@@ -96,33 +80,23 @@ def concatenate_segments_with_spans(
         raise ValueError("audio segments have different sample rates")
     start_time = _timestamp(timestamps[0])
     placements = []
-    spans: list[tuple[float, float]] = []
     total_samples = 0
-    for samples, _ in decoded:
-        sample_offset = (
-            _timestamp(timestamps[len(placements)]) - start_time
-        ).total_seconds()
+    for index, (samples, _) in enumerate(decoded):
+        sample_offset = (_timestamp(timestamps[index]) - start_time).total_seconds()
         offset = max(0.0, sample_offset)
         begin = round(offset * sample_rate)
         placements.append((begin, samples))
-        end_samples = begin + len(samples)
-        spans.append(
-            (
-                begin / sample_rate,
-                end_samples / sample_rate if end_samples > 0 else 0.0,
-            )
-        )
-        total_samples = max(total_samples, end_samples)
+        total_samples = max(total_samples, begin + len(samples))
     if total_samples <= 0:
         raise ValueError("decoded audio contains no samples")
     output = np.zeros(total_samples, dtype=np.float32)
     for begin, samples in placements:
         output[begin : begin + len(samples)] = samples
-    return output, sample_rate, spans
+    return output, sample_rate
 
 
 def waveform_to_numpy(waveform: np.ndarray) -> np.ndarray:
-    """Normalize a waveform to WhisperX's one-dimensional float32 format."""
+    """Normalize a waveform to a one-dimensional float32 array."""
     array = np.asarray(waveform)
     if array.ndim == 0:
         array = array.reshape(1)

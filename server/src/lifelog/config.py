@@ -60,16 +60,15 @@ class Settings(BaseSettings):
     encryption_secret: str = ""
     verify_audio_writes: bool = False
     reprocess_chunk_minutes: int = 10
-    quick_window_minutes: int = 5
     transcription_worker_poll_interval: int = 5
 
-    # Instant (per-utterance) transcription via WebSocket to transcription-worker
-    instant_transcribe_enabled: bool = True
-    transcription_worker_url: str = "http://transcription-worker:9000"
-    # Minimum audio duration (seconds) required before feeding to Whisper via instant pipeline.
-    # Short utterances are hallucination-prone. The finalize path (full WhisperX + diarization)
-    # still processes all utterances regardless of this setting.
-    instant_min_utterance_duration_seconds: float = 1.5
+    # Instant (per-utterance) transcription via WebSocket to transcription-live
+    transcription_live_url: str = "http://transcription-live:9000"
+
+    # Late-arrival containment: after attaching a late utterance to an ended
+    # session, wait this many minutes before re-finalizing that session, so a
+    # burst of late utterances is folded into a single re-processing pass.
+    late_arrival_debounce_minutes: float = 10.0
 
     class Config:
         env_file = ".env"
