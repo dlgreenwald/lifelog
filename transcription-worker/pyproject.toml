@@ -79,6 +79,11 @@ ignore = ["BLE001", "S110", "S112"]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.metadata]
+# The NeMo pin is a direct git+https reference; hatchling refuses PEP 508
+# direct references in project.dependencies without this.
+allow-direct-references = true
+
 [tool.hatch.build.targets.wheel]
 # Source files live at the project root (not under src/<pkg>). Pick
 # them up explicitly so hatchling doesn't refuse to ship a wheel;

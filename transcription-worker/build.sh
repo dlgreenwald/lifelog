@@ -17,7 +17,9 @@ if ! command -v uv >/dev/null 2>&1; then
 fi
 if [ ! -x "$VENV/bin/python" ]; then
     echo "[setup] Creating $VENV and installing dev dependencies..."
-    uv venv "$VENV"
+    # Pin the interpreter to 3.12 (the version the containers run) instead
+    # of whatever uv finds newest on the host; CI runners ship 3.14.
+    uv venv --python 3.12 "$VENV"
     uv pip install -e ".[dev]" --quiet
 fi
 
