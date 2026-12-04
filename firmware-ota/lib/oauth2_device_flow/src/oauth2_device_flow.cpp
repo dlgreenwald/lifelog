@@ -413,24 +413,20 @@ void OAuth2DeviceFlow::pollingTaskEntry(void* param) {
     static_cast<OAuth2DeviceFlow*>(param)->pollingTaskLoop();
 }
 
-// Polling task stack in PSRAM: TLS token-refresh handshakes run in this task
-// (HWM ~6KB of 8192). Frees 8KB of internal DRAM — writer-task precedent.
-// The task is created at most once per boot (idle/suspend cycles reuse it),
-// so a single static stack/TCB pair is safe.
+// Polling task uses an INTERNAL stack: it persists refreshed tokens to NVS,
+// and any task that initiates spi_flash (NVS writes) must have an internal
+// stack — IDF asserts esp_task_stack_is_sane_cache_disabled() and crashes
+// otherwise (seen: refresh → saveTokens → NVS commit → assert → crash loop).
 bool OAuth2DeviceFlow::createPollingTask() {
 #ifndef OAUTH2_TESTING
-    if (!s_pollStack) {
-        s_pollStack = (StackType_t *)heap_caps_malloc(OAUTH2_POLL_STACK_SIZE,
-                                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    }
-    if (!s_pollStack) {
-        ESP_LOGE(TAG, "oauth2_poll PSRAM stack allocation failed");
+    TaskHandle_t h = NULL;
+    if (xTaskCreatePinnedToCore(pollingTaskEntry, "oauth2_poll", OAUTH2_POLL_STACK_SIZE,
+                                this, 2, &h, 1) != pdPASS) {
+        ESP_LOGE(TAG, "oauth2_poll task creation failed");
         return false;
     }
-    _pollingTaskHandle = xTaskCreateStaticPinnedToCore(pollingTaskEntry, "oauth2_poll",
-                                                       OAUTH2_POLL_STACK_SIZE, this, 2,
-                                                       s_pollStack, &s_pollTCB, 1);
-    return _pollingTaskHandle != NULL;
+    _pollingTaskHandle = h;
+    return h != NULL;
 #else
     return false;  // test mode: no task is created
 #endif

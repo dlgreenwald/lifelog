@@ -40,6 +40,7 @@ PDM Mic (GPIO42 CLK, GPIO41 DIN)
 | `uploadMon` | 1 | 12288 in **PSRAM** (xTaskCreateStatic) | 1 | 30s orphan cycle: audio entries then photos. HWM ~2KB |
 | `photo` | 1 | 8192 | 2 | Parked on notification; camera init → UXGA JPEG → `/photos/` save → deinit per triple-tap. Stack kept small — internal RAM must stay ≥16KB contiguous for cam_hal DMA |
 | `touch` | 1 | 3072 | 1 | Button2 virtual-button loop @50Hz, adaptive `touchRead(T1)` baseline |
+| `oauth2_poll` | 1 | 8192 internal | 2 | Token refresh lifecycle. **Internal stack is required** — it persists tokens to NVS (spi_flash); see pitfall 9 |
 | `loop` (Arduino) | 1 | default | 1 | OTA, stats logging |
 
 **Core 0**: Only `afe_feed` — keeps I2S DMA off core 1 where SD/WiFi run.
@@ -474,3 +475,4 @@ Linked esp-sr libs: `esp_audio_front_end`, `esp_audio_processor`, `dl_lib`, `vad
 6. **OTA protocol**: `platformio.ini` defaults to `esptool`. USB flash requires `esptool.py` directly with correct offsets (0x0, 0x8000, 0x10000, 0x610000).
 7. **Model partition not SPIFFS**: Despite `data, spiffs` type, it's memory-mapped raw binary. Don't use SPIFFS API.
 8. **esp-sr headers: framework stubs shadow libdeps**: the Arduino framework ships example-stub `espressif__esp-sr` headers (no `WAKENET_COEFF`); the real headers live per-env under `.pio/libdeps/<env>/esp-sr/`. Each env's `build_flags` must carry its OWN `-I.pio/libdeps/<env>/esp-sr/...` lines — a hardcoded base-env path silently misses in other envs (fresh dev-env checkouts failed on `WAKENET_COEFF` until the dev env got explicit flags). esp-sr is pinned to a commit SHA, not `#v2.0.0` — the upstream tag moved and a fresh clone once pulled a rewritten `library.json`.
+9. **PSRAM-stacked tasks must never initiate spi_flash**: with flash caches disabled (any NVS commit, OTA/partition write), a PSRAM stack is unreadable — IDF asserts `esp_task_stack_is_sane_cache_disabled()` and crashes (seen: oauth2_poll refresh → saveTokens → NVS commit → assert → crash loop). Rule: only tasks with INTERNAL stacks may call NVS/spi_flash APIs. PSRAM-stacked today: writer (SD-card SPI only — safe, SD writes don't disable caches), uploader, uploadMonitor (token rotation is owned by oauth2_poll, never refreshed in their context). oauth2_poll uses an internal stack deliberately.
