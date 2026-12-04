@@ -49,12 +49,19 @@ async def test_get_day_recordings():
 @pytest.mark.asyncio
 async def test_get_recording_detail():
     """Recording detail endpoint returns full recording data."""
+    from datetime import datetime
+
     fake_recording = {
         "id": 1,
-        "timestamp": "2024-01-15T10:00:00",
+        "timestamp": datetime(2024, 1, 15, 10, 0, 0),
         "summary": "Morning chat",
         "speakers": [{"name": "Alice", "text": "Hi"}],
         "todos": [],
+        "session_id": None,
+        "audio_range_start": None,
+        "audio_range_end": None,
+        "session_ended_at": None,
+        "speaker_segments": None,
     }
 
     app = _app_with_mocks()
@@ -71,6 +78,11 @@ async def test_get_recording_detail():
             "lifelog.routes.dashboard.get_recording",
             new_callable=AsyncMock,
             return_value=fake_recording,
+        ),
+        patch(
+            "lifelog.routes.dashboard.get_photos_for_recording",
+            new_callable=AsyncMock,
+            return_value=[],
         ),
         patch("lifelog.database.pool", mock_pool),
     ):
@@ -581,3 +593,61 @@ async def test_end_session_forbidden():
         response = client.post("/sessions/42/end")
 
     assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_get_recording_detail_includes_photos():
+    """Recording detail embeds photo metadata from the recording's time window."""
+    from datetime import datetime
+
+    fake_recording = {
+        "id": 1,
+        "timestamp": datetime(2024, 1, 15, 10, 0, 0),
+        "session_id": 7,
+        "audio_range_start": None,
+        "audio_range_end": None,
+        "session_ended_at": datetime(2024, 1, 15, 11, 0, 0),
+        "summary": "Morning chat",
+        "speaker_segments": None,
+    }
+    fake_photos = [
+        {
+            "id": 9,
+            "captured_at": datetime(2024, 1, 15, 10, 5, 0),
+            "content_type": "image/jpeg",
+        }
+    ]
+
+    app = _app_with_mocks()
+
+    with (
+        patch(
+            "lifelog.routes.dashboard.get_recording",
+            new_callable=AsyncMock,
+            return_value=fake_recording,
+        ),
+        patch(
+            "lifelog.routes.dashboard.get_photos_for_recording",
+            new_callable=AsyncMock,
+            return_value=fake_photos,
+        ) as mock_photos,
+    ):
+        client = TestClient(app)
+        response = client.get("/recording/1")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["photos"] == [
+        {
+            "id": 9,
+            "uri": "/api/v1/photos/9",
+            "captured_at": "2024-01-15T10:05:00",
+            "content_type": "image/jpeg",
+        }
+    ]
+    # Window = audio_range fallback chain: recording timestamp → session end.
+    assert mock_photos.call_args.args[0] == 1  # user_id
+    assert mock_photos.call_args.args[1] == 1  # recording_id
+    assert mock_photos.call_args.args[2] == 7  # session_id
+    assert mock_photos.call_args.args[3] == datetime(2024, 1, 15, 10, 0, 0)
+    assert mock_photos.call_args.args[4] == datetime(2024, 1, 15, 11, 0, 0)

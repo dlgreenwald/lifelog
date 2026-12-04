@@ -7,6 +7,8 @@ from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
+from lifelog.config import settings
+
 
 class AudioEncryption:
     """Encrypt/decrypt audio files with per-user keys."""
@@ -85,6 +87,29 @@ class AudioEncryption:
             return False
 
 
-from lifelog.config import settings
+class PhotoEncryption(AudioEncryption):
+    """Photo variant of the per-user encrypted file store.
+
+    Same key derivation and filename scheme as audio, but a separate
+    on-disk directory so photo lifecycle can differ from audio retention.
+    """
+
+    def __init__(self):
+        self.storage_path = settings.photos_storage_path
+        os.makedirs(self.storage_path, exist_ok=True)
+
+    def encrypt_photo(self, data: bytes, user_secret: str, salt: bytes) -> str:
+        """Encrypt a photo file and save to disk. Returns encrypted filename."""
+        return self.encrypt_audio(data, user_secret, salt)
+
+    def decrypt_photo(self, filename: str, user_secret: str, salt: bytes) -> bytes:
+        """Decrypt a photo file from disk."""
+        return self.decrypt_audio(filename, user_secret, salt)
+
+    def delete_photo(self, filename: str) -> bool:
+        """Delete an encrypted photo file from disk. Returns True if deleted."""
+        return self.delete_audio(filename)
+
 
 audio_crypto = AudioEncryption()
+photo_crypto = PhotoEncryption()

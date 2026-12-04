@@ -1,0 +1,195 @@
+import hashlib
+import time
+from datetime import UTC, datetime
+
+import structlog
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, UploadFile
+from fastapi.responses import Response, StreamingResponse
+
+from lifelog.auth import validate_oidc_token
+from lifelog.crypto import photo_crypto
+from lifelog.database import (
+    get_photo,
+    get_photo_by_hash,
+    get_photos_in_range,
+    save_photo,
+)
+from lifelog.routes.upload import validate_upload_auth
+
+logger = structlog.get_logger()
+
+router = APIRouter()
+
+# Maximum photo size: 10 MB (matches the audio chunk cap)
+MAX_PHOTO_SIZE = 10 * 1024 * 1024
+
+# Device/phone clock may run slightly ahead of the server; tolerate this much.
+FUTURE_TOLERANCE_SECONDS = 300
+
+# Private browser caching only — shared/proxy caches must not store (per-user
+# encrypted content behind Authorization headers).
+PHOTO_CACHE_CONTROL = "private, max-age=86400"
+
+
+def _current_epoch() -> int:
+    """Current epoch seconds.  Mock this in tests."""
+    return int(time.time())
+
+
+def _epoch_to_naive_utc(epoch: int) -> datetime:
+    """Convert epoch seconds to naive UTC, matching the recorded_at convention."""
+    return datetime.fromtimestamp(epoch, tz=UTC).replace(tzinfo=None)
+
+
+def _sniff_content_type(data: bytes) -> str | None:
+    """Return the MIME type for supported image formats via magic bytes, else None."""
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if len(data) >= 12 and data[4:8] == b"ftyp":
+        brand = data[8:12]
+        if brand in (b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1"):
+            return "image/heic"
+        if brand in (b"avif", b"avis"):
+            return "image/avif"
+    return None
+
+
+def _validate_captured_at(captured_at: int) -> datetime:
+    """Reject non-positive or far-future timestamps; accept the past permissively."""
+    if captured_at <= 0:
+        raise HTTPException(
+            status_code=422, detail="captured_at must be a positive epoch"
+        )
+    if captured_at > _current_epoch() + FUTURE_TOLERANCE_SECONDS:
+        raise HTTPException(status_code=422, detail="captured_at is in the future")
+    return _epoch_to_naive_utc(captured_at)
+
+
+def _etag_matches(header_value: str | None, etag: str) -> bool:
+    """RFC 7232 If-None-Match comparison against a strong ETag."""
+    if not header_value:
+        return False
+    for candidate in header_value.split(","):
+        candidate = candidate.strip().removeprefix("W/")
+        if candidate.strip('"') == etag:
+            return True
+    return False
+
+
+@router.post("/photos")
+async def upload_photo(
+    file: UploadFile,
+    captured_at: int = Form(...),
+    user: dict = Depends(validate_upload_auth),
+):
+    """Accept an image captured by the device (or a phone client).
+
+    Photos are stored encrypted, deduplicated on content hash, and are
+    associated with recordings at read time by ``captured_at`` falling
+    inside a recording's time window — no worker involvement.
+    """
+    data = await file.read()
+    if len(data) > MAX_PHOTO_SIZE:
+        raise HTTPException(status_code=413, detail="Photo too large")
+
+    content_type = _sniff_content_type(data)
+    if content_type is None:
+        raise HTTPException(status_code=415, detail="Unsupported image format")
+
+    captured = _validate_captured_at(captured_at)
+    sha256_hex = hashlib.sha256(data).hexdigest()
+    user_id = user["id"]
+
+    logger.info(
+        "photo_upload",
+        user_id=user_id,
+        size_bytes=len(data),
+        content_type=content_type,
+        captured_at=captured_at,
+    )
+
+    # Skip the encrypt/file write when this exact photo already exists
+    existing = await get_photo_by_hash(user_id, sha256_hex)
+    if existing:
+        return {
+            "status": "ok",
+            "photo_id": existing["id"],
+            "duplicate": True,
+        }
+
+    filename = photo_crypto.encrypt_photo(
+        data, user["encryption_secret"], bytes(user["key_salt"])
+    )
+    result = await save_photo(user_id, captured, filename, content_type, sha256_hex)
+    return {
+        "status": "ok",
+        "photo_id": result["id"],
+        "duplicate": result["duplicate"],
+    }
+
+
+@router.get("/photos")
+async def list_photos(
+    start: int,
+    end: int,
+    user: dict = Depends(validate_oidc_token),
+):
+    """List photo metadata for photos captured in [start, end) epoch seconds."""
+    if end <= start:
+        raise HTTPException(status_code=422, detail="end must be after start")
+    photos = await get_photos_in_range(
+        user["id"], _epoch_to_naive_utc(start), _epoch_to_naive_utc(end)
+    )
+    return {
+        "photos": [
+            {
+                "id": p["id"],
+                "uri": f"/api/v1/photos/{p['id']}",
+                "captured_at": p["captured_at"].isoformat(),
+                "content_type": p["content_type"],
+            }
+            for p in photos
+        ]
+    }
+
+
+@router.get("/photos/{photo_id}")
+async def get_photo_bytes(
+    photo_id: int,
+    request: Request,
+    user: dict = Depends(validate_oidc_token),
+):
+    """Stream a decrypted photo, with private-cache headers and ETag revalidation."""
+    photo = await get_photo(user["id"], photo_id)
+    if not photo:
+        raise HTTPException(status_code=404, detail="Photo not found")
+
+    etag = photo["sha256"]
+    if _etag_matches(request.headers.get("if-none-match"), etag):
+        return Response(
+            status_code=304,
+            headers={"ETag": f'"{etag}"', "Cache-Control": PHOTO_CACHE_CONTROL},
+        )
+
+    try:
+        data = photo_crypto.decrypt_photo(
+            photo["photo_filename"], user["encryption_secret"], bytes(user["key_salt"])
+        )
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid photo filename")
+    except OSError:
+        raise HTTPException(status_code=404, detail="Photo file missing")
+
+    return StreamingResponse(
+        iter([data]),
+        media_type=photo["content_type"],
+        headers={
+            "Content-Disposition": f'inline; filename="photo-{photo_id}"',
+            "Cache-Control": PHOTO_CACHE_CONTROL,
+            "ETag": f'"{etag}"',
+        },
+    )
