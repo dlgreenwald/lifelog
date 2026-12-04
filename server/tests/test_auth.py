@@ -204,3 +204,139 @@ async def test_rejects_http_jwks_uri():
         MockClient.return_value.get.return_value = mock_resp
         with pytest.raises(ValueError, match="HTTPS"):
             _get_jwk_client("https://auth.test.com")
+
+
+def _auth_settings_mock(trusted=""):
+    mock = MagicMock()
+    mock.oidc_client_id = "test-client"
+    mock.oidc_issuer_url = "https://auth.test.com"
+    mock.oidc_trusted_issuers = trusted
+    return mock
+
+
+@pytest.mark.asyncio
+async def test_bearer_token_garbage_returns_401():
+    """Non-JWT bearer token returns 401 without any JWKS fetch."""
+    from lifelog.auth import validate_bearer_token
+
+    with (
+        patch("lifelog.auth._get_jwk_client") as mock_jwks,
+        patch("lifelog.auth.settings", _auth_settings_mock()),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await validate_bearer_token("garbage")
+
+    assert exc_info.value.status_code == 401
+    mock_jwks.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_bearer_token_untrusted_issuer_rejected_before_fetch():
+    """Token with an issuer outside the whitelist is rejected with no network call."""
+    import jwt as pyjwt
+
+    from lifelog.auth import validate_bearer_token
+
+    token = pyjwt.encode(
+        {"iss": "https://evil.example.com", "sub": "attacker"},
+        "0123456789abcdef0123456789abcdef",
+        algorithm="HS256",
+    )
+
+    with (
+        patch("lifelog.auth._get_jwk_client") as mock_jwks,
+        patch("lifelog.auth.settings", _auth_settings_mock()),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await validate_bearer_token(token)
+
+    assert exc_info.value.status_code == 401
+    assert exc_info.value.detail == "Invalid issuer"
+    mock_jwks.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_bearer_token_unknown_kid_returns_401():
+    """JWKS lookup failure (e.g. unknown kid) returns 401, not 500."""
+    import jwt as pyjwt
+
+    from lifelog.auth import validate_bearer_token
+
+    token = pyjwt.encode(
+        {"iss": "https://auth.test.com", "sub": "u"},
+        "0123456789abcdef0123456789abcdef",
+        algorithm="HS256",
+    )
+
+    with (
+        patch(
+            "lifelog.auth._get_jwk_client",
+            side_effect=pyjwt.PyJWKClientError("no matching key"),
+        ),
+        patch("lifelog.auth.settings", _auth_settings_mock()),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await validate_bearer_token(token)
+
+    assert exc_info.value.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_validate_oidc_token_garbage_returns_401():
+    """Non-JWT dashboard token returns 401 without any JWKS fetch."""
+    from lifelog.auth import validate_oidc_token
+
+    mock_token = MagicMock()
+    mock_token.credentials = "garbage"
+
+    with (
+        patch("lifelog.auth._get_jwk_client") as mock_jwks,
+        patch("lifelog.auth.settings", _auth_settings_mock()),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await validate_oidc_token(token=mock_token)
+
+    assert exc_info.value.status_code == 401
+    mock_jwks.assert_not_called()
+
+
+def test_trusted_issuers_parsing():
+    """Whitelist = configured issuer + comma-separated extras, deduped/normalized."""
+    from lifelog.auth import _trusted_issuers
+
+    with patch(
+        "lifelog.auth.settings",
+        _auth_settings_mock(
+            "https://a.example.com, https://auth.test.com ,,https://b.example.com/"
+        ),
+    ) as mock_settings:
+        mock_settings.oidc_issuer_url = "https://auth.test.com/"
+        assert _trusted_issuers() == [
+            "https://auth.test.com",
+            "https://a.example.com",
+            "https://b.example.com",
+        ]
+
+
+def test_trusted_issuers_list_setting():
+    """A list-typed trusted issuers setting is accepted as-is."""
+    from lifelog.auth import _trusted_issuers
+
+    with patch(
+        "lifelog.auth.settings", _auth_settings_mock(["https://other.example.com"])
+    ):
+        assert _trusted_issuers() == [
+            "https://auth.test.com",
+            "https://other.example.com",
+        ]
+
+
+def test_trusted_issuers_empty_rejects_everything():
+    """No configured issuer and no whitelist = no JWT issuer is trusted."""
+    from lifelog.auth import _trusted_issuers
+
+    mock = MagicMock()
+    mock.oidc_issuer_url = ""
+    mock.oidc_trusted_issuers = ""
+    with patch("lifelog.auth.settings", mock):
+        assert _trusted_issuers() == []

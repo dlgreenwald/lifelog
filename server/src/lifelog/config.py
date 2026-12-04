@@ -14,6 +14,11 @@ class Settings(BaseSettings):
     oidc_issuer_url: str = ""
     oidc_client_id: str = ""
     oidc_simulator_client_id: str = ""
+    # Comma-separated list of additional trusted OIDC issuer URLs.  Tokens
+    # whose `iss` is not in (oidc_issuer_url + this list) are rejected with
+    # 401 before any discovery/JWKS network fetch.  Empty = only
+    # oidc_issuer_url is trusted.
+    oidc_trusted_issuers: str = ""
 
     # PostgreSQL Database
     postgres_host: str = "localhost"

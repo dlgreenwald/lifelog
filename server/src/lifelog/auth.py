@@ -51,6 +51,31 @@ def _valid_audiences() -> list[str]:
     return result
 
 
+def _trusted_issuers() -> list[str]:
+    """Issuer URLs whose tokens are accepted, normalized and deduped.
+
+    Defaults to the configured ``oidc_issuer_url``; extended by the
+    comma-separated ``oidc_trusted_issuers`` setting (which may also be a
+    list for programmatic use).
+    """
+    raw = settings.oidc_trusted_issuers
+    if isinstance(raw, str):
+        extra = [s.strip() for s in raw.split(",")]
+    elif isinstance(raw, (list, tuple)):
+        extra = [str(s).strip() for s in raw]
+    else:
+        extra = []
+    base = [settings.oidc_issuer_url] if settings.oidc_issuer_url else []
+    seen: set[str] = set()
+    out: list[str] = []
+    for issuer in base + extra:
+        normalized = issuer.rstrip("/")
+        if normalized and normalized not in seen:
+            seen.add(normalized)
+            out.append(normalized)
+    return out
+
+
 def _token_payload(token: str) -> dict:
     """Decode JWT payload without signature verification (for logging/errors)."""
     try:
@@ -102,6 +127,10 @@ async def validate_bearer_token(token: str) -> dict:
     payload = _token_payload(token)
     issuer: str = payload.get("iss", "") or ""
 
+    if issuer.rstrip("/") not in _trusted_issuers():
+        logger.warning("Untrusted OIDC issuer: %s", issuer)
+        raise HTTPException(status_code=401, detail="Invalid issuer")
+
     try:
         signing_key = _get_jwk_client(issuer).get_signing_key_from_jwt(token)
         payload = pyjwt.decode(
@@ -144,6 +173,14 @@ async def validate_bearer_token(token: str) -> dict:
     except pyjwt.InvalidTokenError as e:
         logger.warning("Invalid token: %s", e)
         raise HTTPException(status_code=401, detail="Invalid token")
+    except pyjwt.PyJWKClientError as e:
+        # Unknown kid / unreachable JWKS — never leak as a 500
+        logger.warning("JWKS lookup failed: %s", e)
+        raise HTTPException(status_code=401, detail="Invalid token")
+    except ValueError as e:
+        # e.g. non-HTTPS issuer extracted from an unverified token
+        logger.warning("Token rejected: %s", e)
+        raise HTTPException(status_code=401, detail="Invalid token")
 
 
 async def validate_oidc_token(
@@ -169,6 +206,10 @@ async def validate_oidc_token(
 
     payload = _token_payload(token.credentials)
     issuer: str = payload.get("iss", "") or ""
+
+    if issuer.rstrip("/") not in _trusted_issuers():
+        logger.warning("Untrusted OIDC issuer: %s", issuer)
+        raise HTTPException(status_code=401, detail="Invalid issuer")
 
     try:
         signing_key = _get_jwk_client(issuer).get_signing_key_from_jwt(
@@ -214,4 +255,12 @@ async def validate_oidc_token(
         raise HTTPException(status_code=401, detail="Invalid issuer")
     except pyjwt.InvalidTokenError as e:
         logger.warning("Invalid token: %s", e)
+        raise HTTPException(status_code=401, detail="Invalid token")
+    except pyjwt.PyJWKClientError as e:
+        # Unknown kid / unreachable JWKS — never leak as a 500
+        logger.warning("JWKS lookup failed: %s", e)
+        raise HTTPException(status_code=401, detail="Invalid token")
+    except ValueError as e:
+        # e.g. non-HTTPS issuer extracted from an unverified token
+        logger.warning("Token rejected: %s", e)
         raise HTTPException(status_code=401, detail="Invalid token")
