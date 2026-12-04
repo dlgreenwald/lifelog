@@ -5,6 +5,12 @@
 #include <cstring>
 #include <ctime>
 
+// Polling-task PSRAM stack storage (see createPollingTask()). Defined
+// unconditionally — harmless in test builds, required for the non-test link.
+#define OAUTH2_POLL_STACK_SIZE 8192
+StackType_t *OAuth2DeviceFlow::s_pollStack = NULL;
+StaticTask_t OAuth2DeviceFlow::s_pollTCB;
+
 #if !defined(OAUTH2_TESTING)
 static const char* TAG = "OAUTH";
 #endif
@@ -39,6 +45,7 @@ void OAuth2DeviceFlow::pollOnce() {
 }
 #else
 #include <esp_http_client.h>
+#include <esp_heap_caps.h>
 // ESP-IDF cert bundle — the symbol is in precompiled libmbedtls.a
 extern "C" esp_err_t esp_crt_bundle_attach(void *conf);
 #endif
@@ -168,8 +175,7 @@ void OAuth2DeviceFlow::start() {
 #ifndef OAUTH2_TESTING
             int savedState = _state;
             xSemaphoreGive(static_cast<SemaphoreHandle_t>(_mutex));
-            xTaskCreatePinnedToCore(pollingTaskEntry, "oauth2_poll", 8192,
-                                    this, 2, reinterpret_cast<TaskHandle_t*>(&_pollingTaskHandle), 1);
+            createPollingTask();
             ESP_LOGI(TAG, "Created polling task (state=%d)", savedState);
 #endif
         }
@@ -405,6 +411,25 @@ void OAuth2DeviceFlow::clearConfig() {
 
 void OAuth2DeviceFlow::pollingTaskEntry(void* param) {
     static_cast<OAuth2DeviceFlow*>(param)->pollingTaskLoop();
+}
+
+// Polling task uses an INTERNAL stack: it persists refreshed tokens to NVS,
+// and any task that initiates spi_flash (NVS writes) must have an internal
+// stack — IDF asserts esp_task_stack_is_sane_cache_disabled() and crashes
+// otherwise (seen: refresh → saveTokens → NVS commit → assert → crash loop).
+bool OAuth2DeviceFlow::createPollingTask() {
+#ifndef OAUTH2_TESTING
+    TaskHandle_t h = NULL;
+    if (xTaskCreatePinnedToCore(pollingTaskEntry, "oauth2_poll", OAUTH2_POLL_STACK_SIZE,
+                                this, 2, &h, 1) != pdPASS) {
+        ESP_LOGE(TAG, "oauth2_poll task creation failed");
+        return false;
+    }
+    _pollingTaskHandle = h;
+    return h != NULL;
+#else
+    return false;  // test mode: no task is created
+#endif
 }
 
 void OAuth2DeviceFlow::pollingTaskLoop() {

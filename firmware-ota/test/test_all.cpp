@@ -27,6 +27,10 @@
 // 9 RUN_TESTs below find their test_* symbols.
 #include "test_agc.h"
 
+// Pull in touch baseline tests + their SUT (header-only touch_logic.h) so all
+// 12 RUN_TESTs below find their test_* symbols. Pure logic — no mocks needed.
+#include "test_touch.h"
+
 // ═══════════════════════════════════════════════════════════════════
 // Test state — reset each test via setUp()
 // ═══════════════════════════════════════════════════════════════════
@@ -329,6 +333,50 @@ void test_filename_buffer_size() {
     TEST_ASSERT_TRUE(strlen(filename) < sizeof(filename));
 }
 
+// ── Photo Filename Tests ──────────────────────────────────────────
+// Tests call REAL photo helpers from lib/lifelog_core/filename.h
+
+void test_photo_filename_valid_epoch() {
+    char filename[64];
+    generatePhotoFilename(filename, sizeof(filename), 1796345678, 999);
+    TEST_ASSERT_EQUAL_STRING("/photos/photo_1796345678.jpg", filename);
+}
+
+void test_photo_filename_boot_fallback() {
+    char filename[64];
+    generatePhotoFilename(filename, sizeof(filename), 0, 123456);
+    TEST_ASSERT_EQUAL_STRING("/photos/photo_boot123456.jpg", filename);
+}
+
+void test_photo_captured_at_gate() {
+    // Above the floor: clock is sane → use it
+    TEST_ASSERT_EQUAL(1500000001, (long)photoCapturedAtOrZero(1500000001));
+    // Below the floor: unsynced clock → 0 (never uploaded)
+    TEST_ASSERT_EQUAL(0, (long)photoCapturedAtOrZero(100));
+    TEST_ASSERT_EQUAL(0, (long)photoCapturedAtOrZero(1500000000));
+}
+
+void test_photo_epoch_parse_valid() {
+    TEST_ASSERT_EQUAL(1796345678, (long)photoEpochFromFilename("/photos/photo_1796345678.jpg"));
+    // Basename form too
+    TEST_ASSERT_EQUAL(1796345678, (long)photoEpochFromFilename("photo_1796345678.jpg"));
+}
+
+void test_photo_epoch_parse_boot_is_zero() {
+    TEST_ASSERT_EQUAL(0, (long)photoEpochFromFilename("/photos/photo_boot123456.jpg"));
+}
+
+void test_photo_epoch_parse_nonphoto_is_zero() {
+    TEST_ASSERT_EQUAL(0, (long)photoEpochFromFilename("/lifelog/rec_1796345678_0.opus"));
+    TEST_ASSERT_EQUAL(0, (long)photoEpochFromFilename("/photos/unrelated.jpg"));
+}
+
+void test_photo_path_classification() {
+    TEST_ASSERT_TRUE(isPhotoPath("/photos/photo_123.jpg"));
+    TEST_ASSERT_FALSE(isPhotoPath("/lifelog/rec_123_0.opus"));
+    TEST_ASSERT_FALSE(isPhotoPath(nullptr));
+}
+
 // ═══════════════════════════════════════════════════════════════════
 // Upload Extension Check Tests
 // Tests call REAL uploadExtensionMatches() from lib/lifelog_core/filename.h
@@ -546,6 +594,29 @@ int main() {
     RUN_TEST(test_100ms_guard_skips_rapid_calls);
     RUN_TEST(test_voice_restart_resets_listen_timer);
     RUN_TEST(test_idle_after_listen_clears_immediately);
+
+    // ── Photo Filename Logic (7 tests — pure header filename.h) ──
+    RUN_TEST(test_photo_filename_valid_epoch);
+    RUN_TEST(test_photo_filename_boot_fallback);
+    RUN_TEST(test_photo_captured_at_gate);
+    RUN_TEST(test_photo_epoch_parse_valid);
+    RUN_TEST(test_photo_epoch_parse_boot_is_zero);
+    RUN_TEST(test_photo_epoch_parse_nonphoto_is_zero);
+    RUN_TEST(test_photo_path_classification);
+
+    // ── Touch Baseline Logic (12 tests — pure header touch_logic.h) ──
+    RUN_TEST(test_baseline_first_sample);
+    RUN_TEST(test_baseline_ema_converges);
+    RUN_TEST(test_baseline_outlier_ignored);
+    RUN_TEST(test_baseline_quiet_gate);
+    RUN_TEST(test_baseline_rate_cap);
+    RUN_TEST(test_touched_detection);
+    RUN_TEST(test_touched_false_below_baseline);
+    RUN_TEST(test_stuck_timeout);
+    RUN_TEST(test_stuck_not_before_timeout);
+    RUN_TEST(test_transition_marks_timestamp);
+    RUN_TEST(test_quiet_starts_at_touch_end);
+    RUN_TEST(test_rebase_resets_state);
 
     UNITY_END();
     return 0;

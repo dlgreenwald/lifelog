@@ -109,7 +109,10 @@ static void opus_init() {
     generate_opus_head_packet(ogg_opus_head);
     generate_opus_tags_packet(ogg_opus_tags);
 
-    opus_encoded_buf = (uint8_t*)malloc(4000); // max Opus packet
+    // Max Opus packet — PSRAM: written every 20ms into the PSRAM mem_buf
+    // anyway; internal SRAM is too scarce for a cold-path scratch buffer.
+    opus_encoded_buf = (uint8_t*)ps_malloc(4000);
+    if (!opus_encoded_buf) opus_encoded_buf = (uint8_t*)malloc(4000);
 
     ESP_LOGD(TAG, "Opus encoder ready (frame=%d samples, bitrate=%d)",
              opus_frame_size_samples, AUDIO_OPUS_BITRATE);

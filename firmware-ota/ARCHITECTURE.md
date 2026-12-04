@@ -12,6 +12,8 @@ graph TB
         mic["PDM Mic<br/>(GPIO 42/41)"]
         sd["SD Card<br/>(GPIO 21, SPI 10MHz)"]
         wifi["WiFi<br/>(ESP32-S3)"]
+        touchpad["Touch Pad T1<br/>(GPIO 1)"]
+        camera["OV2640 Camera<br/>(Sense expansion board)"]
     end
 
     subgraph Core0["Core 0"]
@@ -22,14 +24,16 @@ graph TB
         fetch["afeFetchTask<br/>8KB stack, pri=5"]
         writer["writerTask<br/>48KB stack, pri=5"]
         upload["uploadTask<br/>16KB stack, pri=2"]
+        photo["photoTask<br/>8KB stack, pri=2"]
         mon["uploadMonitorTask<br/>12KB stack, pri=1"]
+        touch["touchTask<br/>3KB stack, pri=1"]
         loop["Arduino loop<br/>(OTA + stats)"]
     end
 
     subgraph Shared["Shared"]
         ring["Ring Buffer<br/>32 slots × 512 samples"]
         mutex["sdMutex<br/>(Recursive)"]
-        cache["sdDirCache<br/>(PSRAM, 64-entry)"]
+        cache["sdDirCache<br/>(static RAM, 64-entry)"]
     end
 
     afe["esp-sr AFE<br/>(NSNET2 + WebRTC VAD)"]
@@ -55,6 +59,13 @@ graph TB
     mon -->|"sdDirCache iteration<br/>every 30s"| wifi
     wifi -->|"multipart upload"| server
 
+    touchpad -->|"touchRead()<br/>50Hz poll"| touch
+    touch -->|"adaptive baseline<br/>triple-tap via Button2"| photo
+    photo -->|"cameraInit/capture/deinit<br/>on each tap"| camera
+    photo -->|"whole-file sdMutex lock<br/>64KB chunks"| sd
+    photo -.->|"/photos/photo_<name>.jpg<br/>registered in dir cache"| sd
+    mon -.->|"photo entries after audio<br/>uploadPhotoFile() → POST /api/v1/photos"| wifi
+
     style Core0 fill:#e8f5e9
     style Core1 fill:#e3f2fd
     style Shared fill:#fff3e0
@@ -62,7 +73,7 @@ graph TB
 ```
 
 > **Core 0** — isolated I2S reads. Keeps DMA off core 1 where SD and WiFi run.
-> **Core 1** — audio processing, SD I/O, and upload monitoring. `uploadMonitorTask` is low-priority (pri=1) and sleeps 30s between cycles.
+> **Core 1** — audio processing, SD I/O, and upload monitoring. `uploadMonitorTask` is low-priority (pri=1) and sleeps 30s between cycles. `photoTask` (pri=2) runs the on-demand camera capture below the audio tasks (pri=5); `touchTask` (pri=1) polls the touch pad via Button2 and stays schedulable during captures.
 
 ## Core Assignment
 
@@ -71,7 +82,7 @@ The dual-core ESP32-S3 is split deliberately:
 | Core | Tasks | Rationale |
 |------|-------|-----------|
 | **Core 0** | `afeFeedTask` only | Isolates I2S DMA reads from SD/WiFi contention. DMA and FSPI share internal bus resources — keeping DMA on a separate core prevents bus conflicts. |
-| **Core 1** | `afeFetchTask`, `writerTask`, `uploadTask`, `uploadMonitorTask`, Arduino `loop()` | All audio processing, file I/O, and network operations run here. `uploadTask` (pri=2) owns all HTTP uploads — never blocks the writer. `uploadMonitorTask` (pri=1) wakes every 30s and handles SD-resident orphan files. |
+| **Core 1** | `afeFetchTask`, `writerTask`, `uploadTask`, `photoTask`, `uploadMonitorTask`, `touchTask`, Arduino `loop()` | All audio processing, file I/O, and network operations run here. `uploadTask` (pri=2) owns all HTTP uploads — never blocks the writer. `photoTask` (pri=2, 8KB stack — internal RAM must stay ≥16KB contiguous for cam_hal's DMA buffer) is parked on a notification and runs camera init → UXGA JPEG capture → `/photos/` SD save → camera deinit per triple-tap, below the audio tasks (pri=5). `uploadMonitorTask` (pri=1) wakes every 30s and handles SD-resident orphan files. `touchTask` (pri=1, 3KB stack) polls `touchRead(T1)` at 50 Hz through Button2's virtual-button loop with an adaptive baseline (EMA, quiet-window gated, NVS-persisted). |
 
 ```mermaid
 graph TB
@@ -136,20 +147,24 @@ Writes the current PSRAM buffer to `/lifelog/rec_<epoch>S<n>.opus`, then adds th
 
 ## Upload Monitor Task
 
-`uploadMonitorTask` runs every 30 seconds on Core 1 (pri=1, 12KB stack). It handles **orphan SD files only** — files written by `uploadTask` on HTTP failure or by `uploadFile()` during WiFi downtime. It:
+`uploadMonitorTask` runs every 30 seconds on Core 1 (pri=1, 12KB stack). It handles **orphan SD files only** — files written by `uploadTask` on HTTP failure, by `uploadFile()` during WiFi downtime, or captured by `photoTask` (`/photos/*.jpg`). Each cycle:
 1. Logs WiFi status and cached file count
-2. If WiFi is up and cache is non-empty: iterates index 0 repeatedly (each `sdDirCacheRemove` shifts the array), uploads via `uploadFile()`, deletes the file from SD + cache on success
-3. Breaks on first failure, waits for next 30s cycle
+2. If WiFi is up and cache is non-empty, walks the cache in **two passes: all audio entries first, then photo entries** (a repeatedly failing photo can never starve audio recovery). Audio goes via `uploadFile()`; photos go via `uploadPhotoFile()` → PSRAM read → `uploadPhotoFromMemory()` → `POST /api/v1/photos` (multipart `captured_at` + `file`, OAuth bearer)
+3. Deletes the file from SD + cache on success (photos: server-side sha256 dedup makes retries idempotent — `duplicate: true` responses count as success)
+4. Breaks on first failure, waits for next 30s cycle
+5. Photos captured before SNTP sync (`photo_boot<millis>.jpg`, epoch 0) are skipped — never uploaded with a guessed timestamp; a later cache rebuild re-registers them with a real epoch
+
+Photos ride the monitor path exclusively — they never enter the live `uploadQueue` (`uploadTask`).
 
 `uploadTask` handles all in-memory uploads (the common path). `uploadMonitorTask` is the catch-all for the SD tier.
 
 ## SD Directory Cache
 
-PSRAM-resident directory cache avoids repeated SD directory scans. The cache is a 64-entry inline struct (`~4.6KB PSRAM`) scanned once at startup.
+Directory cache avoids repeated SD directory scans. The cache is a 64-entry struct (static RAM, `~4.6KB`) scanned once at startup.
 
 | Function | Behavior |
 |----------|----------|
-| `sdDirCacheInit()` | Scans `/lifelog`, filters to `.opus`/`.wav`, sorts alphanumerically, logs count |
+| `sdDirCacheInit()` | Scans `/lifelog` (`.opus`/`.wav`) **and `/photos` (`.jpg`)**, parses epochs from filenames (`photo_boot*` → 0), sorts alphanumerically (also puts `/lifelog` before `/photos`), logs count |
 | `sdDirCacheGetEntry(i, &epoch)` | O(1) index lookup; returns `nullptr` if `i >= count` |
 | `sdDirCacheGetCount()` | Returns current entry count |
 | `sdDirCacheAdd(path, epoch)` | Appends to end (assumes timestamp-ordered insertion); returns false if `!valid` or full |
@@ -265,7 +280,7 @@ flowchart TB
     A["Serial.begin(115200)"] --> B["Delay 1000ms"]
     B --> C["bootInit()<br/>Check NVS boot counter<br/>and confirmed flag"]
     C --> D["setupWiFi()<br/>WiFiManager captive portal<br/>AP: LifeLog-Setup<br/>Timeout: 120s"]
-    D --> E["setupSD()<br/>SD.begin(SD_CS_PIN, SPI, 10000000)<br/>10MHz SPI clock (down from 25MHz)<br/>Creates /lifelog/ if missing<br/>sdDirCacheInit() — scans /lifelog into PSRAM"]
+    D --> E["setupSD()<br/>SD.begin(SD_CS_PIN, SPI, 10000000)<br/>10MHz SPI clock (down from 25MHz)<br/>Creates /lifelog/ if missing<br/>sdDirCacheInit() — scans /lifelog + /photos"]
     E --> EA["startUploadTask()<br/>16KB stack, Core 1, pri=2<br/>Polls for queue (set by writerInit)"]
     EA --> EB["startUploadMonitorTask()<br/>12KB stack, Core 1, pri=1<br/>30s poll interval"]
     EB --> F["audioInit()<br/>writerInit() — creates uploadQueue<br/>Init I2S PDM (16kHz, mono)<br/>Init esp-sr AFE (NSNET2 + WebRTC VAD)<br/>Init Opus encoder (24kbps, 20ms frames)<br/>Init OGG mux<br/>Create ring buffer"]
@@ -273,6 +288,8 @@ flowchart TB
     G --> H["xTaskCreatePinnedToCore<br/>afe_feed → Core 0"]
     G --> I["xTaskCreatePinnedToCore<br/>afe_fetch → Core 1"]
     G --> J["xTaskCreatePinnedToCore<br/>writer → Core 1"]
+    J --> P["photoTaskStart()<br/>8KB stack, Core 1, pri=2<br/>parked on notification"]
+    P --> T["touchInputStart()<br/>3KB stack, Core 1, pri=1<br/>Button2 loop @50Hz"]
     H --> K["setWriterTaskHandle()"]
     I --> K
     J --> K
@@ -342,7 +359,7 @@ flowchart TB
     MON["uploadMonitorTask<br/>every 30s"]
     MON --> UP{WiFi up?<br/>Cache > 0?}
     UP -->|"no"| MONW["Wait 30s, retry"]
-    UP -->|"yes"| MONS["For each cached file:<br/>uploadFile() → HTTP POST<br/>SD.remove() on 200<br/>sdDirCacheRemove()"]
+    UP -->|"yes"| MONS["Audio entries then photo entries:<br/>uploadFile() / uploadPhotoFile() → POST<br/>SD.remove() on 200<br/>sdDirCacheRemove()"]
     MONS --> SU{Success?}
     SU -->|"yes"| SUC["Delete file, next cache entry"]
     SU -->|"no"| FAIL["Log warn, stop cycle<br/>Retry next interval"]
@@ -442,6 +459,16 @@ flowchart TB
 - Segments are individual OGG streams (complete with OpusHead + OpusTags + audio + EOS).
 - Deleted after successful upload by `uploadMonitorTask` or `uploadFile()` PSRAM tier.
 
+```
+/photos/
+  photo_<epoch>.jpg    ← triple-tap capture, wall clock valid (epoch > 1.5e9)
+  photo_boot<millis>.jpg ← capture taken before SNTP sync (clock at boot seconds)
+```
+
+- Written by `photoTask` on demand (TOUCH1 triple-tap): camera init → one UXGA JPEG → chunked write under `sdMutex` → camera deinit.
+- Photos are deliberately **not** added to `sdDirCache` — they stay outside the upload pipeline until a future PR wires device-side photo upload.
+- `photoFilename()` falls back to boot-relative names when `time(nullptr)` is not sane (< 1.5e9); SNTP syncs once via RisalDash's server start and is never retried.
+
 ## Dependencies
 
 | Library | Version | Purpose |
@@ -450,6 +477,8 @@ flowchart TB
 | `sh123/esp32_opus` | ^1.0.3 | Opus encoder |
 | `pschatzmann/codec-ogg` | GitHub HEAD | OGG container mux |
 | `espressif/esp-sr` | Commit `4f1b5607` | AFE (NSNET2 + VAD) |
+| `LennartHennigs/Button2` | ^2.5.0 | Touch pad input: virtual-button mode (`setButtonStateFunction` over `touchRead(T1)`), multi-click + long-press detection |
+| `esp32-camera` | bundled with Arduino core (precompiled, linked by default) | OV2640 driver — `esp_camera_init`/`fb_get`/`fb_return`/`deinit`, no `lib_dep` needed |
 
 Linked esp-sr precompiled libraries: `esp_audio_front_end`, `esp_audio_processor`, `dl_lib`, `vadnet`, `nsnet`, `c_speech_features`, `fst`, `hufzip`, `multinet`, `wakenet`
 

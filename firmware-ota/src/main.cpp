@@ -21,6 +21,8 @@
 #include "i2s_fe.h"
 #include "writer.h"
 #include "upload.h"
+#include "touch_input.h"
+#include "photo_task.h"
 #include "led.h"
 #include "oauth2_client.h"
 #ifdef BUILD_DEVELOPMENT
@@ -35,6 +37,18 @@ static Preferences prefs;
 static const char* NS = "ota";
 static TaskHandle_t feedTaskHandle = NULL;
 static TaskHandle_t fetchTaskHandle = NULL;
+
+// Writer task stack: 49152 bytes in PSRAM, allocated once in setup() and
+// never freed. The writer's real stack usage is ~48.9KB (stackHW measured
+// 208B free; -fstack-usage attributes only ~1.3KB to our code — the depth is
+// inside precompiled libopus opus_encode()). Internal DRAM cannot afford it
+// (285KB total; the dynamic allocation was a fragmentation lottery and
+// .bss-reserving it starved WiFi/afe_fetch/photo). PSRAM stacks are
+// supported by the precompiled FreeRTOS (CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_
+// MEMORY=y). Never allocate smaller — it would overflow.
+#define WRITER_STACK_SIZE 49152
+static StackType_t *s_writerStack = NULL;
+static StaticTask_t s_writerTCB;
 
 // ── Device settings (defined in settings.h) ───────────────────────
 
@@ -146,8 +160,7 @@ static void addKnownNetwork(const char* ssid, const char* password) {
 
 static RisalUI dash(HOSTNAME);
 
-// Task priorities (higher = more important)
-#define PRIO_AUDIO          5
+// Task priorities live in config.h (PRIO_AUDIO / PRIO_PHOTO / PRIO_TOUCH).
 
 // ── Dashboard widget state (bound by pointer) ──────────────────────
 // Settings (editable)
@@ -515,6 +528,9 @@ void setup() {
     esp_log_level_set("AFE_FEED", ESP_LOG_INFO);
     esp_log_level_set("WRITER", ESP_LOG_INFO);
     esp_log_level_set("UPLOAD", ESP_LOG_INFO);
+    esp_log_level_set("TOUCH", ESP_LOG_INFO);
+    esp_log_level_set("CAMERA", ESP_LOG_INFO);
+    esp_log_level_set("PHOTO", ESP_LOG_INFO);
     esp_log_level_set("WIFI", ESP_LOG_INFO);
     esp_log_level_set("ASYNC_TCP", ESP_LOG_ERROR);
     esp_log_level_set("ENERGY", ESP_LOG_INFO);
@@ -601,10 +617,39 @@ void setup() {
 
     updateDashboardStatus();  // Initial status before first browser connects
 
-    // Audio tasks
-    xTaskCreatePinnedToCore(afeFeedTask, "afe_feed", 8192, NULL, PRIO_AUDIO, &feedTaskHandle, 0);
-    xTaskCreatePinnedToCore(afeFetchTask, "afe_fetch", 8192, NULL, PRIO_AUDIO, &fetchTaskHandle, 1);
-    xTaskCreatePinnedToCore(writerTask, "writer", 49152, NULL, PRIO_AUDIO, &writerTaskHandle, 1);
+    // Audio tasks. Feed/fetch use modest dynamic stacks; the writer uses a
+    // PSRAM-resident stack (see declaration above) — created via
+    // xTaskCreateStatic, so no heap-fragmentation lottery can remove the
+    // audio consumer, and 49KB of internal DRAM stays available for WiFi,
+    // the camera DMA buffer, and photo/touch.
+    if (xTaskCreatePinnedToCore(afeFeedTask, "afe_feed", 8192, NULL, PRIO_AUDIO, &feedTaskHandle, 0) != pdPASS) {
+        ESP_LOGE("BOOT", "afe_feed task creation FAILED");
+    }
+    if (xTaskCreatePinnedToCore(afeFetchTask, "afe_fetch", 8192, NULL, PRIO_AUDIO, &fetchTaskHandle, 1) != pdPASS) {
+        ESP_LOGE("BOOT", "afe_fetch task creation FAILED");
+    }
+    if (!s_writerStack) {
+        s_writerStack = (StackType_t *)heap_caps_malloc(WRITER_STACK_SIZE,
+                                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
+    if (!s_writerStack) {
+        ESP_LOGE("BOOT", "writer PSRAM stack allocation FAILED");
+    } else {
+        // Pinned to core 1 like every other audio task — plain
+        // xTaskCreateStatic leaves tskNO_AFFINITY and can schedule the
+        // pri-5 writer onto core 0, contending with afe_feed.
+        writerTaskHandle = xTaskCreateStaticPinnedToCore(writerTask, "writer", WRITER_STACK_SIZE,
+                                                         NULL, PRIO_AUDIO, s_writerStack,
+                                                         &s_writerTCB, 1);
+        if (!writerTaskHandle) {
+            ESP_LOGE("BOOT", "writer task creation FAILED (static create returned NULL)");
+        }
+    }
+
+    // On-demand photo capture + touch input (camera initializes lazily on first
+    // triple-tap — never at boot).
+    photoTaskStart(PRIO_PHOTO, 1);
+    touchInputStart(PRIO_TOUCH, 1);
 
     bootConfirm();
 
@@ -657,6 +702,9 @@ static void logStats() {
     // ── Memory ──
     ESP_LOGI("SYSTEM", "heap free: %lu bytes", (unsigned long)ESP.getFreeHeap());
     ESP_LOGI("SYSTEM", "psram free: %lu bytes", (unsigned long)ESP.getFreePsram());
+    // Largest free internal block vs the 16KB camera-DMA floor — the
+    // fragmentation trend line (heap_caps_print_heap_info = per-region).
+    heap_caps_print_heap_info(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
 
     // ── Buffer health ──
     ESP_LOGI("SYSTEM", "buf stalls: %lu (max %lu ms)",
@@ -693,4 +741,7 @@ void loop() {
         dash.update();
     }
     //ledLoop();
+    // loop() only needs ms-granularity checks (WiFi reconnect: 15 min,
+    // dashboard push: 5 s) — yield instead of busy-spinning at pri 1.
+    vTaskDelay(pdMS_TO_TICKS(100));
 }

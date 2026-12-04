@@ -13,6 +13,10 @@
 #if !defined(ARDUINO) || defined(OAUTH2_TESTING)
 typedef void* TaskHandle_t;
 typedef void* SemaphoreHandle_t;
+typedef uint32_t StackType_t;
+// Minimal StaticTask_t — native tests never inspect fields; the real type
+// lives in FreeRTOS task.h.
+typedef struct { int _reserved; } StaticTask_t;
 #endif
 
 // ── Platform storage abstraction ───────────────────────────────────
@@ -147,6 +151,12 @@ private:
 
     // Background task
     static void pollingTaskEntry(void* param);
+    // Creates the polling task with a PSRAM-resident stack (frees 8KB of
+    // internal DRAM; see writer-task precedent). At most one task per boot.
+    bool createPollingTask();
+    // PSRAM stack storage — allocated on first createPollingTask() call.
+    static StackType_t *s_pollStack;
+    static StaticTask_t s_pollTCB;
     void pollingTaskLoop();
     static uint32_t nowMs();
 

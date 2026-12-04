@@ -35,8 +35,12 @@ PDM Mic (GPIO42 CLK, GPIO41 DIN)
 |---|---|---|---|---|
 | `afe_feed` | 0 | 8192 | 5 | I2S DMA reads → AFE feed |
 | `afe_fetch` | 1 | 8192 | 5 | AFE fetch → VAD → ring buffer |
-| `writer` | 1 | 49152 | 5 | Ring buffer → Opus → SD |
-| `uploader` | 1 | 8192 | 1 | Background HTTP uploads |
+| `writer` | 1 | 49152 in **PSRAM** (`xTaskCreateStatic`, stack from `heap_caps_malloc(MALLOC_CAP_SPIRAM)`) | 5 | Ring buffer → Opus → SD. Real stack usage ~48.9KB (stackHW 208B free; ~1.3KB our code, rest is precompiled libopus depth) — internal DRAM cannot afford it (fragmentation lottery lost the writer silently once; .bss reservation starved WiFi/afe_fetch instead). PSRAM stack frees 49KB internal for WiFi/camera-DMA/photo. Never allocate smaller: it would overflow. Enabled by `CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY=y` in the precompiled framework |
+| `uploader` | 1 | 16384 in **PSRAM** (xTaskCreateStatic) | 2 | Background HTTP uploads. HWM ~2.2KB of 16KB — PSRAM stack frees internal for TLS bursts (writer-task precedent) |
+| `uploadMon` | 1 | 12288 in **PSRAM** (xTaskCreateStatic) | 1 | 30s orphan cycle: audio entries then photos. HWM ~2KB |
+| `photo` | 1 | 8192 | 2 | Parked on notification; camera init → UXGA JPEG → `/photos/` save → deinit per triple-tap. Stack kept small — internal RAM must stay ≥16KB contiguous for cam_hal DMA |
+| `touch` | 1 | 3072 | 1 | Button2 virtual-button loop @50Hz, adaptive `touchRead(T1)` baseline |
+| `oauth2_poll` | 1 | 8192 internal | 2 | Token refresh lifecycle. **Internal stack is required** — it persists tokens to NVS (spi_flash); see pitfall 9 |
 | `loop` (Arduino) | 1 | default | 1 | OTA, stats logging |
 
 **Core 0**: Only `afe_feed` — keeps I2S DMA off core 1 where SD/WiFi run.
@@ -54,6 +58,8 @@ PDM Mic (GPIO42 CLK, GPIO41 DIN)
 | `flushDropCount`, `totalSamplesCaptured` | `uint32_t` | Buffer health counters (extern in audio.h) |
 | `ogg_buf` | `uint8_t *` (PSRAM, 16KB) | Deferred SD open — OGG pages buffered until ≥4KB (writer.cpp) |
 | `pages_flushed` | `bool` | True after first SD write; false = still buffering (writer.cpp) |
+| `busy` | `volatile bool` (photo_task.cpp) | Capture-in-progress flag — touch task checks before requesting (photoCaptureBusy) |
+| `photoTaskHandle` | `TaskHandle_t` (photo_task.cpp) | Photo task notify target; photoRequestCapture no-ops if NULL |
 | `uploadQueue` | FreeRTOS queue (depth 8) | `UploadRequest` structs (writer.cpp) |
 
 ### Ring Buffer
@@ -85,6 +91,13 @@ PDM Mic (GPIO42 CLK, GPIO41 DIN)
 | `src/writer.cpp` | Consumer: Opus/OGG encode, SD write, upload queue, upload worker (TAG="WRITER") |
 | `src/upload.cpp` | HTTP multipart upload, file streaming, bulk re-upload (TAG="UPLOAD") |
 | `src/upload.h` | Public: uploadFile(), uploadAllRecordings() |
+| `src/touch_logic.h` | Header-only pure logic: adaptive touch baseline (EMA, outlier reject, quiet gate, rate cap, stuck timeout), trigger decision — natively testable, zero Arduino deps |
+| `src/touch_input.h` | Public: touchInputStart(prio, core) |
+| `src/touch_input.cpp` | TOUCH1 input: Button2 virtual button over touchRead(T1), triple-click → photo request, NVS baseline persistence (TAG="TOUCH") |
+| `src/camera.h` | Public: cameraInit/Deinit, cameraCaptureJpeg, cameraReturnFb |
+| `src/camera.cpp` | OV2640 wrapper: lazy esp_camera_init, UXGA JPEG capture, PSRAM framebuffer, deinit per capture (TAG="CAMERA") |
+| `src/photo_task.h` | Public: photoTaskStart(prio, core), photoRequestCapture(), photoCaptureBusy() |
+| `src/photo_task.cpp` | Capture worker: notify-parked task, camera capture, whole-file sdMutex SD write to /photos/, registers in sdDirCache for monitor-path upload (TAG="PHOTO") |
 | `src/oauth2_client.cpp` | ESP32 OAuth2 Preferences-backed storage for device flow |
 | `src/oauth2_client.h` | Public: oauth2ClientInit(), oauth2Client() |
 | `src/afe_stubs.h` | Weak stubs for esp-dl/FFT, wakenet, and dl/base symbols not in precompiled libs |
@@ -93,7 +106,8 @@ PDM Mic (GPIO42 CLK, GPIO41 DIN)
 | `lib/lifelog_core/filename.h` | Recording filename generation |
 | `test/mocks.h` | Complete ESP32/FreeRTOS/Arduino/Opus/OGG mock layer |
 | `test/test_agc.h` | Fixed-point AGC unit tests (9 tests — inlined into test_all.cpp) |
-| `test/test_all.cpp` | 87 Unity tests across 13 categories |
+| `test/test_touch.h` | Touch baseline pure-logic tests (12 tests) — header-only SUT, no mocks needed |
+| `test/test_all.cpp` | 93 Unity tests across categories (+ 12 touch-baseline tests in `test/test_touch.h`) |
 | `partitions/partitions_ota.csv` | OTA partition table with model partition |
 
 ## Development Commands
@@ -160,7 +174,7 @@ esptool.py --chip esp32s3 --port /dev/ttyACM1 --baud 921600 \
 ### Tests
 
 ```bash
-pio test -e test                  # Run all 78 native tests
+pio test -e test                  # Run all native tests (93 + 12 touch + 7 photo = 112)
 ```
 
 ### Serial Monitor
@@ -182,6 +196,8 @@ Device creates AP `LifeLog-Setup` on first boot or connection failure. Connect a
 | GPIO 21 | SD CS + LED | **Shared** — LED toggle disabled to avoid bus contention |
 | GPIO 42 | I2S PDM CLK | Sense built-in mic |
 | GPIO 41 | I2S PDM DIN | Sense built-in mic |
+| GPIO 1 | Touch pad T1 | Capacitive input, adaptive baseline (`touch_input.cpp`) |
+| GPIO 10, 39, 40, 13–18, 38, 47, 48 | OV2640 camera bus | Sense expansion board (XCLK/SIOC/SIOD/PCLK/D0–D7/VSYNC/HREF); no PWDN/RESET pin — init/deinit is the power mechanism |
 
 ### Audio Settings
 
@@ -192,7 +208,7 @@ Device creates AP `LifeLog-Setup` on first boot or connection failure. Connect a
 | Opus bitrate | 24 kbps | `AUDIO_OPUS_BITRATE` |
 | VAD pre-cache | 512ms | `vad_delay_ms` in `i2s_fe.cpp` |
 | VAD mode | WebRTC | `vad_model_name = NULL` in `i2s_fe.cpp` |
-| SD SPI clock | 25 MHz | `SD.begin(SD_CS_PIN, SPI, 25000000)` |
+| SD SPI clock | 10 MHz | `SD.begin(SD_CS_PIN, SPI, 10000000)` in `main.cpp` (down from 25 MHz for stability) |
 
 ### Server
 
@@ -222,8 +238,8 @@ Device creates AP `LifeLog-Setup` on first boot or connection failure. Connect a
 ESP-IDF `esp_log.h` — runtime-adjustable per TAG via `esp_log_level_set()` in `setup()`:
 
 - Default: `ESP_LOG_DEBUG` for all TAGs (`"*"`)
-- Explicit overrides: `SD` → DEBUG, `AFE_FEED` → INFO, `WRITER` → INFO, `UPLOAD` → INFO, `WIFI` → INFO, `ASYNC_TCP` → ERROR
-- TAGs: `BOOT`, `WIFI`, `OTA`, `SD`, `AFE_FEED`, `AUDIO`, `WRITER`, `UPLOAD`, `OAUTH`, `ASYNC_TCP`
+- Explicit overrides: `SD` → DEBUG, `AFE_FEED` → INFO, `WRITER` → INFO, `UPLOAD` → INFO, `TOUCH` → INFO, `CAMERA` → INFO, `PHOTO` → INFO, `WIFI` → INFO, `ASYNC_TCP` → ERROR
+- TAGs: `BOOT`, `WIFI`, `OTA`, `SD`, `AFE_FEED`, `AUDIO`, `WRITER`, `UPLOAD`, `TOUCH`, `CAMERA`, `PHOTO`, `OAUTH`, `ASYNC_TCP`
 - Format: `I (12345) AUDIO: message` with ANSI color on Serial
 
 ## Partition Table
@@ -351,12 +367,14 @@ To fix this properly: restructure tests to `#include` the actual `.cpp` files (w
 ### Framework
 
 - **Unity** (throwtheswitch/Unity@^2.5.2) — native platform, no hardware needed
-- **87 tests** across 12 categories (LED state machine + fixed-point AGC added in 2026-Q3)
+- **112 tests** across 14 categories (LED state machine + fixed-point AGC added in 2026-Q3; touch baseline and photo filename helpers added with the photo-capture feature)
 
 ### Categories
 
 | Category | Tests | Description |
 |---|---|---|
+| Touch baseline | 12 | EMA adaptation, outlier/quiet/rate-cap gates, trigger detection, stuck timeout, touch-end quiet stamp, rebase |
+| Photo filenames | 7 | Epoch-gated naming, boot fallback, epoch parsing, path classification |
 | WAV header | 13 | RIFF/WAVE magic, fmt chunk, sample rate, data chunk, sizes |
 | Opus Head | 8 | Magic, version, channels, preskip, sample rate, gain, mapping, size |
 | Opus Tags | 5 | Magic, vendor string, tag count, total size |
@@ -428,7 +446,7 @@ pio test -e test
 
 | Script | Steps |
 |---|---|
-| `build.sh` | pio compile → native tests (87 tests) |
+| `build.sh` | pio compile → srmodels pack → native tests (112 tests) |
 
 ## Dependencies
 
@@ -442,6 +460,8 @@ pio test -e test
 | `pschatzmann/codec-ogg` | GitHub HEAD | OGG container mux |
 | `espressif/esp-sr` | Commit `4f1b5607` | Speech recognition (AFE, NSNET2) |
 | `WiFiClientSecure` | — | TLS for server uploads |
+| `LennartHennigs/Button2` | ^2.5.0 | Touch pad input: virtual-button mode, multi-click/long-press detection |
+| `esp32-camera` | bundled with Arduino core | OV2640 driver — precompiled, linked by default, no `lib_dep` |
 
 Linked esp-sr libs: `esp_audio_front_end`, `esp_audio_processor`, `dl_lib`, `vadnet`, `nsnet`, `c_speech_features`, `fst`, `hufzip`, `multinet`, `wakenet`
 
@@ -454,3 +474,5 @@ Linked esp-sr libs: `esp_audio_front_end`, `esp_audio_processor`, `dl_lib`, `vad
 5. **File index persists in RAM only**: Lost on reboot, may reuse filenames. Use `upload` command to clear old files.
 6. **OTA protocol**: `platformio.ini` defaults to `esptool`. USB flash requires `esptool.py` directly with correct offsets (0x0, 0x8000, 0x10000, 0x610000).
 7. **Model partition not SPIFFS**: Despite `data, spiffs` type, it's memory-mapped raw binary. Don't use SPIFFS API.
+8. **esp-sr headers: framework stubs shadow libdeps**: the Arduino framework ships example-stub `espressif__esp-sr` headers (no `WAKENET_COEFF`); the real headers live per-env under `.pio/libdeps/<env>/esp-sr/`. Each env's `build_flags` must carry its OWN `-I.pio/libdeps/<env>/esp-sr/...` lines — a hardcoded base-env path silently misses in other envs (fresh dev-env checkouts failed on `WAKENET_COEFF` until the dev env got explicit flags). esp-sr is pinned to a commit SHA, not `#v2.0.0` — the upstream tag moved and a fresh clone once pulled a rewritten `library.json`.
+9. **PSRAM-stacked tasks must never initiate spi_flash**: with flash caches disabled (any NVS commit, OTA/partition write), a PSRAM stack is unreadable — IDF asserts `esp_task_stack_is_sane_cache_disabled()` and crashes (seen: oauth2_poll refresh → saveTokens → NVS commit → assert → crash loop). Rule: only tasks with INTERNAL stacks may call NVS/spi_flash APIs. PSRAM-stacked today: writer (SD-card SPI only — safe, SD writes don't disable caches), uploader, uploadMonitor (token rotation is owned by oauth2_poll, never refreshed in their context). oauth2_poll uses an internal stack deliberately.

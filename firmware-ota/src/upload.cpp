@@ -11,8 +11,25 @@ extern "C" esp_err_t esp_crt_bundle_attach(void *conf);
 
 static const char* TAG = "UPLOAD";
 
+// Task stacks in PSRAM: the TLS handshakes run in these tasks, yet HWM shows
+// only ~2KB of each ever used — PSRAM latency is irrelevant at their cadence
+// and frees 28KB of internal DRAM (writer-task precedent, src/main.cpp).
+#define UPLOAD_TASK_STACK_SIZE 16384
+static StackType_t *s_uploadTaskStack = NULL;
+static StaticTask_t s_uploadTaskTCB;
+#define UPLOAD_MON_STACK_SIZE 12288
+static StackType_t *s_uploadMonStack = NULL;
+static StaticTask_t s_uploadMonTCB;
+
+static StackType_t *psramStackAlloc(size_t bytes, const char *what) {
+    StackType_t *p = (StackType_t *)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!p) ESP_LOGE(TAG, "%s PSRAM stack allocation failed", what);
+    return p;
+}
+
 // Forward declaration — defined later in this file
 static time_t _parse_epoch_from_filename(const char *filename);
+static bool uploadPhotoFile(const char *path, time_t capturedAt);
 
 // ── Offline session tracking ────────────────────────────────────────
 
@@ -54,12 +71,14 @@ struct SdCacheEntry {
     time_t epoch;
 };
 
-static struct {
+// PSRAM-allocated at sdDirCacheInit (~4.6KB) — populated once, read-only
+// lookups afterwards. Static RAM is too scarce for a cold-path lookup table.
+static struct Cache {
     SdCacheEntry entries[SD_CACHE_MAX_ENTRIES];
     uint16_t count;
     bool valid;
     bool wasFull;  // true if cache hit 64-entry limit at any point
-} sdDirCache;
+} *sdDirCache = NULL;
 
 // Alphanumeric qsort comparison — rec_<epoch>_<index>.opus filenames sort chronologically
 static int _cache_cmp(const void *a, const void *b) {
@@ -67,7 +86,19 @@ static int _cache_cmp(const void *a, const void *b) {
 }
 
 void sdDirCacheInit() {
-    memset(&sdDirCache, 0, sizeof(sdDirCache));
+    if (!sdDirCache) {
+        sdDirCache = (struct Cache *)heap_caps_malloc(sizeof(struct Cache),
+                                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!sdDirCache) {
+            // PSRAM unavailable — fall back to internal so the pipeline still works
+            sdDirCache = (struct Cache *)malloc(sizeof(struct Cache));
+        }
+        if (!sdDirCache) {
+            ESP_LOGE(TAG, "sdDirCache allocation failed");
+            return;
+        }
+    }
+    memset(sdDirCache, 0, sizeof(*sdDirCache));
 
     File root = SD.open("/lifelog");
     if (!root) {
@@ -86,58 +117,78 @@ void sdDirCacheInit() {
 #endif
         const char *name = f.name();
         if (strncmp(name, "lifelog/", 8) == 0) name += 8;
-        snprintf(sdDirCache.entries[n].filename, sizeof(sdDirCache.entries[n].filename),
+        snprintf(sdDirCache->entries[n].filename, sizeof(sdDirCache->entries[n].filename),
                  "/lifelog/%s", name);
-        sdDirCache.entries[n].epoch = _parse_epoch_from_filename(name);
+        sdDirCache->entries[n].epoch = _parse_epoch_from_filename(name);
         n++;
         f.close();
     }
     root.close();
 
-    // Sort alphanumerically — stable, fast, zero allocation
-    if (n > 1) {
-        qsort(sdDirCache.entries, n, sizeof(SdCacheEntry), _cache_cmp);
+    // Photos live in /photos/ and ride the same cache (epoch parsed from the
+    // filename; boot-relative names → 0 = held on SD until the clock syncs).
+    File photoRoot = SD.open("/photos");
+    if (photoRoot) {
+        while (n < SD_CACHE_MAX_ENTRIES) {
+            File f = photoRoot.openNextFile();
+            if (!f) break;
+            if (!String(f.name()).endsWith(".jpg")) { f.close(); continue; }
+            const char *name = f.name();
+            if (strncmp(name, "photos/", 7) == 0) name += 7;
+            snprintf(sdDirCache->entries[n].filename, sizeof(sdDirCache->entries[n].filename),
+                     "/photos/%s", name);
+            sdDirCache->entries[n].epoch = photoEpochFromFilename(name);
+            n++;
+            f.close();
+        }
+        photoRoot.close();
     }
-    sdDirCache.count = n;
-    sdDirCache.valid = true;
+
+    // Sort alphanumerically — stable, fast, zero allocation. Also puts
+    // /lifelog before /photos, matching the audio-first monitor walk.
+    if (n > 1) {
+        qsort(sdDirCache->entries, n, sizeof(SdCacheEntry), _cache_cmp);
+    }
+    sdDirCache->count = n;
+    sdDirCache->valid = true;
     // Preserve wasFull across rebuilds: only true if we hit the entry limit,
     // meaning there are likely more files on SD we haven't picked up yet.
     // Once we scan and find fewer than 64 entries, wasFull stays false
     // and the cache will correctly drain to 0 without another rebuild.
     if (n == SD_CACHE_MAX_ENTRIES) {
-        sdDirCache.wasFull = true;
+        sdDirCache->wasFull = true;
     }
 
-    ESP_LOGI(TAG, "sdDirCache: scanned %u entries from /lifelog%s", n,
-             sdDirCache.wasFull ? " (more files on SD)" : "");
+    ESP_LOGI(TAG, "sdDirCache: scanned %u entries from /lifelog + /photos%s", n,
+             sdDirCache->wasFull ? " (more files on SD)" : "");
 }
 
 const char *sdDirCacheGetEntry(uint16_t i, time_t *outEpoch) {
-    if (!sdDirCache.valid || i >= sdDirCache.count) return nullptr;
-    if (outEpoch) *outEpoch = sdDirCache.entries[i].epoch;
-    return sdDirCache.entries[i].filename;
+    if (!sdDirCache->valid || i >= sdDirCache->count) return nullptr;
+    if (outEpoch) *outEpoch = sdDirCache->entries[i].epoch;
+    return sdDirCache->entries[i].filename;
 }
 
 uint16_t sdDirCacheGetCount() {
-    return sdDirCache.valid ? sdDirCache.count : 0;
+    return sdDirCache->valid ? sdDirCache->count : 0;
 }
 
 void sdDirCacheRemove(const char *filename) {
-    if (!sdDirCache.valid || sdDirCache.count == 0) return;
-    for (uint16_t i = 0; i < sdDirCache.count; i++) {
-        if (strcmp(sdDirCache.entries[i].filename, filename) == 0) {
+    if (!sdDirCache->valid || sdDirCache->count == 0) return;
+    for (uint16_t i = 0; i < sdDirCache->count; i++) {
+        if (strcmp(sdDirCache->entries[i].filename, filename) == 0) {
             // Shift remaining entries down
-            for (uint16_t j = i; j < sdDirCache.count - 1; j++) {
-                sdDirCache.entries[j] = sdDirCache.entries[j + 1];
+            for (uint16_t j = i; j < sdDirCache->count - 1; j++) {
+                sdDirCache->entries[j] = sdDirCache->entries[j + 1];
             }
-            sdDirCache.count--;
-            ESP_LOGD(TAG, "sdDirCache: removed %s (%u remaining)", filename, sdDirCache.count);
+            sdDirCache->count--;
+            ESP_LOGD(TAG, "sdDirCache: removed %s (%u remaining)", filename, sdDirCache->count);
 
             // If cache drained after being full, rebuild to pick up overflow files
-            if (sdDirCache.count == 0 && sdDirCache.wasFull) {
+            if (sdDirCache->count == 0 && sdDirCache->wasFull) {
                 ESP_LOGI(TAG, "sdDirCache: drained after overflow, rebuilding in 5s");
                 vTaskDelay(pdMS_TO_TICKS(5000));
-                sdDirCache.wasFull = false;
+                sdDirCache->wasFull = false;
                 sdDirCacheInit();
                 vTaskDelay(pdMS_TO_TICKS(5000));
             }
@@ -147,20 +198,20 @@ void sdDirCacheRemove(const char *filename) {
 }
 
 void sdDirCacheInvalidate() {
-    sdDirCache.valid = false;
-    sdDirCache.count = 0;
+    sdDirCache->valid = false;
+    sdDirCache->count = 0;
 }
 
 bool sdDirCacheAdd(const char *fullPath, time_t epoch) {
-    if (!sdDirCache.valid) return false;
-    if (sdDirCache.count >= SD_CACHE_MAX_ENTRIES) {
-        sdDirCache.wasFull = true;  // mark for rebuild when cache drains
+    if (!sdDirCache->valid) return false;
+    if (sdDirCache->count >= SD_CACHE_MAX_ENTRIES) {
+        sdDirCache->wasFull = true;  // mark for rebuild when cache drains
         return false;
     }
-    snprintf(sdDirCache.entries[sdDirCache.count].filename,
-             sizeof(sdDirCache.entries[0].filename), "%s", fullPath);
-    sdDirCache.entries[sdDirCache.count].epoch = epoch;
-    sdDirCache.count++;
+    snprintf(sdDirCache->entries[sdDirCache->count].filename,
+             sizeof(sdDirCache->entries[0].filename), "%s", fullPath);
+    sdDirCache->entries[sdDirCache->count].epoch = epoch;
+    sdDirCache->count++;
     return true;
 }
 
@@ -420,12 +471,9 @@ void uploadAllRecordings() {
     uint32_t orphanId = 0x80000000;
     int uploaded = 0;
     for (int i = 0; i < count; i++) {
+        // uploadFile deletes the file and cache entry internally on success.
         if (uploadFile(paths[i], orphanId++, 0, true, 0, 0, 0)) {
-            sdTake();
-            SD.remove(paths[i]);
-            sdGive();
             uploaded++;
-            ESP_LOGD(TAG, "Deleted %s", paths[i]);
         }
     }
     ESP_LOGI(TAG, "Done: %d files uploaded", uploaded);
@@ -436,10 +484,6 @@ void uploadAllRecordings() {
         s_offlineSessionId = 0;
     }
 }
-// ── Requirement 2: Auto batch upload task ──────────────────────────
-
-static TaskHandle_t autoUploadTaskHandle = NULL;
-
 // Parse epoch from filename like "rec_1726926612_042.opus" → returns 1726926612, or 0 if invalid
 static time_t _parse_epoch_from_filename(const char *filename) {
     // Strip path prefix
@@ -451,72 +495,6 @@ static time_t _parse_epoch_from_filename(const char *filename) {
     time_t epoch = strtoll(base + 4, &end, 10);
     if (end == base + 4 || epoch <= 0) return 0;
     return epoch;
-}
-
-static void autoUploadTask(void *pvParameters) {
-    const TickType_t interval = pdMS_TO_TICKS(30000);  // 30 seconds
-    while (true) {
-        vTaskDelay(interval);
-
-        if (WiFi.status() != WL_CONNECTED) continue;
-
-        sdTake();
-        File root = SD.open("/lifelog");
-        if (!root) { sdGive(); continue; }
-
-        char paths[32][64];
-        time_t epochs[32];
-        int count = 0;
-        while (count < 32) {
-            sdTake();
-            File f = root.openNextFile();
-            sdGive();
-            if (!f) break;
-#ifdef AUDIO_FORMAT_OPUS_ACTIVE
-            if (String(f.name()).endsWith(".opus")) {
-#else
-            if (String(f.name()).endsWith(".wav")) {
-#endif
-                // Strip "lifelog/" prefix if present (ESP32 SD returns full relative paths)
-                const char *fname = f.name();
-                if (strncmp(fname, "lifelog/", 8) == 0) fname += 8;
-                snprintf(paths[count], sizeof(paths[count]), "/lifelog/%s", fname);
-                epochs[count] = _parse_epoch_from_filename(fname);
-                count++;
-            }
-        }
-        sdTake();
-        root.close();
-        sdGive();
-        if (count == 0) {
-            ESP_LOGI(TAG, "Auto-upload: no files on SD, queue=%lu", (unsigned long)getUploadQueueDepth());
-            continue;
-        }
-        ESP_LOGI(TAG, "Auto-upload: found %d files on SD, queue=%lu", count,
-                 (unsigned long)getUploadQueueDepth());
-
-        uint32_t orphanId = 0x80000000;
-        for (int i = 0; i < count; i++) {
-            if (uploadFile(paths[i], orphanId++, 0, true, epochs[i], 0, 0)) {
-                sdTake();
-                SD.remove(paths[i]);
-                sdGive();
-                ESP_LOGI(TAG, "Auto-uploaded and deleted: %s", paths[i]);
-            }
-            vTaskDelay(pdMS_TO_TICKS(500));  // brief delay between files
-        }
-
-        // Signal end of this batch upload burst
-        if (s_offlineSessionId != 0) {
-            burstEndOfflineSession(s_offlineSessionId);
-            s_offlineSessionId = 0;
-        }
-    }
-}
-
-void startAutoUploadTask() {
-    xTaskCreatePinnedToCore(autoUploadTask, "autoUpload", 12288, NULL, 1, &autoUploadTaskHandle, 1);
-    ESP_LOGI(TAG, "Auto-upload task started (every 30s, core 1, stack 12288)");
 }
 
 static TaskHandle_t uploadMonitorTaskHandle = NULL;
@@ -537,25 +515,76 @@ static void uploadMonitorTask(void *pvParameters) {
 
         if (!wifi || cached == 0) continue;
 
-        // Upload all cached files — always process index 0 since remove shifts the array
-        while (sdDirCacheGetCount() > 0 && WiFi.status() == WL_CONNECTED) {
+        // Upload cached files in two passes: audio first, then photos —
+        // recovery of the core product is never queued behind a photo, and a
+        // repeatedly failing photo can't starve audio retries. Each pass
+        // always processes index 0 of its class since remove() shifts the array.
+        bool failed = false;
+
+        // Pass 1 — audio (/lifelog)
+        while (!failed && sdDirCacheGetCount() > 0 && WiFi.status() == WL_CONNECTED) {
             time_t epoch = 0;
-            const char *path = sdDirCacheGetEntry(0, &epoch);
+            char pathCopy[64];
+            const char *path = nullptr;
+            uint16_t n = sdDirCacheGetCount();
+            for (uint16_t i = 0; i < n; i++) {
+                const char *p = sdDirCacheGetEntry(i, &epoch);
+                if (p && !isPhotoPath(p)) {
+                    path = p;
+                    // Stable copy: uploadFile's internal success-cleanup
+                    // removes the cache entry, shifting the array — the
+                    // entry pointer must not be used after the call.
+                    snprintf(pathCopy, sizeof(pathCopy), "%s", p);
+                    break;
+                }
+            }
+            if (!path) break;  // no audio entries left → photos pass
 
-            ESP_LOGI(TAG, "uploadMonitor: attempting %s", path);
+            ESP_LOGI(TAG, "uploadMonitor: attempting %s", pathCopy);
 
-            if (uploadFile(path, orphanId++, 0, true, epoch, 0, 0)) {
+            // uploadFile deletes the file and removes the cache entry
+            // internally on success. The monitor must NOT repeat that: a
+            // second sdDirCacheRemove(path) after the shift would name the
+            // NEXT entry and delete its file unuploaded (data loss).
+            if (uploadFile(pathCopy, orphanId++, 0, true, epoch, 0, 0)) {
+                ESP_LOGI(TAG, "uploadMonitor: uploaded and deleted %s", pathCopy);
+                vTaskDelay(pdMS_TO_TICKS(500));  // brief delay between files
+            } else {
+                ESP_LOGW(TAG, "uploadMonitor: upload failed, stopping");
+                failed = true;
+            }
+        }
+
+        // Pass 2 — photos (/photos). Unsynced-clock photos (epoch 0 from
+        // photo_boot* names) stay on SD: the server derives the recording
+        // association from the capture timestamp, so they are never uploaded
+        // with a guessed time. They are skipped here and picked up once a
+        // cache rebuild re-registers them with a real epoch.
+        while (!failed && sdDirCacheGetCount() > 0 && WiFi.status() == WL_CONNECTED) {
+            time_t capEpoch = 0;
+            const char *path = nullptr;
+            uint16_t n = sdDirCacheGetCount();
+            for (uint16_t i = 0; i < n; i++) {
+                const char *p = sdDirCacheGetEntry(i, &capEpoch);
+                if (p && isPhotoPath(p) && capEpoch > PHOTO_EPOCH_FLOOR) { path = p; break; }
+            }
+            if (!path) break;  // no uploadable photo entries left
+
+            ESP_LOGI(TAG, "uploadMonitor: attempting photo %s", path);
+
+            if (uploadPhotoFile(path, capEpoch)) {
                 sdTake();
                 SD.remove(path);
                 sdGive();
+                // Log BEFORE sdDirCacheRemove(): `path` points into the cache
+                // array and remove() shifts entries over it.
+                ESP_LOGI(TAG, "uploadMonitor: photo uploaded and deleted %s", path);
                 sdDirCacheRemove(path);
-                ESP_LOGI(TAG, "uploadMonitor: uploaded and deleted %s", path);
+                vTaskDelay(pdMS_TO_TICKS(500));  // brief delay between files
             } else {
-                ESP_LOGW(TAG, "uploadMonitor: upload failed, stopping");
-                break;
+                ESP_LOGW(TAG, "uploadMonitor: photo upload failed, stopping");
+                failed = true;
             }
-
-            vTaskDelay(pdMS_TO_TICKS(500));  // brief delay between files
         }
 
         // If we drained all files (cache now empty), signal burst-end to close the session
@@ -569,8 +598,21 @@ static void uploadMonitorTask(void *pvParameters) {
 }
 
 void startUploadMonitorTask() {
-    xTaskCreatePinnedToCore(uploadMonitorTask, "uploadMon", 12288, NULL, 1, &uploadMonitorTaskHandle, 1);
-    ESP_LOGI(TAG, "Upload monitor task started (every 30s, core 1, stack 12288)");
+    if (!s_uploadMonStack) {
+        s_uploadMonStack = psramStackAlloc(UPLOAD_MON_STACK_SIZE, "uploadMon");
+    }
+    TaskHandle_t h = NULL;
+    if (s_uploadMonStack) {
+        h = xTaskCreateStaticPinnedToCore(uploadMonitorTask, "uploadMon", UPLOAD_MON_STACK_SIZE,
+                                          NULL, 1, s_uploadMonStack, &s_uploadMonTCB, 1);
+    }
+    if (h) {
+        uploadMonitorTaskHandle = h;
+        ESP_LOGI(TAG, "Upload monitor task started (every 30s, core 1, PSRAM stack %d)",
+                 UPLOAD_MON_STACK_SIZE);
+    } else {
+        ESP_LOGE(TAG, "Upload monitor task failed to start");
+    }
 }
 
 // ── Burst-end helper: signal end of offline upload burst ────────────
@@ -795,6 +837,163 @@ bool uploadFileFromMemory(const uint8_t *data, uint32_t size,
     }
 }
 
+// ── Photo upload ────────────────────────────────────────────────────
+
+// Upload captured photo bytes to POST /api/v1/photos. Multipart fields:
+// captured_at (epoch seconds, required by the server) + file (JPEG bytes —
+// the server validates by magic bytes and ignores declared types/filenames).
+// Server-side sha256 dedup makes retries idempotent: 200 means accepted,
+// whether fresh ({"status":"ok"}) or duplicate ({"duplicate":true}).
+bool uploadPhotoFromMemory(const uint8_t *data, uint32_t size,
+                           const char* filename, time_t capturedAt) {
+    if (WiFi.status() != WL_CONNECTED) {
+        ESP_LOGW(TAG, "No WiFi connection");
+        return false;
+    }
+
+    if (!oauth2Client().hasValidToken()) {
+        ESP_LOGW(TAG, "No valid OAuth token, skipping photo upload");
+        return false;
+    }
+
+    uint32_t uploadStart = millis();
+
+    String boundary = "----LifeLogBoundary" + String(millis());
+    String prefix = "--" + boundary + "\r\n";
+    prefix += "Content-Disposition: form-data; name=\"captured_at\"\r\n\r\n";
+    char capturedAtStr[32];
+    snprintf(capturedAtStr, sizeof(capturedAtStr), "%ld", (long)capturedAt);
+    prefix += capturedAtStr;
+    prefix += "\r\n";
+
+    String fileHeader = "--" + boundary + "\r\n";
+    fileHeader += "Content-Disposition: form-data; name=\"file\"; filename=\"" + String(filename) + "\"\r\n";
+    fileHeader += "Content-Type: image/jpeg\r\n\r\n";
+
+    String suffix = "\r\n--" + boundary + "--\r\n";
+    uint32_t contentLength = prefix.length() + fileHeader.length() + size + suffix.length();
+
+    // Build URL — /api/v1/photos
+    char url[256];
+    bool useTls = false;
+    if (strncmp(deviceSettings.serverHost, "https://", 8) == 0) {
+        useTls = true;
+        snprintf(url, sizeof(url), "%s:%u/api/v1/photos",
+                 deviceSettings.serverHost, deviceSettings.serverPort);
+    } else if (strncmp(deviceSettings.serverHost, "http://", 7) == 0) {
+        snprintf(url, sizeof(url), "%s:%u/api/v1/photos",
+                 deviceSettings.serverHost, deviceSettings.serverPort);
+    } else {
+        snprintf(url, sizeof(url), "http://%s:%u/api/v1/photos",
+                 deviceSettings.serverHost, deviceSettings.serverPort);
+    }
+
+    esp_http_client_config_t config = {};
+    config.url = url;
+    config.method = HTTP_METHOD_POST;
+    config.timeout_ms = 30000;
+    config.buffer_size = 4096;
+    config.buffer_size_tx = 4096;
+    if (useTls) {
+        config.skip_cert_common_name_check = true;
+    }
+
+    esp_http_client_handle_t client = esp_http_client_init(&config);
+    if (!client) {
+        ESP_LOGE(TAG, "Failed to init HTTP client for photo upload");
+        return false;
+    }
+
+    char contentType[128];
+    snprintf(contentType, sizeof(contentType), "multipart/form-data; boundary=%s", boundary.c_str());
+    esp_http_client_set_header(client, "Content-Type", contentType);
+
+    // Attach to OAuth proxy (handles Bearer injection + 401 retry)
+    oauth2Client().setTransport(client);
+
+    int retryLimit = 2;
+    int httpStatus = 0;
+
+    for (int attempt = 0; attempt < retryLimit; attempt++) {
+        oauth2Client().open(contentLength);
+        oauth2Client().write(prefix.c_str(), prefix.length());
+        oauth2Client().write(fileHeader.c_str(), fileHeader.length());
+
+        uint32_t totalSent = 0;
+        while (totalSent < size) {
+            uint32_t chunk = size - totalSent;
+            if (chunk > 4096) chunk = 4096;
+            oauth2Client().write(data + totalSent, chunk);
+            totalSent += chunk;
+            vTaskDelay(pdMS_TO_TICKS(1));
+        }
+
+        oauth2Client().write(suffix.c_str(), suffix.length());
+
+        oauth2Client().fetch_headers();
+        httpStatus = oauth2Client().get_status_code();
+
+        if (httpStatus == -401) {
+            ESP_LOGD(TAG, "Auth failed, retrying photo with new token");
+            continue;
+        }
+        break;
+    }
+
+    oauth2Client().close();
+    esp_http_client_cleanup(client);
+
+    uint32_t elapsed = millis() - uploadStart;
+    if (httpStatus == 200) {
+        ESP_LOGI(TAG, "Photo upload done: %s %lums (%lub, captured_at=%ld)",
+                 filename, (unsigned long)elapsed, (unsigned long)size, (long)capturedAt);
+        return true;
+    }
+    ESP_LOGE(TAG, "Photo upload failed: %s %lums status=%d", filename,
+             (unsigned long)elapsed, httpStatus);
+    return false;
+}
+
+// SD-tier photo upload: read the JPEG into PSRAM under a short lock, then
+// POST. Returns true when the server accepted the photo (fresh or
+// duplicate); the monitor then deletes the local file. Log-only failures.
+static bool uploadPhotoFile(const char *path, time_t capturedAt) {
+    if (capturedAt <= PHOTO_EPOCH_FLOOR) {
+        ESP_LOGW(TAG, "photo %s has no valid capture time (unsynced clock) — not uploading", path);
+        return false;
+    }
+
+    sdTake();
+    File f = SD.open(path, FILE_READ);
+    if (!f) {
+        sdGive();
+        ESP_LOGE(TAG, "photo open failed: %s", path);
+        return false;
+    }
+    size_t size = f.size();
+    uint8_t *buf = size ? (uint8_t *)ps_malloc(size) : nullptr;
+    bool readOk = false;
+    if (buf) {
+        readOk = (f.read(buf, size) == (int)size);
+    }
+    f.close();
+    sdGive();
+
+    if (!buf) {
+        ESP_LOGE(TAG, "photo ps_malloc(%u) failed", (unsigned)size);
+        return false;
+    }
+    if (!readOk) {
+        free(buf);
+        ESP_LOGE(TAG, "photo short read: %s", path);
+        return false;
+    }
+
+    bool ok = uploadPhotoFromMemory(buf, size, path, capturedAt);
+    free(buf);
+    return ok;
+}
+
 // ── Async upload task — receives UploadRequests from writer, uploads, frees buffer ─
 
 // uploadQueue is owned by upload.cpp — writer.cpp calls setUploadQueueHandle() to register it.
@@ -864,10 +1063,16 @@ static void uploadTask(void *pvParameters) {
 }
 
 void startUploadTask(TaskHandle_t *outHandle) {
-    TaskHandle_t handle;
-    BaseType_t created = xTaskCreatePinnedToCore(uploadTask, "uploadTask", 16384, NULL, 2, &handle, 1);
-    if (created == pdPASS) {
-        ESP_LOGI(TAG, "Upload task started (core 1, stack 16384)");
+    if (!s_uploadTaskStack) {
+        s_uploadTaskStack = psramStackAlloc(UPLOAD_TASK_STACK_SIZE, "uploadTask");
+    }
+    TaskHandle_t handle = NULL;
+    if (s_uploadTaskStack) {
+        handle = xTaskCreateStaticPinnedToCore(uploadTask, "uploadTask", UPLOAD_TASK_STACK_SIZE,
+                                               NULL, 2, s_uploadTaskStack, &s_uploadTaskTCB, 1);
+    }
+    if (handle) {
+        ESP_LOGI(TAG, "Upload task started (core 1, PSRAM stack %d)", UPLOAD_TASK_STACK_SIZE);
         if (outHandle) *outHandle = handle;
     } else {
         ESP_LOGE(TAG, "Upload task failed to start");
