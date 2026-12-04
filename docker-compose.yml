@@ -1,4 +1,3 @@
-version: '3.8'
 
 services:
   # PostgreSQL Database - Encrypted Data Service
@@ -118,7 +117,7 @@ services:
       context: ./transcription-worker
       dockerfile: Dockerfile.full
     ports:
-      - "9001:9000"  # health endpoint only
+      - "9001:9001"  # health endpoint only (Dockerfile.full binds 9001)
     environment:
       - SERVER_URL=${TRANSCRIPTION_SERVER_URL:-http://server:8443}
       - POLL_INTERVAL=${TRANSCRIPTION_WORKER_POLL_INTERVAL:-5}
