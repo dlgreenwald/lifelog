@@ -471,12 +471,9 @@ void uploadAllRecordings() {
     uint32_t orphanId = 0x80000000;
     int uploaded = 0;
     for (int i = 0; i < count; i++) {
+        // uploadFile deletes the file and cache entry internally on success.
         if (uploadFile(paths[i], orphanId++, 0, true, 0, 0, 0)) {
-            sdTake();
-            SD.remove(paths[i]);
-            sdGive();
             uploaded++;
-            ESP_LOGD(TAG, "Deleted %s", paths[i]);
         }
     }
     ESP_LOGI(TAG, "Done: %d files uploaded", uploaded);
@@ -527,24 +524,30 @@ static void uploadMonitorTask(void *pvParameters) {
         // Pass 1 — audio (/lifelog)
         while (!failed && sdDirCacheGetCount() > 0 && WiFi.status() == WL_CONNECTED) {
             time_t epoch = 0;
+            char pathCopy[64];
             const char *path = nullptr;
             uint16_t n = sdDirCacheGetCount();
             for (uint16_t i = 0; i < n; i++) {
                 const char *p = sdDirCacheGetEntry(i, &epoch);
-                if (p && !isPhotoPath(p)) { path = p; break; }
+                if (p && !isPhotoPath(p)) {
+                    path = p;
+                    // Stable copy: uploadFile's internal success-cleanup
+                    // removes the cache entry, shifting the array — the
+                    // entry pointer must not be used after the call.
+                    snprintf(pathCopy, sizeof(pathCopy), "%s", p);
+                    break;
+                }
             }
             if (!path) break;  // no audio entries left → photos pass
 
-            ESP_LOGI(TAG, "uploadMonitor: attempting %s", path);
+            ESP_LOGI(TAG, "uploadMonitor: attempting %s", pathCopy);
 
-            if (uploadFile(path, orphanId++, 0, true, epoch, 0, 0)) {
-                sdTake();
-                SD.remove(path);
-                sdGive();
-                // Log BEFORE sdDirCacheRemove(): `path` points into the cache
-                // array and remove() shifts entries over it.
-                ESP_LOGI(TAG, "uploadMonitor: uploaded and deleted %s", path);
-                sdDirCacheRemove(path);
+            // uploadFile deletes the file and removes the cache entry
+            // internally on success. The monitor must NOT repeat that: a
+            // second sdDirCacheRemove(path) after the shift would name the
+            // NEXT entry and delete its file unuploaded (data loss).
+            if (uploadFile(pathCopy, orphanId++, 0, true, epoch, 0, 0)) {
+                ESP_LOGI(TAG, "uploadMonitor: uploaded and deleted %s", pathCopy);
                 vTaskDelay(pdMS_TO_TICKS(500));  // brief delay between files
             } else {
                 ESP_LOGW(TAG, "uploadMonitor: upload failed, stopping");
