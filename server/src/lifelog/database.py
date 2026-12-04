@@ -2331,3 +2331,134 @@ async def mark_speaker_self(user_id: int, speaker_id: int, is_self: bool) -> boo
             is_self,
         )
         return result == "UPDATE 1"
+
+
+async def save_photo(
+    user_id: int,
+    captured_at,
+    photo_filename: str,
+    content_type: str,
+    sha256_hex: str,
+) -> dict:
+    """Insert a photo, deduplicating on (user_id, sha256).
+
+    Returns {"id": int, "duplicate": bool} — duplicate=True means an
+    identical photo already existed and no new row/file was needed.
+    """
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT id FROM photos WHERE user_id = $1 AND sha256 = $2",
+            user_id,
+            sha256_hex,
+        )
+        if row:
+            return {"id": row["id"], "duplicate": True}
+        row = await conn.fetchrow(
+            """INSERT INTO photos
+               (user_id, captured_at, photo_filename, content_type, sha256)
+               VALUES ($1, $2, $3, $4, $5)
+               ON CONFLICT (user_id, sha256) DO NOTHING
+               RETURNING id""",
+            user_id,
+            captured_at,
+            photo_filename,
+            content_type,
+            sha256_hex,
+        )
+        if row:
+            return {"id": row["id"], "duplicate": False}
+        # Lost a race with a concurrent identical upload
+        row = await conn.fetchrow(
+            "SELECT id FROM photos WHERE user_id = $1 AND sha256 = $2",
+            user_id,
+            sha256_hex,
+        )
+        return {"id": row["id"], "duplicate": True}
+
+
+async def get_photos_in_range(user_id: int, start, end) -> list[dict]:
+    """Get photo metadata for photos captured in [start, end)."""
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """SELECT id, captured_at, content_type, sha256
+               FROM photos
+               WHERE user_id = $1 AND captured_at >= $2 AND captured_at < $3
+               ORDER BY captured_at""",
+            user_id,
+            start,
+            end,
+        )
+        return [dict(row) for row in rows]
+
+
+async def get_photo(user_id: int, photo_id: int) -> dict | None:
+    """Get one photo's storage metadata. Returns None if not owned by user."""
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """SELECT id, photo_filename, content_type, sha256, captured_at
+               FROM photos
+               WHERE user_id = $1 AND id = $2""",
+            user_id,
+            photo_id,
+        )
+        return dict(row) if row else None
+
+
+async def get_photo_by_hash(user_id: int, sha256_hex: str) -> dict | None:
+    """Find a photo by content hash. Returns None if no identical photo exists."""
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT id FROM photos WHERE user_id = $1 AND sha256 = $2",
+            user_id,
+            sha256_hex,
+        )
+        return dict(row) if row else None
+
+
+async def get_photos_for_recording(
+    user_id: int,
+    recording_id: int,
+    session_id: int | None,
+    window_start,
+    window_end,
+) -> list[dict]:
+    """Get photos captured inside a recording's time window.
+
+    ``window_start``/``window_end`` come from the recording's audio range
+    (falling back to the recording timestamp / session end).  When the
+    recording belongs to a session, photos already claimed by sibling
+    partitions of the same session are excluded so a photo never appears
+    on two recordings.
+    """
+    async with pool.acquire() as conn:
+        if session_id is not None:
+            rows = await conn.fetch(
+                """SELECT p.id, p.captured_at, p.content_type
+                   FROM photos p
+                   WHERE p.user_id = $1
+                     AND p.captured_at >= $2 AND p.captured_at < $3
+                     AND NOT EXISTS (
+                         SELECT 1 FROM recordings r2
+                         WHERE r2.session_id = $4 AND r2.id <> $5
+                           AND r2.audio_range_start IS NOT NULL
+                           AND p.captured_at >= r2.audio_range_start
+                           AND p.captured_at < COALESCE(r2.audio_range_end, $3)
+                     )
+                   ORDER BY p.captured_at""",
+                user_id,
+                window_start,
+                window_end,
+                session_id,
+                recording_id,
+            )
+        else:
+            rows = await conn.fetch(
+                """SELECT id, captured_at, content_type
+                   FROM photos
+                   WHERE user_id = $1 AND captured_at >= $2 AND captured_at < $3
+                   ORDER BY captured_at""",
+                user_id,
+                window_start,
+                window_end,
+            )
+        return [dict(row) for row in rows]

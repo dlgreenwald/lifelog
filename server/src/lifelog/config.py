@@ -35,6 +35,9 @@ class Settings(BaseSettings):
 
     # Audio storage
     audio_storage_path: str = "/data/audio"
+
+    # Photo storage
+    photos_storage_path: str = "/data/photos"
     audio_storage_limit_gb: float = 0  # 0 = no limit
     audio_retention_days: int = 0  # 0 = no limit
 

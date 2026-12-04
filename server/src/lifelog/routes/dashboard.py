@@ -1,6 +1,7 @@
 import os
 import subprocess
 import tempfile
+from datetime import timedelta
 from zoneinfo import ZoneInfo
 
 import structlog
@@ -34,6 +35,7 @@ from lifelog.database import (
     get_decision_recording_id,
     get_decisions,
     get_decisions_for_recording,
+    get_photos_for_recording,
     get_recording,
     get_recordings_by_date,
     get_session_user_id,
@@ -243,6 +245,34 @@ async def get_recording_detail(
     _resolve_transcript_speaker_labels(
         recording, recording.get("speaker_segments") or []
     )
+
+    # Photos captured within this recording's time window.  The window is
+    # the recording's audio range, falling back to the recording timestamp
+    # and the session end; sibling partitions' windows exclude their photos.
+    window_start = recording.get("audio_range_start") or recording.get("timestamp")
+    window_end = (
+        recording.get("audio_range_end")
+        or recording.get("session_ended_at")
+        or (window_start + timedelta(hours=1) if window_start else None)
+    )
+    photos = []
+    if window_start and window_end:
+        photos = await get_photos_for_recording(
+            user["id"],
+            recording_id,
+            recording.get("session_id"),
+            window_start,
+            window_end,
+        )
+    recording["photos"] = [
+        {
+            "id": p["id"],
+            "uri": f"/api/v1/photos/{p['id']}",
+            "captured_at": p["captured_at"].isoformat(),
+            "content_type": p["content_type"],
+        }
+        for p in photos
+    ]
     return _normalize_recording(recording)
 
 

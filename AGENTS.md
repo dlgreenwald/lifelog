@@ -111,7 +111,7 @@ graph LR
 ```
 lifelog/
 ├── server/src/lifelog/    FastAPI orchestrator (Python)
-│   ├── routes/            upload.py, dashboard.py, speakers.py, transcription.py
+│   ├── routes/            upload.py, dashboard.py, speakers.py, transcription.py, photos.py
 │   ├── pipeline/          speaker_client.py, llm.py
 │   ├── worker.py          Upload/session/job orchestrator
 │   ├── models.py          Pydantic request/response models
@@ -221,7 +221,7 @@ docker-compose logs -f server  # Tail orchestrator logs
 
 ```bash
 # Python services (each in its own venv)
-cd server && .venv/bin/python -m pytest tests/ -q        # 180 tests
+cd server && .venv/bin/python -m pytest tests/ -q        # 220 tests
 cd diarization && .venv/bin/python -m pytest tests/ -q   # 8 tests
 cd speaker-id && .venv/bin/python -m pytest tests/ -q    # 19 tests
 cd transcription-worker && python -m pytest -q           # 35 tests
@@ -311,7 +311,8 @@ for mod in ["pyannote", "pyannote.audio", "torch"]:
 | `server/src/lifelog/auth.py` | API key + OIDC validation with `Depends()` |
 | `server/src/lifelog/crypto.py` | Per-user Fernet audio encryption (PBKDF2 key derivation) |
 | `server/src/lifelog/validation.py` | Input validation and prompt injection defense for user-supplied LLM context |
-| `server/src/lifelog/routes/speakers.py` | Speaker rename, merge, and delete endpoints |
+|`server/src/lifelog/routes/speakers.py`|Speaker rename, merge, and delete endpoints|
+|`server/src/lifelog/routes/photos.py`|Photo upload/list/serve endpoints — `POST /photos` (magic-byte sniff, sha256 dedup), `GET /photos?start=&end=`, `GET /photos/{id}` (ETag + private-cache)|
 | `server/src/lifelog/pipeline/speaker_client.py` | `resolve_speaker()` centroid + match client for `POST /resolve` |
 | `server/src/lifelog/speaker_names.py` | Alliterative generated speaker names (`generate_speaker_name()`) |
 | `server/src/lifelog/pipeline/llm.py` | LLM prompt template + `summarize()` |
@@ -391,6 +392,7 @@ Schema changes are managed by [Alembic](https://alembic.sqlalchemy.org/) in `ser
 - `022_session_retry_count.py` — Adds retry_count to sessions
 - `023_speakers_table.py` — Creates speakers table; voiceprints become 1-many per speaker (backfilled from distinct (user_id, name))
 - `032_recording_notes.py` — Adds `notes TEXT NULL` column to recordings
+- `033_photos.py` — Adds photos table for device photo uploads (deduped on (user_id, sha256); no recording FK — association is by `captured_at` time window at read time)
 
 **Running migrations:**
 
@@ -451,7 +453,7 @@ A failed build produces `conclusion: failure` for that component's job in `ci.ym
 
 ### Test counts
 
-Total: **~459 tests** across 6 components (180 server + 8 diarization + 19 speaker-id + 35 transcription-worker + 139 dashboard + 78 firmware-ota).
+Total: **~526 tests** across 6 components (220 server + 8 diarization + 19 speaker-id + 35 transcription-worker + 139 dashboard + 105 firmware-ota).
 ### Python test framework
 
 - **pytest** with `pytest-asyncio` (`asyncio_mode = "auto"`)
@@ -545,7 +547,7 @@ Each component has a `build.sh` that runs its full verification pipeline. The to
 | Script | Steps |
 |--------|-------|
 | `build.sh` | Runs all component builds, reports pass/fail |
-| `server/build.sh` | venv bootstrap (uv) → ruff lint → pytest (180 tests) |
+| `server/build.sh` | venv bootstrap (uv) → ruff lint → pytest (220 tests) |
 | `diarization/build.sh` | venv bootstrap (uv) → ruff lint → pytest (8 tests) |
 | `speaker-id/build.sh` | venv bootstrap (uv) → ruff lint → pytest (19 tests) |
 | `dashboard/build.sh` | tsc type check → vite build → vitest (119 tests) → bundle size |
