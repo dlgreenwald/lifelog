@@ -9,6 +9,7 @@
 #include "audio.h"
 #include "config.h"
 #include <Arduino.h>
+#include <esp_heap_caps.h>
 #include "FS.h"
 #include "SD.h"
 #include "esp_log.h"
@@ -36,6 +37,14 @@ static void photoTask(void *pvParameters) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 
         busy = true;
+
+        // Diagnostic: cam_hal needs a contiguous 16 KB INTERNAL (DMA-capable)
+        // block for its DMA buffer; task stacks also live in internal RAM, so
+        // this is the number to watch if init fails with "DMA buffer malloc
+        // failed".
+        ESP_LOGI(TAG, "internal heap: free=%u largest=%u (DMA 16KB required)",
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL));
 
         if (!cameraInit()) {
             ESP_LOGE(TAG, "cameraInit failed — capture skipped, task stays alive");
@@ -106,9 +115,12 @@ static void photoTask(void *pvParameters) {
 
 void photoTaskStart(UBaseType_t prio, BaseType_t core) {
     TaskHandle_t handle;
-    BaseType_t created = xTaskCreatePinnedToCore(photoTask, "photo", 16384, NULL, prio, &handle, core);
+    // 8KB stack (internal RAM is precious: cam_hal needs a contiguous 16KB
+    // DMA block). Raised from the plan's 16KB after cam_dma_config OOM on
+    // hardware — task stacks are internal-RAM consumers too.
+    BaseType_t created = xTaskCreatePinnedToCore(photoTask, "photo", 8192, NULL, prio, &handle, core);
     if (created == pdPASS) {
-        ESP_LOGI(TAG, "Photo task started (core %d, stack 16384)", (int)core);
+        ESP_LOGI(TAG, "Photo task started (core %d, stack 8192)", (int)core);
         photoTaskHandle = handle;
     } else {
         ESP_LOGE(TAG, "Photo task failed to start");

@@ -162,7 +162,7 @@ void touchInputStart(UBaseType_t prio, BaseType_t core) {
     btn.setTripleClickHandler(onTripleClick);
     btn.begin(BTN_VIRTUAL_PIN);
 
-    BaseType_t created = xTaskCreatePinnedToCore(touchTask, "touch", 4096, NULL,
+    BaseType_t created = xTaskCreatePinnedToCore(touchTask, "touch", 3072, NULL,
                                                  prio, &s_touchTaskHandle, core);
     if (created != pdPASS) {
         ESP_LOGE(TAG, "failed to create touch task");

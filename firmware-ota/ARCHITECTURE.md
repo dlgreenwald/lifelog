@@ -24,9 +24,9 @@ graph TB
         fetch["afeFetchTask<br/>8KB stack, pri=5"]
         writer["writerTask<br/>48KB stack, pri=5"]
         upload["uploadTask<br/>16KB stack, pri=2"]
-        photo["photoTask<br/>16KB stack, pri=2"]
+        photo["photoTask<br/>8KB stack, pri=2"]
         mon["uploadMonitorTask<br/>12KB stack, pri=1"]
-        touch["touchTask<br/>4KB stack, pri=1"]
+        touch["touchTask<br/>3KB stack, pri=1"]
         loop["Arduino loop<br/>(OTA + stats)"]
     end
 
@@ -81,7 +81,7 @@ The dual-core ESP32-S3 is split deliberately:
 | Core | Tasks | Rationale |
 |------|-------|-----------|
 | **Core 0** | `afeFeedTask` only | Isolates I2S DMA reads from SD/WiFi contention. DMA and FSPI share internal bus resources — keeping DMA on a separate core prevents bus conflicts. |
-| **Core 1** | `afeFetchTask`, `writerTask`, `uploadTask`, `photoTask`, `uploadMonitorTask`, `touchTask`, Arduino `loop()` | All audio processing, file I/O, and network operations run here. `uploadTask` (pri=2) owns all HTTP uploads — never blocks the writer. `photoTask` (pri=2, 16KB stack) is parked on a notification and runs camera init → UXGA JPEG capture → `/photos/` SD save → camera deinit per triple-tap, below the audio tasks (pri=5). `uploadMonitorTask` (pri=1) wakes every 30s and handles SD-resident orphan files. `touchTask` (pri=1, 4KB stack) polls `touchRead(T1)` at 50 Hz through Button2's virtual-button loop with an adaptive baseline (EMA, quiet-window gated, NVS-persisted). |
+| **Core 1** | `afeFetchTask`, `writerTask`, `uploadTask`, `photoTask`, `uploadMonitorTask`, `touchTask`, Arduino `loop()` | All audio processing, file I/O, and network operations run here. `uploadTask` (pri=2) owns all HTTP uploads — never blocks the writer. `photoTask` (pri=2, 8KB stack — internal RAM must stay ≥16KB contiguous for cam_hal's DMA buffer) is parked on a notification and runs camera init → UXGA JPEG capture → `/photos/` SD save → camera deinit per triple-tap, below the audio tasks (pri=5). `uploadMonitorTask` (pri=1) wakes every 30s and handles SD-resident orphan files. `touchTask` (pri=1, 3KB stack) polls `touchRead(T1)` at 50 Hz through Button2's virtual-button loop with an adaptive baseline (EMA, quiet-window gated, NVS-persisted). |
 
 ```mermaid
 graph TB
@@ -283,8 +283,8 @@ flowchart TB
     G --> H["xTaskCreatePinnedToCore<br/>afe_feed → Core 0"]
     G --> I["xTaskCreatePinnedToCore<br/>afe_fetch → Core 1"]
     G --> J["xTaskCreatePinnedToCore<br/>writer → Core 1"]
-    J --> P["photoTaskStart()<br/>16KB stack, Core 1, pri=2<br/>parked on notification"]
-    P --> T["touchInputStart()<br/>4KB stack, Core 1, pri=1<br/>Button2 loop @50Hz"]
+    J --> P["photoTaskStart()<br/>8KB stack, Core 1, pri=2<br/>parked on notification"]
+    P --> T["touchInputStart()<br/>3KB stack, Core 1, pri=1<br/>Button2 loop @50Hz"]
     H --> K["setWriterTaskHandle()"]
     I --> K
     J --> K
