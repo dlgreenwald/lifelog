@@ -15,6 +15,7 @@ vi.mock('../api/client', () => ({
     completeTodo: vi.fn().mockResolvedValue({ ok: true }),
     deleteTodo: vi.fn().mockResolvedValue({ ok: true }),
     fetchAudio: vi.fn().mockResolvedValue('blob:mock'),
+    fetchPhoto: vi.fn().mockResolvedValue('blob:mock-photo'),
     getActiveRecording: vi.fn().mockResolvedValue(null),
     deleteRecording: vi.fn().mockResolvedValue({ ok: true }),
     reprocessRecording: vi.fn().mockResolvedValue({ ok: true }),
@@ -253,5 +254,47 @@ describe('RecordingDetail', () => {
     expect(screen.queryByText(/SPEAKER_01/)).not.toBeInTheDocument();
     // Label button suppressed during live recording
     expect(screen.queryByRole('button', { name: 'Label' })).not.toBeInTheDocument();
+  });
+
+  it('does not render photos card when recording has no photos', async () => {
+    mockApi.getRecording.mockResolvedValue(mockRecording);
+
+    renderDetail();
+
+    await waitFor(() => {
+      expect(screen.getByText('Discussed Q1 roadmap and assigned tasks.')).toBeInTheDocument();
+    });
+    expect(document.querySelector('.photos-panel')).toBeNull();
+  });
+
+  it('renders photos card between notes and audio when recording has photos', async () => {
+    const withPhotos = {
+      ...mockRecording,
+      photos: [
+        { id: 1, uri: '/api/v1/photos/1', captured_at: '2024-01-15T10:31:00', content_type: 'image/jpeg' },
+      ],
+      speaker_segments: [{ speaker: 'Alice', start: 0, end: 3, text: 'Let us plan Q1.' }],
+    };
+    mockApi.getRecording.mockResolvedValue(withPhotos);
+    // Speaker segments so the audio card also renders
+    mockApi.fetchPhoto.mockResolvedValue('blob:mock-photo');
+
+    renderDetail();
+
+    await waitFor(() => {
+      expect(screen.getByText('Photos')).toBeInTheDocument();
+      expect(screen.getAllByRole('img').length).toBeGreaterThan(0);
+    });
+    const photosPanel = document.querySelector('.photos-panel');
+    expect(photosPanel).not.toBeNull();
+    // Card sits after the notes panel and before the audio card in the DOM
+    const notesPanel = document.querySelector('.notes-panel');
+    const audioCard = document.querySelector('.audio-player');
+    expect(notesPanel).not.toBeNull();
+    expect(audioCard).not.toBeNull();
+    expect(photosPanel!.compareDocumentPosition(audioCard!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(notesPanel!.compareDocumentPosition(audioCard!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Notes precedes the photos card, which precedes the audio card
+    expect(notesPanel!.compareDocumentPosition(photosPanel!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });
