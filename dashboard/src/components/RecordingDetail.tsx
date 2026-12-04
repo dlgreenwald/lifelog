@@ -8,8 +8,9 @@ import AudioPlayer from './AudioPlayer';
 import TranscriptBubble from './TranscriptBubble';
 import SummaryCard from './SummaryCard';
 import NotesPanel from './NotesPanel';
+import PhotosPanel from './PhotosPanel';
 import { Collapsible, CollapsibleTrigger, CollapsibleContent } from './ui/collapsible';
-import type { Recording, Speaker, Todo, Decision } from '../types';
+import type { Recording, Speaker, Todo, Decision, PhotoMetadata } from '../types';
 
 export default function RecordingDetail() {
   const { id } = useParams<{ id: string }>();
@@ -95,6 +96,9 @@ export default function RecordingDetail() {
     text: seg.text,
     audio_filename: seg.audio_filename,
   }));
+
+  // Photos captured during this recording's window (server embeds in detail response)
+  const photos: PhotoMetadata[] = recording?.photos ?? [];
 
 
   const loadRecording = useCallback(() => {
@@ -377,6 +381,7 @@ export default function RecordingDetail() {
               onNotesChanged={handleNotesChanged}
             />
           )}
+          {photos.length > 0 && <PhotosPanel photos={photos} />}
           {playerSegments.length > 0 && (
             <div className="audio-player">
               <h3>Audio</h3>
@@ -703,6 +708,7 @@ export default function RecordingDetail() {
                 onNotesChanged={handleNotesChanged}
               />
             )}
+            {photos.length > 0 && <PhotosPanel photos={photos} />}
             {playerSegments.length > 0 && (
               <div className="audio-player">
                 <h3>Audio</h3>

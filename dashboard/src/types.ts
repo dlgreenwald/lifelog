@@ -30,6 +30,17 @@ export interface Recording {
   partition_index?: number;
   audio_range_start?: string | null;
   audio_range_end?: string | null;
+  /** Photos captured within this recording's time window (server PR #152 contract). */
+  photos?: PhotoMetadata[];
+}
+
+/** Photo embedded in recording detail — bytes served by GET /photos/{id}. */
+export interface PhotoMetadata {
+  id: number;
+  /** Server-relative URI including the /api/v1 prefix, e.g. /api/v1/photos/42. */
+  uri: string;
+  captured_at: string;
+  content_type: string;
 }
 
 export interface Speaker {
