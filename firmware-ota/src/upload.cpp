@@ -11,6 +11,22 @@ extern "C" esp_err_t esp_crt_bundle_attach(void *conf);
 
 static const char* TAG = "UPLOAD";
 
+// Task stacks in PSRAM: the TLS handshakes run in these tasks, yet HWM shows
+// only ~2KB of each ever used — PSRAM latency is irrelevant at their cadence
+// and frees 28KB of internal DRAM (writer-task precedent, src/main.cpp).
+#define UPLOAD_TASK_STACK_SIZE 16384
+static StackType_t *s_uploadTaskStack = NULL;
+static StaticTask_t s_uploadTaskTCB;
+#define UPLOAD_MON_STACK_SIZE 12288
+static StackType_t *s_uploadMonStack = NULL;
+static StaticTask_t s_uploadMonTCB;
+
+static StackType_t *psramStackAlloc(size_t bytes, const char *what) {
+    StackType_t *p = (StackType_t *)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!p) ESP_LOGE(TAG, "%s PSRAM stack allocation failed", what);
+    return p;
+}
+
 // Forward declaration — defined later in this file
 static time_t _parse_epoch_from_filename(const char *filename);
 static bool uploadPhotoFile(const char *path, time_t capturedAt);
@@ -55,12 +71,14 @@ struct SdCacheEntry {
     time_t epoch;
 };
 
-static struct {
+// PSRAM-allocated at sdDirCacheInit (~4.6KB) — populated once, read-only
+// lookups afterwards. Static RAM is too scarce for a cold-path lookup table.
+static struct Cache {
     SdCacheEntry entries[SD_CACHE_MAX_ENTRIES];
     uint16_t count;
     bool valid;
     bool wasFull;  // true if cache hit 64-entry limit at any point
-} sdDirCache;
+} *sdDirCache = NULL;
 
 // Alphanumeric qsort comparison — rec_<epoch>_<index>.opus filenames sort chronologically
 static int _cache_cmp(const void *a, const void *b) {
@@ -68,7 +86,19 @@ static int _cache_cmp(const void *a, const void *b) {
 }
 
 void sdDirCacheInit() {
-    memset(&sdDirCache, 0, sizeof(sdDirCache));
+    if (!sdDirCache) {
+        sdDirCache = (struct Cache *)heap_caps_malloc(sizeof(struct Cache),
+                                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!sdDirCache) {
+            // PSRAM unavailable — fall back to internal so the pipeline still works
+            sdDirCache = (struct Cache *)malloc(sizeof(struct Cache));
+        }
+        if (!sdDirCache) {
+            ESP_LOGE(TAG, "sdDirCache allocation failed");
+            return;
+        }
+    }
+    memset(sdDirCache, 0, sizeof(*sdDirCache));
 
     File root = SD.open("/lifelog");
     if (!root) {
@@ -87,9 +117,9 @@ void sdDirCacheInit() {
 #endif
         const char *name = f.name();
         if (strncmp(name, "lifelog/", 8) == 0) name += 8;
-        snprintf(sdDirCache.entries[n].filename, sizeof(sdDirCache.entries[n].filename),
+        snprintf(sdDirCache->entries[n].filename, sizeof(sdDirCache->entries[n].filename),
                  "/lifelog/%s", name);
-        sdDirCache.entries[n].epoch = _parse_epoch_from_filename(name);
+        sdDirCache->entries[n].epoch = _parse_epoch_from_filename(name);
         n++;
         f.close();
     }
@@ -105,9 +135,9 @@ void sdDirCacheInit() {
             if (!String(f.name()).endsWith(".jpg")) { f.close(); continue; }
             const char *name = f.name();
             if (strncmp(name, "photos/", 7) == 0) name += 7;
-            snprintf(sdDirCache.entries[n].filename, sizeof(sdDirCache.entries[n].filename),
+            snprintf(sdDirCache->entries[n].filename, sizeof(sdDirCache->entries[n].filename),
                      "/photos/%s", name);
-            sdDirCache.entries[n].epoch = photoEpochFromFilename(name);
+            sdDirCache->entries[n].epoch = photoEpochFromFilename(name);
             n++;
             f.close();
         }
@@ -117,48 +147,48 @@ void sdDirCacheInit() {
     // Sort alphanumerically — stable, fast, zero allocation. Also puts
     // /lifelog before /photos, matching the audio-first monitor walk.
     if (n > 1) {
-        qsort(sdDirCache.entries, n, sizeof(SdCacheEntry), _cache_cmp);
+        qsort(sdDirCache->entries, n, sizeof(SdCacheEntry), _cache_cmp);
     }
-    sdDirCache.count = n;
-    sdDirCache.valid = true;
+    sdDirCache->count = n;
+    sdDirCache->valid = true;
     // Preserve wasFull across rebuilds: only true if we hit the entry limit,
     // meaning there are likely more files on SD we haven't picked up yet.
     // Once we scan and find fewer than 64 entries, wasFull stays false
     // and the cache will correctly drain to 0 without another rebuild.
     if (n == SD_CACHE_MAX_ENTRIES) {
-        sdDirCache.wasFull = true;
+        sdDirCache->wasFull = true;
     }
 
     ESP_LOGI(TAG, "sdDirCache: scanned %u entries from /lifelog + /photos%s", n,
-             sdDirCache.wasFull ? " (more files on SD)" : "");
+             sdDirCache->wasFull ? " (more files on SD)" : "");
 }
 
 const char *sdDirCacheGetEntry(uint16_t i, time_t *outEpoch) {
-    if (!sdDirCache.valid || i >= sdDirCache.count) return nullptr;
-    if (outEpoch) *outEpoch = sdDirCache.entries[i].epoch;
-    return sdDirCache.entries[i].filename;
+    if (!sdDirCache->valid || i >= sdDirCache->count) return nullptr;
+    if (outEpoch) *outEpoch = sdDirCache->entries[i].epoch;
+    return sdDirCache->entries[i].filename;
 }
 
 uint16_t sdDirCacheGetCount() {
-    return sdDirCache.valid ? sdDirCache.count : 0;
+    return sdDirCache->valid ? sdDirCache->count : 0;
 }
 
 void sdDirCacheRemove(const char *filename) {
-    if (!sdDirCache.valid || sdDirCache.count == 0) return;
-    for (uint16_t i = 0; i < sdDirCache.count; i++) {
-        if (strcmp(sdDirCache.entries[i].filename, filename) == 0) {
+    if (!sdDirCache->valid || sdDirCache->count == 0) return;
+    for (uint16_t i = 0; i < sdDirCache->count; i++) {
+        if (strcmp(sdDirCache->entries[i].filename, filename) == 0) {
             // Shift remaining entries down
-            for (uint16_t j = i; j < sdDirCache.count - 1; j++) {
-                sdDirCache.entries[j] = sdDirCache.entries[j + 1];
+            for (uint16_t j = i; j < sdDirCache->count - 1; j++) {
+                sdDirCache->entries[j] = sdDirCache->entries[j + 1];
             }
-            sdDirCache.count--;
-            ESP_LOGD(TAG, "sdDirCache: removed %s (%u remaining)", filename, sdDirCache.count);
+            sdDirCache->count--;
+            ESP_LOGD(TAG, "sdDirCache: removed %s (%u remaining)", filename, sdDirCache->count);
 
             // If cache drained after being full, rebuild to pick up overflow files
-            if (sdDirCache.count == 0 && sdDirCache.wasFull) {
+            if (sdDirCache->count == 0 && sdDirCache->wasFull) {
                 ESP_LOGI(TAG, "sdDirCache: drained after overflow, rebuilding in 5s");
                 vTaskDelay(pdMS_TO_TICKS(5000));
-                sdDirCache.wasFull = false;
+                sdDirCache->wasFull = false;
                 sdDirCacheInit();
                 vTaskDelay(pdMS_TO_TICKS(5000));
             }
@@ -168,20 +198,20 @@ void sdDirCacheRemove(const char *filename) {
 }
 
 void sdDirCacheInvalidate() {
-    sdDirCache.valid = false;
-    sdDirCache.count = 0;
+    sdDirCache->valid = false;
+    sdDirCache->count = 0;
 }
 
 bool sdDirCacheAdd(const char *fullPath, time_t epoch) {
-    if (!sdDirCache.valid) return false;
-    if (sdDirCache.count >= SD_CACHE_MAX_ENTRIES) {
-        sdDirCache.wasFull = true;  // mark for rebuild when cache drains
+    if (!sdDirCache->valid) return false;
+    if (sdDirCache->count >= SD_CACHE_MAX_ENTRIES) {
+        sdDirCache->wasFull = true;  // mark for rebuild when cache drains
         return false;
     }
-    snprintf(sdDirCache.entries[sdDirCache.count].filename,
-             sizeof(sdDirCache.entries[0].filename), "%s", fullPath);
-    sdDirCache.entries[sdDirCache.count].epoch = epoch;
-    sdDirCache.count++;
+    snprintf(sdDirCache->entries[sdDirCache->count].filename,
+             sizeof(sdDirCache->entries[0].filename), "%s", fullPath);
+    sdDirCache->entries[sdDirCache->count].epoch = epoch;
+    sdDirCache->count++;
     return true;
 }
 
@@ -457,10 +487,6 @@ void uploadAllRecordings() {
         s_offlineSessionId = 0;
     }
 }
-// ── Requirement 2: Auto batch upload task ──────────────────────────
-
-static TaskHandle_t autoUploadTaskHandle = NULL;
-
 // Parse epoch from filename like "rec_1726926612_042.opus" → returns 1726926612, or 0 if invalid
 static time_t _parse_epoch_from_filename(const char *filename) {
     // Strip path prefix
@@ -472,72 +498,6 @@ static time_t _parse_epoch_from_filename(const char *filename) {
     time_t epoch = strtoll(base + 4, &end, 10);
     if (end == base + 4 || epoch <= 0) return 0;
     return epoch;
-}
-
-static void autoUploadTask(void *pvParameters) {
-    const TickType_t interval = pdMS_TO_TICKS(30000);  // 30 seconds
-    while (true) {
-        vTaskDelay(interval);
-
-        if (WiFi.status() != WL_CONNECTED) continue;
-
-        sdTake();
-        File root = SD.open("/lifelog");
-        if (!root) { sdGive(); continue; }
-
-        char paths[32][64];
-        time_t epochs[32];
-        int count = 0;
-        while (count < 32) {
-            sdTake();
-            File f = root.openNextFile();
-            sdGive();
-            if (!f) break;
-#ifdef AUDIO_FORMAT_OPUS_ACTIVE
-            if (String(f.name()).endsWith(".opus")) {
-#else
-            if (String(f.name()).endsWith(".wav")) {
-#endif
-                // Strip "lifelog/" prefix if present (ESP32 SD returns full relative paths)
-                const char *fname = f.name();
-                if (strncmp(fname, "lifelog/", 8) == 0) fname += 8;
-                snprintf(paths[count], sizeof(paths[count]), "/lifelog/%s", fname);
-                epochs[count] = _parse_epoch_from_filename(fname);
-                count++;
-            }
-        }
-        sdTake();
-        root.close();
-        sdGive();
-        if (count == 0) {
-            ESP_LOGI(TAG, "Auto-upload: no files on SD, queue=%lu", (unsigned long)getUploadQueueDepth());
-            continue;
-        }
-        ESP_LOGI(TAG, "Auto-upload: found %d files on SD, queue=%lu", count,
-                 (unsigned long)getUploadQueueDepth());
-
-        uint32_t orphanId = 0x80000000;
-        for (int i = 0; i < count; i++) {
-            if (uploadFile(paths[i], orphanId++, 0, true, epochs[i], 0, 0)) {
-                sdTake();
-                SD.remove(paths[i]);
-                sdGive();
-                ESP_LOGI(TAG, "Auto-uploaded and deleted: %s", paths[i]);
-            }
-            vTaskDelay(pdMS_TO_TICKS(500));  // brief delay between files
-        }
-
-        // Signal end of this batch upload burst
-        if (s_offlineSessionId != 0) {
-            burstEndOfflineSession(s_offlineSessionId);
-            s_offlineSessionId = 0;
-        }
-    }
-}
-
-void startAutoUploadTask() {
-    xTaskCreatePinnedToCore(autoUploadTask, "autoUpload", 12288, NULL, 1, &autoUploadTaskHandle, 1);
-    ESP_LOGI(TAG, "Auto-upload task started (every 30s, core 1, stack 12288)");
 }
 
 static TaskHandle_t uploadMonitorTaskHandle = NULL;
@@ -635,8 +595,21 @@ static void uploadMonitorTask(void *pvParameters) {
 }
 
 void startUploadMonitorTask() {
-    xTaskCreatePinnedToCore(uploadMonitorTask, "uploadMon", 12288, NULL, 1, &uploadMonitorTaskHandle, 1);
-    ESP_LOGI(TAG, "Upload monitor task started (every 30s, core 1, stack 12288)");
+    if (!s_uploadMonStack) {
+        s_uploadMonStack = psramStackAlloc(UPLOAD_MON_STACK_SIZE, "uploadMon");
+    }
+    TaskHandle_t h = NULL;
+    if (s_uploadMonStack) {
+        h = xTaskCreateStaticPinnedToCore(uploadMonitorTask, "uploadMon", UPLOAD_MON_STACK_SIZE,
+                                          NULL, 1, s_uploadMonStack, &s_uploadMonTCB, 1);
+    }
+    if (h) {
+        uploadMonitorTaskHandle = h;
+        ESP_LOGI(TAG, "Upload monitor task started (every 30s, core 1, PSRAM stack %d)",
+                 UPLOAD_MON_STACK_SIZE);
+    } else {
+        ESP_LOGE(TAG, "Upload monitor task failed to start");
+    }
 }
 
 // ── Burst-end helper: signal end of offline upload burst ────────────
@@ -1087,10 +1060,16 @@ static void uploadTask(void *pvParameters) {
 }
 
 void startUploadTask(TaskHandle_t *outHandle) {
-    TaskHandle_t handle;
-    BaseType_t created = xTaskCreatePinnedToCore(uploadTask, "uploadTask", 16384, NULL, 2, &handle, 1);
-    if (created == pdPASS) {
-        ESP_LOGI(TAG, "Upload task started (core 1, stack 16384)");
+    if (!s_uploadTaskStack) {
+        s_uploadTaskStack = psramStackAlloc(UPLOAD_TASK_STACK_SIZE, "uploadTask");
+    }
+    TaskHandle_t handle = NULL;
+    if (s_uploadTaskStack) {
+        handle = xTaskCreateStaticPinnedToCore(uploadTask, "uploadTask", UPLOAD_TASK_STACK_SIZE,
+                                               NULL, 2, s_uploadTaskStack, &s_uploadTaskTCB, 1);
+    }
+    if (handle) {
+        ESP_LOGI(TAG, "Upload task started (core 1, PSRAM stack %d)", UPLOAD_TASK_STACK_SIZE);
         if (outHandle) *outHandle = handle;
     } else {
         ESP_LOGE(TAG, "Upload task failed to start");

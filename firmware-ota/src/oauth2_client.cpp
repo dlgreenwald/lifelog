@@ -2,6 +2,7 @@
 
 #include "oauth2_client.h"
 #include <Preferences.h>
+#include <esp_heap_caps.h>
 
 static OAuth2DeviceFlow _flow;
 
@@ -19,10 +20,15 @@ static const char* espGetString(const char* ns, const char* key, const char* def
     p.begin(ns, true);
     String result = p.getString(key, def ? def : "");
     p.end();
-    // Rotating static buffers — caller must copy before next getString call
-    // 2048 bytes: access_token can be a full JWT (~1500-2048 bytes)
-    static char _bufs[4][2048];
+    // Rotating buffers (PSRAM, allocated on first use) — caller must copy
+    // before next getString call. 2048 bytes: access_token can be a full
+    // JWT (~1500-2048 bytes). Strictly sequential use; cold path.
+    static char (*_bufs)[2048] = nullptr;
     static int idx = 0;
+    if (!_bufs) {
+        _bufs = (char (*)[2048])heap_caps_malloc(4 * 2048, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!_bufs) _bufs = (char (*)[2048])malloc(4 * 2048);  // PSRAM unavailable fallback
+    }
     char* buf = _bufs[idx++ & 3];
     strlcpy(buf, result.c_str(), 2048);
     return buf;

@@ -36,7 +36,8 @@ PDM Mic (GPIO42 CLK, GPIO41 DIN)
 | `afe_feed` | 0 | 8192 | 5 | I2S DMA reads → AFE feed |
 | `afe_fetch` | 1 | 8192 | 5 | AFE fetch → VAD → ring buffer |
 | `writer` | 1 | 49152 in **PSRAM** (`xTaskCreateStatic`, stack from `heap_caps_malloc(MALLOC_CAP_SPIRAM)`) | 5 | Ring buffer → Opus → SD. Real stack usage ~48.9KB (stackHW 208B free; ~1.3KB our code, rest is precompiled libopus depth) — internal DRAM cannot afford it (fragmentation lottery lost the writer silently once; .bss reservation starved WiFi/afe_fetch instead). PSRAM stack frees 49KB internal for WiFi/camera-DMA/photo. Never allocate smaller: it would overflow. Enabled by `CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY=y` in the precompiled framework |
-| `uploader` | 1 | 16384 | 2 | Background HTTP uploads |
+| `uploader` | 1 | 16384 in **PSRAM** (xTaskCreateStatic) | 2 | Background HTTP uploads. HWM ~2.2KB of 16KB — PSRAM stack frees internal for TLS bursts (writer-task precedent) |
+| `uploadMon` | 1 | 12288 in **PSRAM** (xTaskCreateStatic) | 1 | 30s orphan cycle: audio entries then photos. HWM ~2KB |
 | `photo` | 1 | 8192 | 2 | Parked on notification; camera init → UXGA JPEG → `/photos/` save → deinit per triple-tap. Stack kept small — internal RAM must stay ≥16KB contiguous for cam_hal DMA |
 | `touch` | 1 | 3072 | 1 | Button2 virtual-button loop @50Hz, adaptive `touchRead(T1)` baseline |
 | `loop` (Arduino) | 1 | default | 1 | OTA, stats logging |

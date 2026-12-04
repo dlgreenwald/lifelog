@@ -5,6 +5,12 @@
 #include <cstring>
 #include <ctime>
 
+// Polling-task PSRAM stack storage (see createPollingTask()). Defined
+// unconditionally — harmless in test builds, required for the non-test link.
+#define OAUTH2_POLL_STACK_SIZE 8192
+StackType_t *OAuth2DeviceFlow::s_pollStack = NULL;
+StaticTask_t OAuth2DeviceFlow::s_pollTCB;
+
 #if !defined(OAUTH2_TESTING)
 static const char* TAG = "OAUTH";
 #endif
@@ -39,6 +45,7 @@ void OAuth2DeviceFlow::pollOnce() {
 }
 #else
 #include <esp_http_client.h>
+#include <esp_heap_caps.h>
 // ESP-IDF cert bundle — the symbol is in precompiled libmbedtls.a
 extern "C" esp_err_t esp_crt_bundle_attach(void *conf);
 #endif
@@ -168,8 +175,7 @@ void OAuth2DeviceFlow::start() {
 #ifndef OAUTH2_TESTING
             int savedState = _state;
             xSemaphoreGive(static_cast<SemaphoreHandle_t>(_mutex));
-            xTaskCreatePinnedToCore(pollingTaskEntry, "oauth2_poll", 8192,
-                                    this, 2, reinterpret_cast<TaskHandle_t*>(&_pollingTaskHandle), 1);
+            createPollingTask();
             ESP_LOGI(TAG, "Created polling task (state=%d)", savedState);
 #endif
         }
@@ -405,6 +411,29 @@ void OAuth2DeviceFlow::clearConfig() {
 
 void OAuth2DeviceFlow::pollingTaskEntry(void* param) {
     static_cast<OAuth2DeviceFlow*>(param)->pollingTaskLoop();
+}
+
+// Polling task stack in PSRAM: TLS token-refresh handshakes run in this task
+// (HWM ~6KB of 8192). Frees 8KB of internal DRAM — writer-task precedent.
+// The task is created at most once per boot (idle/suspend cycles reuse it),
+// so a single static stack/TCB pair is safe.
+bool OAuth2DeviceFlow::createPollingTask() {
+#ifndef OAUTH2_TESTING
+    if (!s_pollStack) {
+        s_pollStack = (StackType_t *)heap_caps_malloc(OAUTH2_POLL_STACK_SIZE,
+                                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
+    if (!s_pollStack) {
+        ESP_LOGE(TAG, "oauth2_poll PSRAM stack allocation failed");
+        return false;
+    }
+    _pollingTaskHandle = xTaskCreateStaticPinnedToCore(pollingTaskEntry, "oauth2_poll",
+                                                       OAUTH2_POLL_STACK_SIZE, this, 2,
+                                                       s_pollStack, &s_pollTCB, 1);
+    return _pollingTaskHandle != NULL;
+#else
+    return false;  // test mode: no task is created
+#endif
 }
 
 void OAuth2DeviceFlow::pollingTaskLoop() {

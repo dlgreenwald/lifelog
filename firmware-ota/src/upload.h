@@ -28,8 +28,6 @@ bool sdDirCacheAdd(const char *fullPath, time_t epoch);
 bool uploadFile(const char* filename, uint32_t utteranceId, uint32_t chunkIndex,
                 bool isFinal, time_t recordedAt, uint32_t startMs, uint32_t endMs);
 void uploadAllRecordings();
-// Start background task that auto-uploads orphan SD recordings every 30s
-void startAutoUploadTask();
 void startUploadMonitorTask();
 void startUploadTask(TaskHandle_t *outHandle);
 void setUploadQueueHandle(QueueHandle_t q);

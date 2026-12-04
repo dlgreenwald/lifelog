@@ -702,6 +702,9 @@ static void logStats() {
     // ── Memory ──
     ESP_LOGI("SYSTEM", "heap free: %lu bytes", (unsigned long)ESP.getFreeHeap());
     ESP_LOGI("SYSTEM", "psram free: %lu bytes", (unsigned long)ESP.getFreePsram());
+    // Largest free internal block vs the 16KB camera-DMA floor — the
+    // fragmentation trend line (heap_caps_print_heap_info = per-region).
+    heap_caps_print_heap_info(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
 
     // ── Buffer health ──
     ESP_LOGI("SYSTEM", "buf stalls: %lu (max %lu ms)",

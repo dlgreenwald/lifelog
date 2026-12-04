@@ -21,6 +21,33 @@ static const char* TAG = "PHOTO";
 static TaskHandle_t photoTaskHandle = NULL;
 static volatile bool busy = false;
 
+// Camera DMA seat: a 16384-byte internal DMA-capable block reserved at boot
+// (pristine heap) and freed only around cameraInit/deinit. Without it, the
+// DMA buffer freed by each capture is the heap's largest free block, and
+// best-fit nibbles it with small allocations until the camera no longer fits
+// (16372 free vs 16384 required after a few captures; 14324 after 12h uptime).
+// Free seat → init → capture → deinit → re-seat keeps the region owned by the
+// camera pipeline between captures.
+#define CAM_DMA_SEAT_SIZE 16384
+static void *s_dmaSeat = NULL;
+
+static void dmaSeatAlloc(void) {
+    if (!s_dmaSeat) {
+        s_dmaSeat = heap_caps_malloc(CAM_DMA_SEAT_SIZE,
+                                     MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    }
+    if (!s_dmaSeat) {
+        ESP_LOGE(TAG, "camera DMA seat allocation failed — fragmentation; retry next capture");
+    }
+}
+
+static void dmaSeatFree(void) {
+    if (s_dmaSeat) {
+        heap_caps_free(s_dmaSeat);
+        s_dmaSeat = NULL;
+    }
+}
+
 // Returns the capture epoch used (0 = clock unsynced — photo named
 // photo_boot<millis>.jpg via generatePhotoFilename, filename.h).
 static time_t photoFilename(char *buf, size_t len) {
@@ -44,8 +71,13 @@ static void photoTask(void *pvParameters) {
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL),
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL));
 
+        // Free the DMA seat so esp_camera_init's best-fit malloc lands in a
+        // guaranteed-clean 16KB region.
+        dmaSeatFree();
+
         if (!cameraInit()) {
             ESP_LOGE(TAG, "cameraInit failed — capture skipped, task stays alive");
+            dmaSeatAlloc();
             busy = false;
             continue;
         }
@@ -54,6 +86,7 @@ static void photoTask(void *pvParameters) {
         if (!fb) {
             ESP_LOGE(TAG, "cameraCaptureJpeg failed — capture skipped");
             cameraDeinit();
+            dmaSeatAlloc();
             busy = false;
             continue;
         }
@@ -107,11 +140,15 @@ static void photoTask(void *pvParameters) {
 
         cameraReturnFb(fb);
         cameraDeinit();
+        dmaSeatAlloc();  // grab the just-freed DMA block back for the next capture
         busy = false;
     }
 }
 
 void photoTaskStart(UBaseType_t prio, BaseType_t core) {
+    // Reserve the DMA seat from the pristine boot heap — guarantees a clean
+    // 16KB DMA region for cameraInit regardless of later fragmentation.
+    dmaSeatAlloc();
     TaskHandle_t handle;
     // 8KB stack (internal RAM is precious: cam_hal needs a contiguous 16KB
     // DMA block). Raised from the plan's 16KB after cam_dma_config OOM on
