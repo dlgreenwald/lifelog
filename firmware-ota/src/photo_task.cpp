@@ -1,8 +1,9 @@
 // Photo capture task — triple-tap request → camera JPEG → SD /photos/.
 // Mirrors the writer.cpp whole-file SD lock idiom (writer.cpp:305–334, ADR-0002).
-// Photos are deliberately NOT added to the upload pipeline's directory cache:
-// sdDirCacheAdd() would make them visible to uploadAllRecordings(), and photo
-// upload is a separate PR. Photos stay invisible to the upload pipeline.
+// Successful captures register in the SD dir cache (sdDirCacheAdd); the
+// upload monitor uploads them after audio entries and deletes the file on
+// success. uploadAllRecordings() still only enumerates /lifelog — photos
+// ride the monitor path exclusively, never the live queue.
 
 #include "photo_task.h"
 #include "camera.h"
@@ -10,6 +11,7 @@
 #include "config.h"
 #include <Arduino.h>
 #include <esp_heap_caps.h>
+#include "upload.h"
 #include "FS.h"
 #include "SD.h"
 #include "esp_log.h"
@@ -19,16 +21,12 @@ static const char* TAG = "PHOTO";
 static TaskHandle_t photoTaskHandle = NULL;
 static volatile bool busy = false;
 
-// "photo_<epoch>.jpg" when the clock is sane, else "photo_boot<millis>.jpg"
-// (millis() since boot). generateFilenameUtc() hardcodes rec_*.opus names
-// (filename.h) and is not reusable here. No String class — char buffer only.
-static void photoFilename(char *buf, size_t len) {
-    time_t now = time(nullptr);
-    if (now > 1500000000) {
-        snprintf(buf, len, "/photos/photo_%ld.jpg", (long)now);
-    } else {
-        snprintf(buf, len, "/photos/photo_boot%lu.jpg", (unsigned long)millis());
-    }
+// Returns the capture epoch used (0 = clock unsynced — photo named
+// photo_boot<millis>.jpg via generatePhotoFilename, filename.h).
+static time_t photoFilename(char *buf, size_t len) {
+    time_t capturedAt = photoCapturedAtOrZero(time(nullptr));
+    generatePhotoFilename(buf, len, capturedAt, millis());
+    return capturedAt;
 }
 
 static void photoTask(void *pvParameters) {
@@ -61,7 +59,7 @@ static void photoTask(void *pvParameters) {
         }
 
         char path[64];
-        photoFilename(path, sizeof(path));
+        time_t capturedAt = photoFilename(path, sizeof(path));
 
         // Whole-file sdMutex hold (~100–300 ms at SD SPI clock) — ADR-0002.
         uint32_t t0 = millis();
@@ -100,12 +98,12 @@ static void photoTask(void *pvParameters) {
         } else {
             ESP_LOGI(TAG, "saved %s (%lu bytes in %lums)", path,
                      (unsigned long)written, (unsigned long)(millis() - t0));
+            // Photos join the upload pipeline via the SD dir cache: the
+            // upload monitor uploads them after audio entries (audio first),
+            // then deletes the file on success. Unsynced-clock photos carry
+            // epoch 0 — the monitor holds them on SD until the clock syncs.
+            sdDirCacheAdd(path, capturedAt);
         }
-
-        // Deliberately NOT calling sdDirCacheAdd(): photos must stay invisible
-        // to the upload pipeline (uploadAllRecordings enumerates the /lifelog
-        // directory directly, not this cache). Photo upload to server is a
-        // separate PR.
 
         cameraReturnFb(fb);
         cameraDeinit();

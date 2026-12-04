@@ -95,7 +95,7 @@ PDM Mic (GPIO42 CLK, GPIO41 DIN)
 | `src/camera.h` | Public: cameraInit/Deinit, cameraCaptureJpeg, cameraReturnFb |
 | `src/camera.cpp` | OV2640 wrapper: lazy esp_camera_init, UXGA JPEG capture, PSRAM framebuffer, deinit per capture (TAG="CAMERA") |
 | `src/photo_task.h` | Public: photoTaskStart(prio, core), photoRequestCapture(), photoCaptureBusy() |
-| `src/photo_task.cpp` | Capture worker: notify-parked task, camera capture, whole-file sdMutex SD write to /photos/, never enters sdDirCache (TAG="PHOTO") |
+| `src/photo_task.cpp` | Capture worker: notify-parked task, camera capture, whole-file sdMutex SD write to /photos/, registers in sdDirCache for monitor-path upload (TAG="PHOTO") |
 | `src/oauth2_client.cpp` | ESP32 OAuth2 Preferences-backed storage for device flow |
 | `src/oauth2_client.h` | Public: oauth2ClientInit(), oauth2Client() |
 | `src/afe_stubs.h` | Weak stubs for esp-dl/FFT, wakenet, and dl/base symbols not in precompiled libs |
@@ -172,7 +172,7 @@ esptool.py --chip esp32s3 --port /dev/ttyACM1 --baud 921600 \
 ### Tests
 
 ```bash
-pio test -e test                  # Run all native tests (93 + 12 touch = 105)
+pio test -e test                  # Run all native tests (93 + 12 touch + 7 photo = 112)
 ```
 
 ### Serial Monitor
@@ -365,13 +365,14 @@ To fix this properly: restructure tests to `#include` the actual `.cpp` files (w
 ### Framework
 
 - **Unity** (throwtheswitch/Unity@^2.5.2) — native platform, no hardware needed
-- **105 tests** across 13 categories (LED state machine + fixed-point AGC added in 2026-Q3; touch baseline added with the photo-capture feature)
+- **112 tests** across 14 categories (LED state machine + fixed-point AGC added in 2026-Q3; touch baseline and photo filename helpers added with the photo-capture feature)
 
 ### Categories
 
 | Category | Tests | Description |
 |---|---|---|
 | Touch baseline | 12 | EMA adaptation, outlier/quiet/rate-cap gates, trigger detection, stuck timeout, touch-end quiet stamp, rebase |
+| Photo filenames | 7 | Epoch-gated naming, boot fallback, epoch parsing, path classification |
 | WAV header | 13 | RIFF/WAVE magic, fmt chunk, sample rate, data chunk, sizes |
 | Opus Head | 8 | Magic, version, channels, preskip, sample rate, gain, mapping, size |
 | Opus Tags | 5 | Magic, vendor string, tag count, total size |
@@ -443,7 +444,7 @@ pio test -e test
 
 | Script | Steps |
 |---|---|
-| `build.sh` | pio compile → srmodels pack → native tests (105 tests) |
+| `build.sh` | pio compile → srmodels pack → native tests (112 tests) |
 
 ## Dependencies
 
@@ -471,3 +472,4 @@ Linked esp-sr libs: `esp_audio_front_end`, `esp_audio_processor`, `dl_lib`, `vad
 5. **File index persists in RAM only**: Lost on reboot, may reuse filenames. Use `upload` command to clear old files.
 6. **OTA protocol**: `platformio.ini` defaults to `esptool`. USB flash requires `esptool.py` directly with correct offsets (0x0, 0x8000, 0x10000, 0x610000).
 7. **Model partition not SPIFFS**: Despite `data, spiffs` type, it's memory-mapped raw binary. Don't use SPIFFS API.
+8. **esp-sr headers: framework stubs shadow libdeps**: the Arduino framework ships example-stub `espressif__esp-sr` headers (no `WAKENET_COEFF`); the real headers live per-env under `.pio/libdeps/<env>/esp-sr/`. Each env's `build_flags` must carry its OWN `-I.pio/libdeps/<env>/esp-sr/...` lines — a hardcoded base-env path silently misses in other envs (fresh dev-env checkouts failed on `WAKENET_COEFF` until the dev env got explicit flags). esp-sr is pinned to a commit SHA, not `#v2.0.0` — the upstream tag moved and a fresh clone once pulled a rewritten `library.json`.

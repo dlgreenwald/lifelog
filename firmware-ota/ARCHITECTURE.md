@@ -33,7 +33,7 @@ graph TB
     subgraph Shared["Shared"]
         ring["Ring Buffer<br/>32 slots × 512 samples"]
         mutex["sdMutex<br/>(Recursive)"]
-        cache["sdDirCache<br/>(PSRAM, 64-entry)"]
+        cache["sdDirCache<br/>(static RAM, 64-entry)"]
     end
 
     afe["esp-sr AFE<br/>(NSNET2 + WebRTC VAD)"]
@@ -63,7 +63,8 @@ graph TB
     touch -->|"adaptive baseline<br/>triple-tap via Button2"| photo
     photo -->|"cameraInit/capture/deinit<br/>on each tap"| camera
     photo -->|"whole-file sdMutex lock<br/>64KB chunks"| sd
-    photo -.->|"/photos/photo_<name>.jpg<br/>never enters upload cache"| sd
+    photo -.->|"/photos/photo_<name>.jpg<br/>registered in dir cache"| sd
+    mon -.->|"photo entries after audio<br/>uploadPhotoFile() → POST /api/v1/photos"| wifi
 
     style Core0 fill:#e8f5e9
     style Core1 fill:#e3f2fd
@@ -146,20 +147,24 @@ Writes the current PSRAM buffer to `/lifelog/rec_<epoch>S<n>.opus`, then adds th
 
 ## Upload Monitor Task
 
-`uploadMonitorTask` runs every 30 seconds on Core 1 (pri=1, 12KB stack). It handles **orphan SD files only** — files written by `uploadTask` on HTTP failure or by `uploadFile()` during WiFi downtime. It:
+`uploadMonitorTask` runs every 30 seconds on Core 1 (pri=1, 12KB stack). It handles **orphan SD files only** — files written by `uploadTask` on HTTP failure, by `uploadFile()` during WiFi downtime, or captured by `photoTask` (`/photos/*.jpg`). Each cycle:
 1. Logs WiFi status and cached file count
-2. If WiFi is up and cache is non-empty: iterates index 0 repeatedly (each `sdDirCacheRemove` shifts the array), uploads via `uploadFile()`, deletes the file from SD + cache on success
-3. Breaks on first failure, waits for next 30s cycle
+2. If WiFi is up and cache is non-empty, walks the cache in **two passes: all audio entries first, then photo entries** (a repeatedly failing photo can never starve audio recovery). Audio goes via `uploadFile()`; photos go via `uploadPhotoFile()` → PSRAM read → `uploadPhotoFromMemory()` → `POST /api/v1/photos` (multipart `captured_at` + `file`, OAuth bearer)
+3. Deletes the file from SD + cache on success (photos: server-side sha256 dedup makes retries idempotent — `duplicate: true` responses count as success)
+4. Breaks on first failure, waits for next 30s cycle
+5. Photos captured before SNTP sync (`photo_boot<millis>.jpg`, epoch 0) are skipped — never uploaded with a guessed timestamp; a later cache rebuild re-registers them with a real epoch
+
+Photos ride the monitor path exclusively — they never enter the live `uploadQueue` (`uploadTask`).
 
 `uploadTask` handles all in-memory uploads (the common path). `uploadMonitorTask` is the catch-all for the SD tier.
 
 ## SD Directory Cache
 
-PSRAM-resident directory cache avoids repeated SD directory scans. The cache is a 64-entry inline struct (`~4.6KB PSRAM`) scanned once at startup.
+Directory cache avoids repeated SD directory scans. The cache is a 64-entry struct (static RAM, `~4.6KB`) scanned once at startup.
 
 | Function | Behavior |
 |----------|----------|
-| `sdDirCacheInit()` | Scans `/lifelog`, filters to `.opus`/`.wav`, sorts alphanumerically, logs count |
+| `sdDirCacheInit()` | Scans `/lifelog` (`.opus`/`.wav`) **and `/photos` (`.jpg`)**, parses epochs from filenames (`photo_boot*` → 0), sorts alphanumerically (also puts `/lifelog` before `/photos`), logs count |
 | `sdDirCacheGetEntry(i, &epoch)` | O(1) index lookup; returns `nullptr` if `i >= count` |
 | `sdDirCacheGetCount()` | Returns current entry count |
 | `sdDirCacheAdd(path, epoch)` | Appends to end (assumes timestamp-ordered insertion); returns false if `!valid` or full |
@@ -275,7 +280,7 @@ flowchart TB
     A["Serial.begin(115200)"] --> B["Delay 1000ms"]
     B --> C["bootInit()<br/>Check NVS boot counter<br/>and confirmed flag"]
     C --> D["setupWiFi()<br/>WiFiManager captive portal<br/>AP: LifeLog-Setup<br/>Timeout: 120s"]
-    D --> E["setupSD()<br/>SD.begin(SD_CS_PIN, SPI, 10000000)<br/>10MHz SPI clock (down from 25MHz)<br/>Creates /lifelog/ if missing<br/>sdDirCacheInit() — scans /lifelog into PSRAM"]
+    D --> E["setupSD()<br/>SD.begin(SD_CS_PIN, SPI, 10000000)<br/>10MHz SPI clock (down from 25MHz)<br/>Creates /lifelog/ if missing<br/>sdDirCacheInit() — scans /lifelog + /photos"]
     E --> EA["startUploadTask()<br/>16KB stack, Core 1, pri=2<br/>Polls for queue (set by writerInit)"]
     EA --> EB["startUploadMonitorTask()<br/>12KB stack, Core 1, pri=1<br/>30s poll interval"]
     EB --> F["audioInit()<br/>writerInit() — creates uploadQueue<br/>Init I2S PDM (16kHz, mono)<br/>Init esp-sr AFE (NSNET2 + WebRTC VAD)<br/>Init Opus encoder (24kbps, 20ms frames)<br/>Init OGG mux<br/>Create ring buffer"]
@@ -354,7 +359,7 @@ flowchart TB
     MON["uploadMonitorTask<br/>every 30s"]
     MON --> UP{WiFi up?<br/>Cache > 0?}
     UP -->|"no"| MONW["Wait 30s, retry"]
-    UP -->|"yes"| MONS["For each cached file:<br/>uploadFile() → HTTP POST<br/>SD.remove() on 200<br/>sdDirCacheRemove()"]
+    UP -->|"yes"| MONS["Audio entries then photo entries:<br/>uploadFile() / uploadPhotoFile() → POST<br/>SD.remove() on 200<br/>sdDirCacheRemove()"]
     MONS --> SU{Success?}
     SU -->|"yes"| SUC["Delete file, next cache entry"]
     SU -->|"no"| FAIL["Log warn, stop cycle<br/>Retry next interval"]

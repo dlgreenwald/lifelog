@@ -39,3 +39,8 @@ bool uploadFileFromMemory(const uint8_t *data, uint32_t size,
                           const char* filename, uint32_t utteranceId,
                           uint32_t chunkIndex, bool isFinal, time_t recordedAt,
                           uint32_t startMs, uint32_t endMs);
+// Upload a captured photo (JPEG bytes) to POST /api/v1/photos.
+// capturedAt must be a valid epoch seconds (> PHOTO_EPOCH_FLOOR); callers
+// gate unsynced-clock photos before calling. 200 (fresh or duplicate) = true.
+bool uploadPhotoFromMemory(const uint8_t *data, uint32_t size,
+                           const char* filename, time_t capturedAt);
