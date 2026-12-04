@@ -139,3 +139,35 @@ def test_decrypt_audio_rejects_bad_filename():
         assert False, "Should have raised ValueError"
     except ValueError:
         pass
+
+
+def test_photo_encrypt_decrypt_roundtrip():
+    """PhotoEncryption roundtrip via its own storage path."""
+    from lifelog.crypto import PhotoEncryption
+
+    tmpdir = tempfile.mkdtemp()
+    with patch("lifelog.crypto.settings") as mock_settings:
+        mock_settings.photos_storage_path = tmpdir
+        enc = PhotoEncryption()
+
+    photo_data = b"photo-bytes-here"
+    filename = enc.encrypt_photo(photo_data, "secret-a", SALT_A)
+    decrypted = enc.decrypt_photo(filename, "secret-a", SALT_A)
+    assert decrypted == photo_data
+
+
+def test_photo_decrypt_wrong_secret_fails():
+    """Decrypting a photo with the wrong secret raises InvalidToken."""
+    import pytest as _pytest
+    from cryptography.fernet import InvalidToken
+
+    from lifelog.crypto import PhotoEncryption
+
+    tmpdir = tempfile.mkdtemp()
+    with patch("lifelog.crypto.settings") as mock_settings:
+        mock_settings.photos_storage_path = tmpdir
+        enc = PhotoEncryption()
+
+    filename = enc.encrypt_photo(b"photo", "secret-a", SALT_A)
+    with _pytest.raises(InvalidToken):
+        enc.decrypt_photo(filename, "secret-b", SALT_A)

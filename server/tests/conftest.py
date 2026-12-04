@@ -5,6 +5,7 @@ import tempfile
 os.environ.setdefault("POSTGRES_PASSWORD", "test-password")
 os.environ.setdefault("OPENAI_API_KEY", "test-key")
 os.environ.setdefault("AUDIO_STORAGE_PATH", tempfile.mkdtemp())
+os.environ.setdefault("PHOTOS_STORAGE_PATH", tempfile.mkdtemp())
 
 from unittest.mock import AsyncMock, MagicMock
 

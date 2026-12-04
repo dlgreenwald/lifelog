@@ -45,6 +45,7 @@ services:
       - "host.docker.internal:host-gateway"
     volumes:
       - audio-data:/data/audio
+      - photos-data:/data/photos
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8443/health')"]
       interval: 10s
@@ -168,4 +169,5 @@ services:
 volumes:
   postgres-data:
   audio-data:
+  photos-data:
   meilisearch_data:
