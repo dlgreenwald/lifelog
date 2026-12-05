@@ -31,13 +31,31 @@ interface Group {
   indices: number[];
 }
 
-/** Group consecutive segments by speaker name, preserving order. */
+/**
+ * Silence between two same-speaker turns that starts a new bubble, so
+ * distinct comments separated by a pause don't render as one merged blob.
+ */
+const BUBBLE_GAP_THRESHOLD_S = 2.0;
+
+/**
+ * Group consecutive segments by speaker name, preserving order.
+ * A same-speaker run also breaks when the silence between the previous
+ * turn's end and the next turn's start exceeds BUBBLE_GAP_THRESHOLD_S
+ * (only when both timestamps exist; search-highlight mode carries none
+ * and keeps the old single-bubble behavior).
+ */
 function groupSegments(segments: TranscriptSegment[]): Group[] {
   const groups: Group[] = [];
   segments.forEach((seg, i) => {
     const name = seg.name ?? seg.speaker ?? "Unknown";
     const last = groups[groups.length - 1];
-    if (last && last.name === name) {
+    const prev = i > 0 ? segments[i - 1] : undefined;
+    const gapBreaks =
+      prev !== undefined &&
+      prev.end !== undefined &&
+      seg.start !== undefined &&
+      seg.start - prev.end > BUBBLE_GAP_THRESHOLD_S;
+    if (last && last.name === name && !gapBreaks) {
       last.indices.push(i);
       // Carry speaker_id forward if not already set.
       if (last.speaker_id === undefined && seg.speaker_id !== undefined) {

@@ -61,3 +61,47 @@ describe("TranscriptBubble raw-transcript debug tooltip", () => {
     expect(el.getAttribute("title")).toBeNull();
   });
 });
+
+
+describe("TranscriptBubble same-speaker bubble splitting on silence", () => {
+  it("starts a new bubble when the gap between same-speaker turns exceeds 2s", () => {
+    const { container } = render(
+      <TranscriptBubble
+        segments={[
+          { start: 64.88, end: 66.72, text: "I can go down to leave so", name: "SPEAKER_00" },
+          { start: 73.84, end: 76.72, text: "Your origin is Denmark", name: "SPEAKER_00" },
+        ]}
+      />,
+    );
+    expect(screen.getByText("I can go down to leave so")).toBeTruthy();
+    expect(screen.getByText("Your origin is Denmark")).toBeTruthy();
+    const bubbles = container.querySelectorAll('[data-slot="bubble-content"]');
+    expect(bubbles.length).toBe(2);
+  });
+
+  it("keeps same-speaker turns in one bubble when the gap is under 2s", () => {
+    const { container } = render(
+      <TranscriptBubble
+        segments={[
+          { start: 64.88, end: 66.72, text: "I can go down to leave so", name: "SPEAKER_00" },
+          { start: 67.02, end: 69.0, text: "Your origin is Denmark", name: "SPEAKER_00" },
+        ]}
+      />,
+    );
+    const bubbles = container.querySelectorAll('[data-slot="bubble-content"]');
+    expect(bubbles.length).toBe(1);
+  });
+
+  it("does not break on missing timestamps (search-highlight mode)", () => {
+    const { container } = render(
+      <TranscriptBubble
+        segments={[
+          { text: "I can go down to leave so", name: "SPEAKER_00" },
+          { text: "Your origin is Denmark", name: "SPEAKER_00" },
+        ]}
+      />,
+    );
+    const bubbles = container.querySelectorAll('[data-slot="bubble-content"]');
+    expect(bubbles.length).toBe(1);
+  });
+});
