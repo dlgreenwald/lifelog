@@ -186,3 +186,99 @@ def test_pagination_past_dedup_end_returns_empty():
     result, _ = _run_route("truck", limit=20, offset=5, raw_hits=raw)
     assert result["hits"] == []
     assert result["total"] == 1
+
+
+# ── Phrase-span injection (Meili emits no positions for phrase queries) ──
+
+
+def test_consolidate_injects_phrase_span_when_meili_has_none():
+    """Quoted phrase query: Meili returns _matchesPosition {} — the server
+    injects the contiguous span so the frontend highlights the full phrase."""
+    phrase_hit = hit(
+        3848,
+        "transcript",
+        "a",
+        {},
+        text="That fell off the truck. Final dad.",
+    )
+    out = _consolidate_by_conversation([phrase_hit], phrase="fell off the truck")
+    positions = out[0]["_matchesPosition"]["text"]
+    assert {"start": 5, "length": 18} in positions  # "fell off the truck"
+
+
+def test_injected_span_covers_stop_words_within_phrase():
+    """The span covers the whole phrase including stop words, so the frontend
+    merges Meili's per-word ranges into one contiguous highlight."""
+    per_word = {
+        "text": [
+            {"start": 5, "length": 4},  # fell
+            {"start": 18, "length": 5},  # truck
+        ]
+    }
+    phrase_hit = hit(
+        3848,
+        "transcript",
+        "a",
+        per_word,
+        text="That fell off the truck. Final dad.",
+    )
+    out = _consolidate_by_conversation([phrase_hit], phrase="fell off the truck")
+    positions = out[0]["_matchesPosition"]["text"]
+    assert {"start": 5, "length": 18} in positions  # full phrase span
+    assert len(positions) == 3  # Meili's two + ours
+
+
+def test_injection_multiple_occurrences_and_case_insensitive():
+    phrase_hit = hit(
+        1,
+        "transcript",
+        "a",
+        {},
+        text="Fell off the truck once, then FELL   OFF THE TRUCK again.",
+    )
+    out = _consolidate_by_conversation([phrase_hit], phrase="fell off the truck")
+    positions = out[0]["_matchesPosition"]["text"]
+    starts = sorted(p["start"] for p in positions)
+    assert starts[0] == 0  # "Fell off the truck"
+    # second occurrence: whitespace-flexible (three spaces between words)
+    assert any(p["start"] == 30 and p["length"] == 20 for p in positions)
+
+
+def test_no_injection_when_phrase_absent():
+    plain = hit(2, "transcript", "a", {}, text="nothing relevant here")
+    out = _consolidate_by_conversation([plain], phrase="fell off the truck")
+    assert out[0].get("_matchesPosition", {}).get("text") is None
+
+
+def test_route_strips_quotes_from_phrase():
+    """A quoted search still qualifies for the phrase bonus + highlight."""
+    phrase_hit = hit(
+        3848,
+        "transcript",
+        "a",
+        {},
+        text="That fell off the truck. Final dad.",
+    )
+    raw = {
+        "hits": [phrase_hit],
+        "estimatedTotalHits": 1,
+        "processingTimeMs": 2,
+    }
+    with patch.object(search_routes.search_module, "search", return_value=raw):
+        result = asyncio.run(
+            search_route(
+                q='"fell off the truck"',
+                kind=None,
+                status=None,
+                speaker=None,
+                date_from=None,
+                date_to=None,
+                participants=None,
+                limit=5,
+                offset=0,
+                user={"id": 1},
+            )
+        )
+    assert result["total"] == 1
+    positions = result["hits"][0]["_matchesPosition"]["text"]
+    assert {"start": 5, "length": 18} in positions
