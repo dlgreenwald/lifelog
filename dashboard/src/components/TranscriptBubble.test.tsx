@@ -105,3 +105,55 @@ describe("TranscriptBubble same-speaker bubble splitting on silence", () => {
     expect(bubbles.length).toBe(1);
   });
 });
+
+
+describe("TranscriptBubble speaker-run label and spacing", () => {
+  it("shows the speaker label only above the first bubble of a run", () => {
+    render(
+      <TranscriptBubble
+        segments={[
+          { start: 64.88, end: 66.72, text: "I can go down to leave so", name: "SPEAKER_00" },
+          { start: 73.84, end: 76.72, text: "Your origin is Denmark", name: "SPEAKER_00" },
+          { start: 80.0, end: 82.0, text: "Third comment", name: "SPEAKER_01" },
+        ]}
+      />,
+    );
+    expect(screen.getAllByText("SPEAKER_00").length).toBe(1);
+    expect(screen.getAllByText("SPEAKER_01").length).toBe(1);
+    expect(screen.getByText("Your origin is Denmark")).toBeTruthy();
+  });
+
+  it("renders continuation bubbles with the tight spacing class", () => {
+    const { container } = render(
+      <TranscriptBubble
+        segments={[
+          { start: 64.88, end: 66.72, text: "I can go down to leave so", name: "SPEAKER_00" },
+          { start: 73.84, end: 76.72, text: "Your origin is Denmark", name: "SPEAKER_00" },
+        ]}
+      />,
+    );
+    const continuation = screen
+      .getByText("Your origin is Denmark")
+      .closest(".mt-1");
+    expect(continuation).not.toBeNull();
+    // The first bubble of the run has no top margin (nothing sits above it).
+    const first = screen.getByText("I can go down to leave so").closest("div");
+    expect(first?.className).not.toContain("mt-1");
+    expect(first?.className).not.toContain("mt-4");
+    void container;
+  });
+
+  it("hides labels entirely in live mode but keeps the tight spacing", () => {
+    render(
+      <TranscriptBubble
+        hideSpeakerLabels
+        segments={[
+          { start: 64.88, end: 66.72, text: "First", name: "SPEAKER_00" },
+          { start: 73.84, end: 76.72, text: "Second", name: "SPEAKER_00" },
+        ]}
+      />,
+    );
+    expect(screen.queryByText("SPEAKER_00")).toBeNull();
+    expect(screen.getByText("Second").closest(".mt-1")).not.toBeNull();
+  });
+});

@@ -137,8 +137,12 @@ export default function TranscriptBubble({
   const groups = groupSegments(segmentsToRender);
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col">
       {groups.map((group, gi) => {
+        // A group continuing the previous group's speaker: label is shown
+        // only on the first bubble of a speaker run, and the wrapper sits
+        // closer to its predecessor.
+        const isContinuation = gi > 0 && groups[gi - 1].name === group.name;
         // Match by speaker_id when available; falls back cleanly when
         // speaker_id is absent (pre-change or unresolved segments).
         const isSelf =
@@ -147,9 +151,16 @@ export default function TranscriptBubble({
             : false;
 
         return (
-          <div key={gi} className="flex flex-col gap-1">
-            {/* Speaker label — right-aligned for self bubbles, left for others. */}
-            {!hideSpeakerLabels && (
+          <div
+            key={gi}
+            className={
+              "flex flex-col gap-1 " +
+              (isContinuation ? "mt-1" : gi > 0 ? "mt-4" : "")
+            }
+          >
+            {/* Speaker label — only on the first bubble of a speaker run;
+                right-aligned for self bubbles, left for others. */}
+            {!hideSpeakerLabels && !isContinuation && (
               <span
                 className={[
                   "px-3 text-xs font-medium text-muted-foreground",
