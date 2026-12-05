@@ -1,6 +1,7 @@
 import React from "react";
 import { Bubble, BubbleContent, BubbleGroup } from "@/components/ui/bubble";
 import type { TranscriptSegment } from "@/types";
+import { rawTranscriptDebugEnabled } from "@/utils/debug";
 
 interface TranscriptBubbleProps {
   segments: TranscriptSegment[];
@@ -144,8 +145,25 @@ export default function TranscriptBubble({
               <Bubble align={isSelf ? "end" : "start"} variant={isSelf ? "muted" : "default"}>
                 <BubbleContent>
                   {group.indices.map((segIdx) => {
-                    const text = segmentsToRender[segIdx].text ?? "";
+                    const seg = segmentsToRender[segIdx];
+                    const text = seg.text ?? "";
                     if (text.includes("[[hilite]]")) return renderFormatted(text);
+                    // Debug affordance (feature-flagged): hover shows the
+                    // pre-S1-mini transcript when cleanup changed the text.
+                    const raw = seg.raw_text;
+                    if (rawTranscriptDebugEnabled() && raw && raw !== text) {
+                      return (
+                        <React.Fragment key={segIdx}>
+                          {segIdx > group.indices[0] ? " " : null}
+                          <span
+                            title={`S1-mini raw:\n${raw}\n\nCleaned:\n${text}`}
+                            className="cursor-help underline decoration-dotted decoration-muted-foreground/50 underline-offset-4"
+                          >
+                            {text}
+                          </span>
+                        </React.Fragment>
+                      );
+                    }
                     return (
                       <React.Fragment key={segIdx}>
                         {segIdx > group.indices[0] ? " " : null}
