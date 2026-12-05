@@ -61,9 +61,10 @@ async def _session_worker(session_id: int) -> None:
     - Feed error: reconnect and retry once; if it fails again, stop instant
       transcription for this session and log.  No quick fallback — utterances
       stay untranscribed until the finalize (full) pass produces them.
-    - Transcription timeout (30s): retry the wait once; if it still times out,
-      stop instant for the session.  No quick fallback — utterances stay
-      untranscribed until finalize.
+    - Transcription timeout (settings.instant_transcribe_timeout_seconds):
+      retry the wait once; if it still times out, stop instant for the
+      session.  No quick fallback — utterances stay untranscribed until
+      finalize.
     - Queue empty for 300s: close the WebSocket and exit.  A new worker starts
       when the next utterance arrives.
     """
@@ -73,7 +74,7 @@ async def _session_worker(session_id: int) -> None:
         return
     logger.info("session_worker_started", session_id=session_id)
 
-    transcription_timeout = 30.0
+    transcription_timeout = float(settings.instant_transcribe_timeout_seconds)
     idle_timeout = 300.0
     # Once True this worker never touches the WebSocket again: every remaining
     # item is stored untranscribed and picked up by the finalize pass.

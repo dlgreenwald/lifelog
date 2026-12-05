@@ -12,6 +12,7 @@ process NEVER restarts because a restart would drop connected clients.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import logging
 import time
@@ -323,9 +324,43 @@ async def ws_instant(websocket: WebSocket, session_id: int):
         model_manager.end_user()
 
 
+def _warmup() -> None:
+    """Load Parakeet and force triton's JIT compile at container boot.
+
+    Without this, the first WS utterance after every (re)deploy pays
+    ~30-60s of model load + triton kernel compilation inside the server's
+    instant-transcribe timeout, which degrades the whole session to
+    transcript-at-finalize. Triton's compile cache persists across idle
+    unload/reload inside this container; only a container restart pays
+    this warmup again.
+    """
+    model_manager.begin_user()
+    try:
+        try:
+            models = model_manager.load()
+            asr = models.get("asr")
+            if asr is not None:
+                # 1 s of silence is enough to launch the encoder kernels
+                # triton compiles; the transcript is (validly) empty.
+                transcribe_words(asr, np.zeros(16000, dtype="float32"), language="en")
+        except Exception:
+            # Never block serving on warmup failure — the lazy per-session
+            # load path stays in charge.
+            logger.warning("live_warmup_failed", exc_info=True)
+    finally:
+        model_manager.end_user()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup: do not preload — the idle mechanism loads on first use
+    # Startup: preload + JIT-warm Parakeet so the first instant utterance is
+    # served warm. The idle-unload watchdog still reclaims the GPU after
+    # ``live_idle_grace_seconds`` of no sessions.
+    try:
+        await asyncio.to_thread(_warmup)
+        logger.info("live_warmup_complete")
+    except Exception:
+        logger.exception("live_warmup_error")
     try:
         yield
     finally:

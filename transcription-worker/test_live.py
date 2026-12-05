@@ -159,3 +159,55 @@ def test_health_shape():
     assert response["models_loaded"] is False
     assert "active_sessions" in response
     assert "last_activity" in response
+
+
+def test_warmup_loads_models_and_compiles(monkeypatch):
+    """Boot warmup: load Parakeet and run one silence transcribe (triton JIT)."""
+    fake_asr = MagicMock(name="asr")
+    transcribe = MagicMock(return_value={"words": [], "segments": [], "language": "en"})
+    monkeypatch.setattr(
+        live_mod.model_manager, "load", MagicMock(return_value={"asr": fake_asr})
+    )
+    monkeypatch.setattr(live_mod.model_manager, "begin_user", MagicMock())
+    monkeypatch.setattr(live_mod.model_manager, "end_user", MagicMock())
+    monkeypatch.setattr(live_mod, "transcribe_words", transcribe)
+
+    live_mod._warmup()
+
+    live_mod.model_manager.load.assert_called_once_with()
+    assert transcribe.call_count == 1
+    audio = transcribe.call_args.args[1]
+    assert len(audio) == 16000  # 1 s of silence at 16 kHz
+
+
+def test_warmup_survives_model_load_failure(monkeypatch):
+    """A failed warmup logs and leaves the lazy path in charge, never raises."""
+    monkeypatch.setattr(
+        live_mod.model_manager,
+        "load",
+        MagicMock(side_effect=RuntimeError("CUDA unavailable")),
+    )
+    monkeypatch.setattr(live_mod.model_manager, "begin_user", MagicMock())
+    monkeypatch.setattr(live_mod.model_manager, "end_user", MagicMock())
+
+    live_mod._warmup()  # must not raise
+
+    live_mod.model_manager.end_user.assert_called_once_with()
+
+
+def test_warmup_runs_during_lifespan_startup(monkeypatch):
+    """The lifespan calls the warmup before serving, and shuts down after."""
+    called = []
+    monkeypatch.setattr(live_mod, "_warmup", lambda: called.append(True))
+    shutdown = MagicMock()
+    monkeypatch.setattr(live_mod.model_manager, "shutdown", shutdown)
+
+    async def run():
+        async with live_mod.lifespan(live_mod.app):
+            pass
+
+    import asyncio
+
+    asyncio.run(run())
+    assert called == [True]
+    shutdown.assert_called_once_with()

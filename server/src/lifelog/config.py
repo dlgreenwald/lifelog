@@ -64,6 +64,11 @@ class Settings(BaseSettings):
 
     # Instant (per-utterance) transcription via WebSocket to transcription-live
     transcription_live_url: str = "http://transcription-live:9000"
+    # Per-utterance wait for the live service's result, retried once before
+    # the session degrades to transcript-at-finalize. 90s covers a mid-session
+    # idle-unload/reload of Parakeet (~10-25s); with the live service's boot
+    # warmup, steady-state results return in ~1-2s.
+    instant_transcribe_timeout_seconds: float = 90.0
 
     # Late-arrival containment: after attaching a late utterance to an ended
     # session, wait this many minutes before re-finalizing that session, so a
