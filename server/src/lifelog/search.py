@@ -26,6 +26,8 @@ Typo tolerance: explicitly enabled — minWordSizeForTypos: { default: 4, prefix
   → words <4 chars: up to 1 typo accepted
 """
 
+import re
+
 import meilisearch
 from meilisearch.errors import MeilisearchApiError
 
@@ -40,6 +42,16 @@ KIND_NOTES = "notes"
 KIND_DECISION = "decision"
 KIND_TODO = "todo"
 
+SEARCHABLE = [
+    "text",
+    "summary",
+    "notes",
+    "decision",
+    "todo",
+    "title",
+    "topics",
+]
+
 FILTERABLE = [
     "kind",
     "status",
@@ -51,6 +63,219 @@ FILTERABLE = [
     "notes",
 ]
 SORTABLE = ["date", "conversation_id"]
+
+# Standard English stop words (NLTK/Snowball list) plus a spoken-language
+# addendum: LifeLog indexes voice transcripts, where fillers like "like",
+# "gonna" and "yeah" appear constantly and would otherwise dominate the
+# `words` ranking rule's matched-term count.  Tradeoff: these words can no
+# longer be matched as content terms (a quoted phrase doesn't help either —
+# Meilisearch applies stop words to phrase queries too).
+STOP_WORDS = [
+    # NLTK English stop words
+    "i",
+    "me",
+    "my",
+    "myself",
+    "we",
+    "our",
+    "ours",
+    "ourselves",
+    "you",
+    "you're",
+    "you've",
+    "you'll",
+    "you'd",
+    "your",
+    "yours",
+    "yourself",
+    "yourselves",
+    "he",
+    "him",
+    "his",
+    "himself",
+    "she",
+    "she's",
+    "her",
+    "hers",
+    "herself",
+    "it",
+    "it's",
+    "its",
+    "itself",
+    "they",
+    "them",
+    "their",
+    "theirs",
+    "themselves",
+    "what",
+    "which",
+    "who",
+    "whom",
+    "this",
+    "that",
+    "that'll",
+    "these",
+    "those",
+    "am",
+    "is",
+    "are",
+    "was",
+    "were",
+    "be",
+    "been",
+    "being",
+    "have",
+    "has",
+    "had",
+    "having",
+    "do",
+    "does",
+    "did",
+    "doing",
+    "a",
+    "an",
+    "the",
+    "and",
+    "but",
+    "if",
+    "or",
+    "because",
+    "as",
+    "until",
+    "while",
+    "of",
+    "at",
+    "by",
+    "for",
+    "with",
+    "about",
+    "against",
+    "between",
+    "into",
+    "through",
+    "during",
+    "before",
+    "after",
+    "above",
+    "below",
+    "to",
+    "from",
+    "up",
+    "down",
+    "in",
+    "out",
+    "on",
+    "off",
+    "over",
+    "under",
+    "again",
+    "further",
+    "then",
+    "once",
+    "here",
+    "there",
+    "when",
+    "where",
+    "why",
+    "how",
+    "all",
+    "any",
+    "both",
+    "each",
+    "few",
+    "more",
+    "most",
+    "other",
+    "some",
+    "such",
+    "no",
+    "nor",
+    "not",
+    "only",
+    "own",
+    "same",
+    "so",
+    "than",
+    "too",
+    "very",
+    "s",
+    "t",
+    "can",
+    "will",
+    "just",
+    "don",
+    "don't",
+    "should",
+    "should've",
+    "now",
+    "d",
+    "ll",
+    "m",
+    "o",
+    "re",
+    "ve",
+    "y",
+    "ain",
+    "aren",
+    "aren't",
+    "couldn",
+    "couldn't",
+    "didn",
+    "didn't",
+    "doesn",
+    "doesn't",
+    "hadn",
+    "hadn't",
+    "hasn",
+    "hasn't",
+    "haven",
+    "haven't",
+    "isn",
+    "isn't",
+    "ma",
+    "mightn",
+    "mightn't",
+    "mustn",
+    "mustn't",
+    "needn",
+    "needn't",
+    "shan",
+    "shan't",
+    "shouldn",
+    "shouldn't",
+    "wasn",
+    "wasn't",
+    "weren",
+    "weren't",
+    "won",
+    "won't",
+    "wouldn",
+    "wouldn't",
+    # Spoken-language addendum
+    "like",
+    "really",
+    "quite",
+    "gonna",
+    "wanna",
+    "gotta",
+    "kinda",
+    "sorta",
+    "yeah",
+    "okay",
+    "hmm",
+    "basically",
+    "actually",
+    "literally",
+    "honestly",
+]
+
+_TOKEN_RE = re.compile(r"[a-z0-9]+")
+
+
+def content_terms(q: str) -> list[str]:
+    """Query tokens that survive stop-word removal (lowercased, alnum)."""
+    return [t for t in _TOKEN_RE.findall(q.lower()) if t not in STOP_WORDS]
+
 
 # ── Client ─────────────────────────────────────────────────────────
 
@@ -86,11 +311,35 @@ def build_index() -> None:
     index.update_sortable_attributes(SORTABLE)
     # Each kind uses its own text field so _matchesPosition positions are
     # naturally isolated per section when hits are merged by conversation_id.
-    index.update_searchable_attributes(
-        ["text", "summary", "notes", "decision", "todo", "title", "topics"]
-    )
+    index.update_searchable_attributes(SEARCHABLE)
+    # Stop words keep the `words` ranking rule counting content terms only.
+    index.update_stop_words(STOP_WORDS)
 
     # Explicit typo tolerance config (v1.12 API)
+    index.update_typo_tolerance(
+        {
+            "enabled": True,
+            "minWordSizeForTypos": {
+                "oneTypo": 4,  # words >= 4 chars: up to 1 typo
+                "twoTypos": 8,  # words >= 8 chars: up to 2 typos
+            },
+        }
+    )
+
+
+def apply_search_settings() -> None:
+    """Push index settings to the existing Meilisearch index, idempotently.
+
+    Called at server startup so a deployed index self-heals to whatever the
+    code declares — `build_index()` settings only apply at index creation,
+    and an already-created index keeps stale settings otherwise (observed:
+    searchableAttributes had drifted to ["*"]).  Cheap no-op when already
+    correct; failures are raised to the caller (startup logs and continues —
+    search still works with slightly stale settings).
+    """
+    index = get_client().index(INDEX_NAME)
+    index.update_searchable_attributes(SEARCHABLE)
+    index.update_stop_words(STOP_WORDS)
     index.update_typo_tolerance(
         {
             "enabled": True,
