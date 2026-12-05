@@ -85,7 +85,9 @@ async def search_route(
         offset=0,
     )
 
-    hits = _consolidate_by_conversation(result["hits"], phrase=q)
+    hits = _consolidate_by_conversation(
+        result["hits"], phrase=q.strip().strip('"').strip("'")
+    )
     return {
         "hits": hits[offset : offset + limit],
         "total": len(hits),
@@ -114,15 +116,48 @@ _PHRASE_FIELD = {
 }
 
 
+def _phrase_spans(value: str, phrase: str) -> list[tuple[int, int]]:
+    """Match spans of `phrase` in `value`: case-insensitive, whitespace-
+    flexible (any run of whitespace between words), plain substring
+    semantics. Empty when the phrase doesn't occur."""
+    words = phrase.split()
+    if not words:
+        return []
+    pattern = r"\s+".join(re.escape(w) for w in words)
+    return [(m.start(), m.end()) for m in re.finditer(pattern, value, re.IGNORECASE)]
+
+
 def _contains_phrase(hit: dict, phrase: str | None) -> bool:
-    """Case-insensitive, whitespace-normalized phrase check against the
-    hit's own raw field (never the highlighted _formatted copy)."""
+    """Does the hit's own raw field contain the phrase? (Definitionally
+    aligned with _inject_phrase_spans — same spans, bonus == highlight.)"""
     if not phrase:
         return False
     field = _PHRASE_FIELD.get(hit.get("kind", ""), "text")
-    value = hit.get(field) or ""
-    normalized = re.sub(r"\s+", " ", str(value)).lower()
-    return re.sub(r"\s+", " ", phrase).lower() in normalized
+    value = str(hit.get(field) or "")
+    return bool(_phrase_spans(value, phrase))
+
+
+def _inject_phrase_spans(docs: list[dict], phrase: str | None) -> None:
+    """Add the phrase's character spans to each doc's `_matchesPosition`.
+
+    Meilisearch does not emit match positions for phrase queries (and
+    highlights unquoted phrases only word-by-word, stop words removed), so
+    we compute the contiguous span ourselves. The frontend merges these
+    ranges with Meili's per-word ranges into a single contiguous highlight.
+    """
+    if not phrase:
+        return
+    for doc in docs:
+        field = _PHRASE_FIELD.get(doc.get("kind", ""), "text")
+        value = str(doc.get(field) or "")
+        spans = _phrase_spans(value, phrase)
+        if not spans:
+            continue
+        positions = doc.setdefault("_matchesPosition", {}).setdefault(field, [])
+        existing = {(p["start"], p["length"]) for p in positions}
+        for start, end in spans:
+            if (start, end - start) not in existing:
+                positions.append({"start": start, "length": end - start})
 
 
 def _merge_matches(all: list[dict]) -> dict:
@@ -174,6 +209,8 @@ def _consolidate_by_conversation(
         primary = min(ranked_docs, key=lambda pair: pair[0])[1]
 
         has_phrase = any(_contains_phrase(h, phrase) for _, h in ranked_docs)
+        if has_phrase:
+            _inject_phrase_spans([h for _, h in ranked_docs], phrase)
 
         if len(ranked_docs) == 1:
             hit = ranked_docs[0][1]
