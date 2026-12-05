@@ -12,7 +12,6 @@ echo ""
 
 COMPONENTS=(
     "server"
-    "diarization"
     "speaker-id"
     "transcription-worker"
     "dashboard"

@@ -2,7 +2,7 @@
 # `:latest` write performed by each `main-<service>.yml`'s
 # `retag-latest` job. This workflow:
 #
-#   - pulls `:latest` for the four services
+#   - pulls `:latest` for the five services
 #   - retags and pushes `:X.Y.Z`, `<sha>`, and (when applicable) `:rc-N`
 #
 # Closely paired with `release.yml`: both fire on the same `vX.Y.Z[-rcN]`
@@ -73,7 +73,7 @@ jobs:
           SHA: '${{ github.sha }}'
         run: |
           set -euo pipefail
-          for svc in server speaker-id transcription-worker dashboard; do
+          for svc in server speaker-id transcription-live transcription-full dashboard; do
             latest=ghcr.io/${{ github.repository_owner }}/lifelog-$svc:latest
             versioned=ghcr.io/${{ github.repository_owner }}/lifelog-$svc:$VERSION
             shatag=ghcr.io/${{ github.repository_owner }}/lifelog-$svc:$SHA

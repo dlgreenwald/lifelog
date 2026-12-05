@@ -6,6 +6,10 @@ export interface TranscriptSegment {
   name?: string;
   /** Speaker ID — set when the segment maps to an enrolled speaker. */
   speaker_id?: number;
+  /** Pre-S1-mini transcript (present when normalization edited the text). */
+  raw_text?: string;
+  /** Index-time SPEAKER_NN label, preserved for search-offset mapping. */
+  raw_speaker?: string;
 }
 
 export interface Recording {

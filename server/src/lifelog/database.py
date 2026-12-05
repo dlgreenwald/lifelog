@@ -1230,6 +1230,72 @@ async def get_idle_active_sessions(max_idle_minutes: float) -> list[dict]:
         return [dict(row) for row in rows]
 
 
+async def get_session_containing_time(user_id: int, ts: datetime) -> dict | None:
+    """Find the user's most recent ended/processed session whose window contains ts.
+
+    The window is ``started_at..ended_at``; when ``ended_at`` is NULL it falls
+    back to the session's recording ``audio_range_start..audio_range_end``.
+    Used for late-arrival containment of out-of-order utterances.
+    """
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """
+            SELECT s.id, s.user_id, s.started_at, s.ended_at, s.status
+            FROM sessions s
+            WHERE s.user_id = $1
+              AND s.status IN ('ended', 'processed')
+              AND $2 >= s.started_at
+              AND (
+                  (s.ended_at IS NOT NULL AND $2 <= s.ended_at)
+                  OR (
+                      s.ended_at IS NULL
+                      AND EXISTS (
+                          SELECT 1 FROM recordings r
+                          WHERE r.session_id = s.id
+                            AND r.audio_range_start IS NOT NULL
+                            AND r.audio_range_end IS NOT NULL
+                            AND $2 >= r.audio_range_start
+                            AND $2 <= r.audio_range_end
+                      )
+                  )
+              )
+            ORDER BY s.started_at DESC
+            LIMIT 1
+            """,
+            user_id,
+            ts.replace(tzinfo=None),
+        )
+        return dict(row) if row else None
+
+
+async def schedule_session_refinalize(session_id: int, due_at: datetime) -> None:
+    """Schedule a session for re-finalization once ``due_at`` has passed.
+
+    Each late-attached utterance pushes the deadline out, so a burst of late
+    arrivals is debounced into a single re-finalization pass.
+    """
+    async with pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE sessions SET refinalize_after = $2 WHERE id = $1",
+            session_id,
+            due_at.replace(tzinfo=None),
+        )
+
+
+async def get_sessions_due_for_refinalize() -> list[dict]:
+    """Return sessions whose refinalize debounce has expired."""
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT id, user_id, started_at, refinalize_after
+            FROM sessions
+            WHERE refinalize_after IS NOT NULL AND refinalize_after <= NOW()
+            ORDER BY started_at
+            """
+        )
+        return [dict(row) for row in rows]
+
+
 async def mark_session_processed(session_id: int):
     """Mark a session as processed (after LLM summarization)."""
     async with pool.acquire() as conn:
@@ -1277,11 +1343,12 @@ async def reset_session_for_reprocessing(session_id: int) -> bool:
             session_id,
         )
 
-        # Reset status to 'ended' and increment retry count so hourly loop picks it up
+        # Reset status to 'ended' and increment retry count so hourly loop picks
+        # it up; clear refinalize_after so a due deadline does not re-fire.
         await conn.execute(
             """
             UPDATE sessions
-            SET status = 'ended', retry_count = $2
+            SET status = 'ended', retry_count = $2, refinalize_after = NULL
             WHERE id = $1
             """,
             session_id,
@@ -1490,97 +1557,6 @@ async def create_transcription_job(
         return row["id"]
 
 
-async def create_quick_transcription_job(
-    session_id: int,
-    audio_filename: str,
-    utterance_id: int,
-    created_at: datetime,
-    language: str = "auto",
-) -> int:
-    """Queue an ASR-only job for one newly stored session utterance."""
-    async with pool.acquire() as conn:
-        row = await conn.fetchrow(
-            """
-            INSERT INTO transcription_jobs
-                (session_id, window_start, window_end, chunk_index, status, stage,
-                 job_type, result, language)
-            VALUES ($1, $4, $4, $3, 'pending', 'queued', 'quick', $2::jsonb, $5)
-            RETURNING id
-            """,
-            session_id,
-            {"audio_filename": audio_filename, "utterance_id": utterance_id},
-            utterance_id,
-            created_at.replace(tzinfo=None),
-            language,
-        )
-        return row["id"]
-
-
-async def create_session_quick_job(
-    session_id: int,
-    utterance_ids: list[int],
-    window_start: datetime,
-    window_end: datetime,
-    language: str = "auto",
-) -> int:
-    """Create one quick job covering all given utterances in a session (sliding window batch)."""
-    async with pool.acquire() as conn:
-        row = await conn.fetchrow(
-            """
-            INSERT INTO transcription_jobs
-                (session_id, window_start, window_end, chunk_index, status, stage,
-                 job_type, result, language)
-            VALUES ($1, $2, $3, 0, 'pending', 'queued', 'quick',
-                    jsonb_build_object('session_id', $1::integer, 'utterance_ids', $4::jsonb), $5)
-            RETURNING id
-            """,
-            session_id,
-            window_start.replace(tzinfo=None),
-            window_end.replace(tzinfo=None),
-            utterance_ids,
-            language,
-        )
-        return row["id"]
-
-
-async def get_pending_session_quick_job(session_id: int) -> dict | None:
-    """Return a pending quick job for the session, if one exists."""
-    async with pool.acquire() as conn:
-        row = await conn.fetchrow(
-            """
-            SELECT id, session_id, window_start, window_end, chunk_index,
-                   status, stage, job_type, result, created_at
-            FROM transcription_jobs
-            WHERE session_id = $1 AND job_type = 'quick' AND status = 'pending'
-            LIMIT 1
-            """,
-            session_id,
-        )
-        return dict(row) if row else None
-
-
-async def get_latest_completed_quick_job(session_id: int) -> dict | None:
-    """Return the most recently completed quick job for the session.
-
-    The completed_at floor and id are returned so the worker can pick up
-    audio that arrived after the last applied window without ever
-    re-transcribing the same audio twice. ``completed_at`` may be None
-    for the legacy single-utterance shape; ``id`` is the tiebreaker.
-    """
-    async with pool.acquire() as conn:
-        row = await conn.fetchrow(
-            """
-            SELECT id, completed_at, status, stage
-            FROM transcription_jobs
-            WHERE session_id = $1 AND job_type = 'quick' AND status = 'done'
-            ORDER BY completed_at DESC NULLS LAST, id DESC
-            LIMIT 1
-            """,
-            session_id,
-        )
-        return dict(row) if row else None
-
-
 async def get_session_user_id(session_id: int) -> int | None:
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
@@ -1687,50 +1663,6 @@ async def fail_transcription_job(job_id: int, error: str) -> None:
             """,
             job_id,
             error,
-        )
-
-
-async def get_completed_quick_jobs() -> list[dict]:
-    """Return completed quick jobs whose result is not yet applied."""
-    async with pool.acquire() as conn:
-        rows = await conn.fetch(
-            """
-            SELECT id, session_id, chunk_index, result, completed_at
-            FROM transcription_jobs
-            WHERE job_type = 'quick' AND status = 'done'
-              AND COALESCE((result->>'applied')::boolean, false) = false
-            ORDER BY completed_at, id
-            """
-        )
-        return [dict(row) for row in rows]
-
-
-async def mark_quick_job_applied(job_id: int) -> None:
-    """Mark one completed quick result as consumed."""
-    async with pool.acquire() as conn:
-        await conn.execute(
-            """
-            UPDATE transcription_jobs
-            SET result = jsonb_set(COALESCE(result, '{}'::jsonb), '{applied}', 'true'::jsonb)
-            WHERE id = $1 AND job_type = 'quick' AND status = 'done'
-            """,
-            job_id,
-        )
-
-
-async def update_session_utterance_transcript(
-    session_id: int, utterance_id: int, transcript: dict
-) -> None:
-    """Update only the transcript JSON for one session utterance."""
-    async with pool.acquire() as conn:
-        await conn.execute(
-            """
-            UPDATE session_utterances SET transcript = $3::jsonb
-            WHERE session_id = $1 AND utterance_id = $2
-            """,
-            session_id,
-            utterance_id,
-            transcript,
         )
 
 
@@ -2097,46 +2029,6 @@ async def get_sessions_by_date_range(
             end.replace(tzinfo=None),
         )
         return [dict(row) for row in rows]
-
-
-async def join_sessions(session_ids: list[int], keep_id: int):
-    """Merge multiple sessions into keep_id; delete the rest."""
-    if not session_ids:
-        return
-    # Filter out keep_id from the list to delete
-    delete_ids = [sid for sid in session_ids if sid != keep_id]
-    if not delete_ids:
-        return
-    async with pool.acquire() as conn:
-        # Move session_utterances from deleted sessions to kept session
-        await conn.execute(
-            """
-            UPDATE session_utterances
-            SET session_id = $1
-            WHERE session_id = ANY($2)
-            """,
-            keep_id,
-            delete_ids,
-        )
-        # Update kept session's ended_at to latest of merged sessions
-        await conn.execute(
-            """
-            UPDATE sessions
-            SET ended_at = (
-                SELECT MAX(COALESCE(ended_at, started_at))
-                FROM sessions
-                WHERE id = ANY($1)
-            )
-            WHERE id = $2
-            """,
-            session_ids,
-            keep_id,
-        )
-        # Delete the other sessions
-        await conn.execute(
-            "DELETE FROM sessions WHERE id = ANY($1)",
-            delete_ids,
-        )
 
 
 async def get_recording_audio_filenames(session_id: int) -> list[str]:

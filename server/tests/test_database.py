@@ -601,19 +601,6 @@ async def test_transcription_job_failure_is_retried(mock_conn):
 
 
 @pytest.mark.asyncio
-async def test_completed_quick_jobs_are_unapplied(mock_conn):
-    from lifelog.database import get_completed_quick_jobs
-
-    mock_conn.fetch.return_value = [
-        {"id": 3, "session_id": 2, "result": {"segments": []}}
-    ]
-    with patch("lifelog.database.pool", _make_mock_pool(mock_conn)):
-        result = await get_completed_quick_jobs()
-    assert result[0]["id"] == 3
-    assert "job_type = 'quick'" in mock_conn.fetch.call_args.args[0]
-
-
-@pytest.mark.asyncio
 async def test_save_partition_recording_inserts_with_partition_index(mock_conn):
     from lifelog.database import save_partition_recording
 
@@ -643,6 +630,70 @@ async def test_save_partition_recording_inserts_with_partition_index(mock_conn):
     assert recording_id == 42
     sql = mock_conn.fetchrow.call_args.args[0]
     assert "$2" in sql  # session_id
+
+
+# ── Late-arrival containment tests ──────────────────────────────────
+
+
+class TestLateArrivalSessionLookup:
+    @pytest.mark.asyncio
+    async def test_finds_ended_session_containing_timestamp(self, mock_conn):
+        from lifelog.database import get_session_containing_time
+
+        ts = datetime(2025, 6, 1, 10, 30, 0, tzinfo=UTC)
+        mock_conn.fetchrow.return_value = {
+            "id": 7,
+            "user_id": 1,
+            "started_at": ts - timedelta(minutes=30),
+            "ended_at": ts - timedelta(minutes=1),
+            "status": "processed",
+        }
+        with patch("lifelog.database.pool", _make_mock_pool(mock_conn)):
+            result = await get_session_containing_time(1, ts)
+        assert result is not None
+        assert result["id"] == 7
+        sql = mock_conn.fetchrow.call_args.args[0]
+        # Only ended/processed sessions are containment candidates
+        assert "IN ('ended', 'processed')" in sql
+        assert "audio_range_start" in sql
+        assert mock_conn.fetchrow.call_args.args[1] == 1
+        assert mock_conn.fetchrow.call_args.args[2] == ts.replace(tzinfo=None)
+
+    @pytest.mark.asyncio
+    async def test_returns_none_when_no_session_contains_timestamp(self, mock_conn):
+        from lifelog.database import get_session_containing_time
+
+        mock_conn.fetchrow.return_value = None
+        with patch("lifelog.database.pool", _make_mock_pool(mock_conn)):
+            result = await get_session_containing_time(
+                1, datetime(2025, 6, 1, 10, 30, 0, tzinfo=UTC)
+            )
+        assert result is None
+
+    @pytest.mark.asyncio
+    async def test_schedule_session_refinalize_sets_deadline(self, mock_conn):
+        from lifelog.database import schedule_session_refinalize
+
+        due = datetime(2025, 6, 1, 10, 40, 0, tzinfo=UTC)
+        with patch("lifelog.database.pool", _make_mock_pool(mock_conn)):
+            await schedule_session_refinalize(7, due)
+        sql = mock_conn.execute.call_args.args[0]
+        assert "refinalize_after = $2" in sql
+        assert mock_conn.execute.call_args.args[1] == 7
+        assert mock_conn.execute.call_args.args[2] == due.replace(tzinfo=None)
+
+    @pytest.mark.asyncio
+    async def test_get_sessions_due_for_refinalize(self, mock_conn):
+        from lifelog.database import get_sessions_due_for_refinalize
+
+        mock_conn.fetch.return_value = [
+            {"id": 7, "user_id": 1, "started_at": datetime(2025, 6, 1, 10, tzinfo=UTC)}
+        ]
+        with patch("lifelog.database.pool", _make_mock_pool(mock_conn)):
+            result = await get_sessions_due_for_refinalize()
+        assert result[0]["id"] == 7
+        sql = mock_conn.fetch.call_args.args[0]
+        assert "refinalize_after IS NOT NULL AND refinalize_after <= NOW()" in sql
 
 
 # ── Inactivity timeout tests ────────────────────────────────────────

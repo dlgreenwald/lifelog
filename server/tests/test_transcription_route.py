@@ -62,7 +62,6 @@ def test_completion_persists_all_result_fields():
                 "full_transcript": {"segments": []},
                 "speaker_map": {},
                 "speaker_segments": [{"speaker": "SPEAKER_00"}],
-                "utterance_spans": [],
             },
         )
     assert response.status_code == 200
@@ -72,42 +71,10 @@ def test_completion_persists_all_result_fields():
             "segments": [],
             "full_transcript": {"segments": []},
             "speaker_map": {},
-            "utterance_spans": [],
             "speaker_segments": [{"speaker": "SPEAKER_00"}],
-            "utterance_ids": [],
             "speaker_embeddings": {},
         },
     )
-
-
-def test_quick_audio_returns_one_base64_segment():
-    job = {
-        "id": 4,
-        "session_id": 2,
-        "status": "processing",
-        "job_type": "quick",
-        "result": {"audio_filename": "a.enc"},
-    }
-    with (
-        patch(
-            "lifelog.routes.transcription.db.get_transcription_job",
-            new_callable=AsyncMock,
-            return_value=job,
-        ),
-        patch(
-            "lifelog.routes.transcription._job_owner",
-            new_callable=AsyncMock,
-            return_value={"encryption_secret": "s", "key_salt": b"salt"},
-        ),
-        patch(
-            "lifelog.routes.transcription.audio_crypto.decrypt_audio",
-            return_value=b"audio",
-        ),
-    ):
-        response = _client().get("/internal/transcription/audio/4")
-    assert response.status_code == 200
-    assert response.json()["audio_segments"] == ["YXVkaW8="]
-    assert response.json()["timestamps"] == []
 
 
 def test_audio_rejects_non_processing_job():

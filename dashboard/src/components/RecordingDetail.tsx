@@ -3,6 +3,7 @@ import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { ChevronDown } from 'lucide-react';
 import { api } from '../api/client';
 import { formatDateTime, todayKey } from '../utils/format';
+import { segmentsWithHilite } from '../utils/highlight';
 import { useIsMobile } from '@/hooks/use-mobile';
 import AudioPlayer from './AudioPlayer';
 import TranscriptBubble from './TranscriptBubble';
@@ -312,12 +313,12 @@ export default function RecordingDetail() {
     try { return atob(raw); } catch { return null; }
   })();
 
-  /** Pre-rendered highlighted transcript text from Meilisearch _formatted. */
-  const fmtText = (() => {
-    const raw = searchParams.get('fmt_text');
-    if (!raw) return null;
-    try { return atob(raw); } catch { return null; }
-  })();
+  /** Transcript segments with search-match [[hilite]] markers applied to
+   * their text; identical to the direct-arrival segments when not searching. */
+  const displaySegments = segmentsWithHilite(
+    recording?.transcript?.segments ?? [],
+    highlightMatches,
+  );
 
   if (!recording) return <div>Loading...</div>;
 
@@ -406,9 +407,8 @@ export default function RecordingDetail() {
                 </CollapsibleTrigger>
                 <CollapsibleContent>
                   <TranscriptBubble
-                    segments={recording?.transcript?.segments ?? []}
+                    segments={displaySegments}
                     hideSpeakerLabels={isLive}
-                    highlightedText={fmtText}
                     selfSpeakerIds={selfSpeakerIds}
                   />
                 </CollapsibleContent>
@@ -733,9 +733,8 @@ export default function RecordingDetail() {
                   </CollapsibleTrigger>
                   <CollapsibleContent>
                     <TranscriptBubble
-                      segments={recording?.transcript?.segments ?? []}
+                      segments={displaySegments}
                       hideSpeakerLabels={isLive}
-                      highlightedText={fmtText}
                       selfSpeakerIds={selfSpeakerIds}
                     />
                   </CollapsibleContent>

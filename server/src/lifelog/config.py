@@ -59,17 +59,30 @@ class Settings(BaseSettings):
     # Async transcription worker compatibility and polling
     encryption_secret: str = ""
     verify_audio_writes: bool = False
-    reprocess_chunk_minutes: int = 10
-    quick_window_minutes: int = 5
+    # Transcription job windowing: sessions are split into windows of this many
+    # minutes, one full-transcription job each. Parakeet handles long audio via
+    # its internal ChunkingConfig (30 s chunks, bounded memory), so job-level
+    # windowing no longer protects anything — it only fragments diarization
+    # (speaker channels are per-window, forcing the ECAPA re-join at finalize)
+    # and adds merge/offset machinery. 480 min ≈ "one job per session": sessions
+    # are already bounded by the inactivity gap, and the largest observed
+    # session (~99 min) is comfortably within memory limits. Set lower only to
+    # restore per-window retry isolation.
+    reprocess_chunk_minutes: int = 480
     transcription_worker_poll_interval: int = 5
 
-    # Instant (per-utterance) transcription via WebSocket to transcription-worker
-    instant_transcribe_enabled: bool = True
-    transcription_worker_url: str = "http://transcription-worker:9000"
-    # Minimum audio duration (seconds) required before feeding to Whisper via instant pipeline.
-    # Short utterances are hallucination-prone. The finalize path (full WhisperX + diarization)
-    # still processes all utterances regardless of this setting.
-    instant_min_utterance_duration_seconds: float = 1.5
+    # Instant (per-utterance) transcription via WebSocket to transcription-live
+    transcription_live_url: str = "http://transcription-live:9000"
+    # Per-utterance wait for the live service's result, retried once before
+    # the session degrades to transcript-at-finalize. 90s covers a mid-session
+    # idle-unload/reload of Parakeet (~10-25s); with the live service's boot
+    # warmup, steady-state results return in ~1-2s.
+    instant_transcribe_timeout_seconds: float = 90.0
+
+    # Late-arrival containment: after attaching a late utterance to an ended
+    # session, wait this many minutes before re-finalizing that session, so a
+    # burst of late utterances is folded into a single re-processing pass.
+    late_arrival_debounce_minutes: float = 10.0
 
     class Config:
         env_file = ".env"

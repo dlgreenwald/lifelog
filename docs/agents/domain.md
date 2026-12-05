@@ -22,8 +22,6 @@ Multi-context repo — four contexts:
 │   └── src/
 ├── transcription-worker/             ← backend context
 ├── speaker-id/                      ← backend context
-├── diarization/                    ← backend context
-├── whisper-asr/                    ← backend context
 ├── dashboard/                      ← dashboard context
 │   └── src/
 ├── firmware-ota/                   ← firmware context
@@ -37,7 +35,7 @@ Multi-context repo — four contexts:
 
 | Context    | Sub-packages                               |
 | ---------- | ------------------------------------------ |
-| `backend`  | `server/`, `transcription-worker/`, `speaker-id/`, `diarization/`, `whisper-asr/` |
+| `backend`  | `server/`, `transcription-worker/`, `speaker-id/` |
 | `dashboard`| `dashboard/`                               |
 | `firmware` | `firmware-ota/`                            |
 | `device-sim`| `device-sim/`                             |
