@@ -1748,13 +1748,15 @@ main {
 
 /* Inline search-match highlights (<mark>) must keep their own colors — the
    descendant rules above would otherwise repaint them with the bubble's
-   background. Specificity (0,3,1)/(0,4,1) beats the (0,3,0) wildcard. */
-[data-slot="bubble"] [data-slot="bubble-content"] mark {
+   background. (0,3,1) beats the (0,3,0) wildcard; dark (0,4,1) beats light. */
+[data-slot="bubble"][data-variant="default"] [data-slot="bubble-content"] mark,
+[data-slot="bubble"][data-variant="muted"] [data-slot="bubble-content"] mark {
   background-color: rgb(254 240 138); /* yellow-200 */
   color: rgb(133 77 14);              /* yellow-900 */
   border-radius: 0.25rem;
 }
-[data-theme="dark"] [data-slot="bubble"] [data-slot="bubble-content"] mark {
+[data-theme="dark"] [data-slot="bubble"][data-variant="default"] [data-slot="bubble-content"] mark,
+[data-theme="dark"] [data-slot="bubble"][data-variant="muted"] [data-slot="bubble-content"] mark {
   background-color: rgb(161 98 7);    /* yellow-700 */
   color: rgb(254 249 195);            /* yellow-100 */
 }
