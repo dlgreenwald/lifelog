@@ -442,6 +442,67 @@ class TestHourlyReprocessing:
         )
 
     @pytest.mark.asyncio
+    async def test_finalize_offline_session_all_jobs_failed(self):
+        """Terminal-failure finalize closes the session instead of crashing."""
+        from lifelog.worker import _finalize_offline_session
+
+        failed = {
+            "job_type": "full",
+            "status": "failed",
+            "window_start": datetime(2025, 1, 1, 10, 0, 0),
+            "result": {},
+        }
+        with patch("lifelog.worker.db") as mock_db:
+            mock_db.get_transcription_jobs = AsyncMock(return_value=[failed])
+            mock_db.update_session_utterances_transcript_by_session = AsyncMock()
+            mock_db.mark_session_processed = AsyncMock()
+            await _finalize_offline_session({"id": 5})
+
+        mock_db.update_session_utterances_transcript_by_session.assert_not_awaited()
+        mock_db.mark_session_processed.assert_awaited_once_with(5)
+
+    @pytest.mark.asyncio
+    async def test_finalize_offline_session_writes_done_transcripts(self):
+        """Done jobs' segments land in session_utterances with chunk offsets."""
+        from lifelog.worker import _finalize_offline_session
+
+        done_first = {
+            "job_type": "full",
+            "status": "done",
+            "window_start": datetime(2025, 1, 1, 10, 0, 0),
+            "result": {"segments": []},
+        }
+        done = {
+            "job_type": "full",
+            "status": "done",
+            "window_start": datetime(2025, 1, 1, 10, 0, 30),
+            "result": {
+                "segments": [
+                    {
+                        "start": 0.0,
+                        "end": 1.0,
+                        "text": "hello",
+                        "words": [{"start": 0.0, "end": 0.5, "word": "hello"}],
+                    }
+                ]
+            },
+        }
+        with patch("lifelog.worker.db") as mock_db:
+            mock_db.get_transcription_jobs = AsyncMock(return_value=[done_first, done])
+            mock_db.update_session_utterances_transcript_by_session = AsyncMock()
+            mock_db.mark_session_processed = AsyncMock()
+            await _finalize_offline_session({"id": 6})
+
+        segments = (
+            mock_db.update_session_utterances_transcript_by_session.await_args.args[1][
+                "segments"
+            ]
+        )
+        assert segments[0]["start"] == 30.0
+        assert segments[0]["words"][0]["start"] == 30.0
+        mock_db.mark_session_processed.assert_awaited_once_with(6)
+
+    @pytest.mark.asyncio
     async def test_reprocess_session_no_utterances(self):
         """Hourly reprocess marks an empty session processed."""
         from lifelog.worker import _reprocess_session

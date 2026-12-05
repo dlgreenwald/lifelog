@@ -639,10 +639,11 @@ async def _finalize_offline_session(session: dict) -> None:
                 session_id=session["id"],
                 failed_count=len(failed_jobs),
             )
-        # Write transcripts from done jobs to session_utterances
-        first = min(
-            job["window_start"] for job in full_jobs if job.get("status") == "done"
-        )
+        # Write transcripts from done jobs to session_utterances. If every job
+        # terminal-failed (retries exhausted) there is nothing to write — close
+        # the session below so finalize doesn't crash / retry it every hour.
+        done_jobs = [job for job in full_jobs if job.get("status") == "done"]
+        first = min((job["window_start"] for job in done_jobs), default=None)
         transcript_segments = []
         for job in sorted(full_jobs, key=lambda j: j.get("window_start") or _NAIVE_MIN):
             if job.get("status") != "done":

@@ -31,9 +31,13 @@ def diarize_probs(diar_model, audio_np, sample_rate: int) -> np.ndarray:
         include_tensor_outputs=True,
     )
     # diarize() returns (lines_list, preds_list) with a batch of one: the
-    # first entries are this file's output lines and its [T, S] tensor.
+    # first entries are this file's output lines and its activity tensor.
+    # The tensor carries a batch dim on this NeMo build — (1, T, S) — so
+    # squeeze it; T is the ~10 ms subpixel-upsampled frame count.
     _, preds = result
     probs = np.asarray(preds[0])
+    if probs.ndim == 3 and probs.shape[0] == 1:
+        probs = probs[0]
     if probs.ndim != 2:
         raise ValueError(
             f"diarization returned unexpected probability shape {probs.shape}"
