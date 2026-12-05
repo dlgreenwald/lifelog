@@ -59,7 +59,16 @@ class Settings(BaseSettings):
     # Async transcription worker compatibility and polling
     encryption_secret: str = ""
     verify_audio_writes: bool = False
-    reprocess_chunk_minutes: int = 10
+    # Transcription job windowing: sessions are split into windows of this many
+    # minutes, one full-transcription job each. Parakeet handles long audio via
+    # its internal ChunkingConfig (30 s chunks, bounded memory), so job-level
+    # windowing no longer protects anything — it only fragments diarization
+    # (speaker channels are per-window, forcing the ECAPA re-join at finalize)
+    # and adds merge/offset machinery. 480 min ≈ "one job per session": sessions
+    # are already bounded by the inactivity gap, and the largest observed
+    # session (~99 min) is comfortably within memory limits. Set lower only to
+    # restore per-window retry isolation.
+    reprocess_chunk_minutes: int = 480
     transcription_worker_poll_interval: int = 5
 
     # Instant (per-utterance) transcription via WebSocket to transcription-live
