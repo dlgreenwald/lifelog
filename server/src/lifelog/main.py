@@ -23,6 +23,7 @@ from lifelog.routes import (
     transcription,
     upload,
 )
+from lifelog.search import apply_search_settings
 from lifelog.worker import hourly_reprocess_loop, worker_loop
 
 
@@ -109,6 +110,14 @@ async def lifespan(app: FastAPI):
         logger.info("Hourly reprocess loop started")
     except Exception:
         logger.exception("Failed to start hourly reprocess loop")
+
+    # Push declared search index settings to the live Meilisearch index
+    # (self-heal: build-time settings don't reach an already-created index).
+    try:
+        await asyncio.to_thread(apply_search_settings)
+        logger.info("Search index settings applied")
+    except Exception:
+        logger.exception("Failed to apply search index settings — continuing")
 
     yield
 
