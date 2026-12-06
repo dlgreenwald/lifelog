@@ -77,16 +77,18 @@ class VoiceprintStore:
     # ── Resolve hot path ────────────────────────────────────────────────────
 
     async def match_and_absorb(
-        self, user_id: int, embedding: list[float], weight: float = 1.0
+        self, user_id: int, embedding: list[float], weight: float | None = None
     ) -> dict | None:
-        """Match against the user's prints; absorb high-confidence matches.
+        """Match against the user's prints; absorb enrollment-quality matches.
 
         Returns {speaker_id, name, similarity} for a match (absorbed or not),
-        or None. Absorption is a duration-weighted incremental mean guarded by
-        SELECT FOR UPDATE so concurrent resolves don't lose updates. ``weight``
-        is the new sample's duration weight (seconds of non-overlap audio,
-        capped by the caller); weight units are seconds for service-written
-        rows and legacy print counts for migration-backfilled rows.
+        or None. The centroid only absorbs **enrollment-quality samples**: the
+        caller passes ``weight`` only when the group meets the enrollment
+        minimums (#162 maintainer policy — clips below the minimums may match
+        but never enter the VP). Absorption is a duration-weighted incremental
+        mean guarded by SELECT FOR UPDATE so concurrent resolves don't lose
+        updates; weight units are seconds of non-overlap audio (capped) for
+        service-written rows, legacy print counts for backfilled rows.
         """
         candidates = await self.fetch_user_speakers(user_id)
         best: dict | None = None

@@ -48,8 +48,8 @@ async def test_reidentify_matched_label_appends_voiceprint():
     assert request["user_id"] == 1
     assert request["weight"] == 30.0  # 45s non-overlap, capped at the enrollment bar
     assert (
-        request["enroll_eligible"] is False
-    )  # match happens on call 1; enroll only on no-match
+        request["enroll_eligible"] is True
+    )  # eligible group: match + absorb + enroll-capable
     (updated,) = mock_db.update_recording_speaker_data.call_args.args[1:2]
     assert updated[0]["speaker"] == "Alice Ashford"
     assert updated[0]["speaker_id"] == 7
@@ -92,15 +92,12 @@ async def test_reidentify_unmatched_label_creates_speaker():
         mock_resolve.return_value = result
         await _reidentify_recording(USER, recording)
 
-    assert mock_resolve.await_count == 2
-    match_call, enroll_call = mock_resolve.await_args_list
-    # Call 1: full-group audio, no enrollment
-    assert match_call.kwargs["enroll_eligible"] is False
-    assert len(match_call.kwargs["audio_b64"]) == 1
-    # Call 2: eligible non-overlap segments only → enrollment
-    assert enroll_call.kwargs["enroll_eligible"] is True
-    assert len(enroll_call.kwargs["audio_b64"]) == 1
-    assert enroll_call.kwargs["weight"] == 30.0
+    mock_resolve.assert_awaited_once()
+    request = mock_resolve.await_args.kwargs
+    # Eligible group: single call with eligible-only audio → enrollment
+    assert request["enroll_eligible"] is True
+    assert request["weight"] == 30.0
+    assert len(request["audio_b64"]) == 1
     (updated,) = mock_db.update_recording_speaker_data.call_args.args[1:2]
     assert updated[0]["speaker"] == "Sam Stone"
     assert updated[0]["speaker_id"] == 42

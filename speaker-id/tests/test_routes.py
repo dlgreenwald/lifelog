@@ -1,7 +1,7 @@
 """Unit tests for speaker-id store logic and route integration (mocked encoder + store)."""
 
 import base64
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import numpy as np
 import pytest
@@ -123,7 +123,7 @@ async def test_match_and_absorb_resolves_best_speaker():
                 "weight": 1.0,
             },
         ]
-        result = await store.match_and_absorb(1, [1.0, 0.0])
+        result = await store.match_and_absorb(1, [1.0, 0.0], weight=1.0)
     assert result["speaker_id"] == 7
     assert result["name"] == "Alice"
     assert result["similarity"] == 1.0
@@ -166,7 +166,7 @@ async def test_match_and_absorb_high_confidence_updates_centroid():
                 "weight": 2.0,
             },
         ]
-        result = await store.match_and_absorb(1, [1.0, 0.0])
+        result = await store.match_and_absorb(1, [1.0, 0.0], weight=1.0)
     assert result["speaker_id"] == 7
     # The centroid absorb must have run: blended UPDATE with the sample's
     # duration weight as the 4th bind parameter (#162 duration-weighted mean)
@@ -199,7 +199,7 @@ async def test_match_and_absorb_below_absorb_threshold_skips_update():
         ]
         # ~0.893 similarity to [1,0] — above match (0.75), below absorb (0.85)? No:
         # pick a vector at ~0.8: [0.8, 0.6] normalized
-        result = await store.match_and_absorb(1, [0.8, 0.6])
+        result = await store.match_and_absorb(1, [0.8, 0.6], weight=1.0)
     assert result["speaker_id"] == 7
     assert not any(kind == "execute" for kind, _, _ in conn.calls)
 

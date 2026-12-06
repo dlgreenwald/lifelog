@@ -1006,22 +1006,34 @@ async def _reidentify_recording(user: dict, recording: dict) -> None:
     ) -> bool:
         """Resolve one group against the voiceprint store (#162 contract).
 
-        Call 1 matches on the full group. On no-match with eligible audio,
-        call 2 enrolls from non-overlap, long-enough segments only — matching
-        the pre-#162 semantics where the enrollment print never embedded
-        overlap audio.
+        Eligible groups (a >=30s non-overlap segment) send ONLY that audio
+        with enroll_eligible=True — match, absorb, and enroll all operate on
+        enrollment-quality audio. Non-eligible groups send the full group with
+        enroll_eligible=False: they can match, but never enter the VP
+        (maintainer policy — clips below the minimums don't touch the
+        centroid).
         """
-        audios = _decrypt_group(audio_items, user)
+        eligible = [
+            item
+            for item in audio_items
+            if not item.get("overlap_with")
+            and (
+                float(item.get("end", 0)) - float(item.get("start", 0))
+                >= MIN_ENROLLMENT_AUDIO_SECONDS
+            )
+        ]
+        send_items = eligible if eligible else audio_items
+        audios = _decrypt_group(send_items, user)
         if not audios:
             return False
         try:
             result = await resolve_speaker(
                 user_id=user["id"],
                 audio_b64=[base64.b64encode(a).decode("ascii") for a in audios],
-                weight=_group_weight(audio_items),
-                enroll_eligible=False,
+                weight=_group_weight(send_items),
+                enroll_eligible=bool(eligible),
             )
-            if result.get("matched"):
+            if result.get("matched") or result.get("created"):
                 labels[key] = {
                     "speaker_id": result["speaker_id"],
                     "name": result["name"],
@@ -1031,49 +1043,15 @@ async def _reidentify_recording(user: dict, recording: dict) -> None:
                     chunk_idx=key[0],
                     raw=key[1],
                     audio_count=len(audios),
-                    matched=True,
+                    matched=result["matched"],
+                    created=result["created"],
+                    eligible=bool(eligible),
                     speaker_id=result["speaker_id"],
                     speaker_name=result["name"],
                     similarity=result.get("similarity"),
                 )
                 return True
-            # No match — enroll from non-overlap, long-enough segments only
-            eligible = [
-                item
-                for item in audio_items
-                if not item.get("overlap_with")
-                and (
-                    float(item.get("end", 0)) - float(item.get("start", 0))
-                    >= MIN_ENROLLMENT_AUDIO_SECONDS
-                )
-            ]
-            if not eligible:
-                # Too short to enroll — skip for now (pass 2 may pool more)
-                return False
-            enroll_audios = _decrypt_group(eligible, user)
-            if not enroll_audios:
-                return False
-            result = await resolve_speaker(
-                user_id=user["id"],
-                audio_b64=[base64.b64encode(a).decode("ascii") for a in enroll_audios],
-                weight=_group_weight(eligible),
-                enroll_eligible=True,
-            )
-            if result.get("matched") or result.get("created"):
-                labels[key] = {
-                    "speaker_id": result["speaker_id"],
-                    "name": result["name"],
-                }
-                logger.info(
-                    "speaker_enrolled",
-                    chunk_idx=key[0],
-                    raw=key[1],
-                    audio_count=len(enroll_audios),
-                    created=result["created"],
-                    speaker_id=result["speaker_id"],
-                    speaker_name=result["name"],
-                )
-                return True
+            # No match and not eligible — pass 2 may pool more audio
             return False
         except Exception:
             logger.exception("speaker_resolve_error", chunk_idx=key[0], raw=key[1])

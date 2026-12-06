@@ -114,7 +114,9 @@ async def resolve_speaker(data: dict):
         raise HTTPException(status_code=400, detail="no valid audio")
     vec = centroid.tolist()
 
-    matched = await store.match_and_absorb(user_id, vec, weight)
+    matched = await store.match_and_absorb(
+        user_id, vec, weight if enroll_eligible else None
+    )
     result: dict = {}
     if matched:
         result = {
