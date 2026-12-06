@@ -282,6 +282,23 @@ async def delete_session_recordings(session_id: int) -> int:
         return int(result.split()[-1])
 
 
+async def delete_stale_partition_recordings(session_id: int) -> int:
+    """Delete leftover partition rows (partition_index >= 1) for a session.
+
+    Used when a re-finalized session now produces a single partition: the
+    session-level row keeps its stable id, but partition rows from a
+    previous split must not survive the partition-count decrease.
+    """
+    async with pool.acquire() as conn:
+        result = await conn.execute(
+            "DELETE FROM recordings WHERE session_id = $1 AND partition_index >= 1",
+            session_id,
+        )
+        if result == "DELETE 0":
+            return 0
+        return int(result.split()[-1])
+
+
 async def get_active_session_recording(user_id: int) -> dict | None:
     """Build a recording-like dict from the active session's utterances.
 
@@ -1707,6 +1724,8 @@ async def save_session_recording(
     title: str | None = None,
     long_summary: str | None = None,
     partition_index: int = -1,
+    split_reason_before: str | None = None,
+    split_reason_after: str | None = None,
 ) -> int:
     """Create or update a session-level recording (partition_index=-1).
 
@@ -1754,7 +1773,8 @@ async def save_session_recording(
                         audio_filename = $7, speaker_segments = $8::json, timestamp = $9,
                         category = $10, partition_index = $17,
                         audio_range_start = $11, audio_range_end = $12,
-                        created_at = $13, title = $14, long_summary = $15
+                        created_at = $13, title = $14, long_summary = $15,
+                        split_reason_before = $18, split_reason_after = $19
                     WHERE id = $16 AND partition_index = $17
                     """,
                     transcript,
@@ -1767,7 +1787,6 @@ async def save_session_recording(
                     stored_segments,
                     ts,
                     category,
-                    existing["id"],
                     audio_range_start,
                     audio_range_end,
                     created_at,
@@ -1775,7 +1794,10 @@ async def save_session_recording(
                     json.dumps(long_summary)
                     if isinstance(long_summary, list)
                     else long_summary,
+                    existing["id"],
                     partition_index,
+                    split_reason_before,
+                    split_reason_after,
                 )
                 row = existing
             else:
@@ -1787,7 +1809,8 @@ async def save_session_recording(
                         audio_filename = $7, speaker_segments = $8::json,
                         timestamp = NOW(), category = $9, partition_index = $16,
                         audio_range_start = $10, audio_range_end = $11,
-                        created_at = $12, title = $13, long_summary = $14
+                        created_at = $12, title = $13, long_summary = $14,
+                        split_reason_before = $17, split_reason_after = $18
                     WHERE id = $15 AND partition_index = $16
                     """,
                     transcript,
@@ -1799,7 +1822,6 @@ async def save_session_recording(
                     audio_filename,
                     stored_segments,
                     category,
-                    existing["id"],
                     audio_range_start,
                     audio_range_end,
                     created_at,
@@ -1807,7 +1829,10 @@ async def save_session_recording(
                     json.dumps(long_summary)
                     if isinstance(long_summary, list)
                     else long_summary,
+                    existing["id"],
                     partition_index,
+                    split_reason_before,
+                    split_reason_after,
                 )
                 row = existing
         else:
@@ -1819,8 +1844,8 @@ async def save_session_recording(
                          summary, todos, calendar, notes, conversation_changes,
                          audio_filename, speaker_segments, category,
                          audio_range_start, audio_range_end, created_at,
-                         title, long_summary)
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::json, $13, $14, $15, $16, $17, $18)
+                         title, long_summary, split_reason_before, split_reason_after)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::json, $13, $14, $15, $16, $17, $18, $19, $20)
                     RETURNING id
                     """,
                     user_id,
@@ -1843,6 +1868,8 @@ async def save_session_recording(
                     json.dumps(long_summary)
                     if isinstance(long_summary, list)
                     else long_summary,
+                    split_reason_before,
+                    split_reason_after,
                 )
             else:
                 row = await conn.fetchrow(
@@ -1852,8 +1879,8 @@ async def save_session_recording(
                          summary, todos, calendar, notes, conversation_changes,
                          audio_filename, speaker_segments, category,
                          audio_range_start, audio_range_end, created_at,
-                         title, long_summary)
-                    VALUES ($1, $2, $3, NOW(), $4, $5, $6, $7, $8, $9, $10, $11::json, $12, $13, $14, $15, $16, $17)
+                         title, long_summary, split_reason_before, split_reason_after)
+                    VALUES ($1, $2, $3, NOW(), $4, $5, $6, $7, $8, $9, $10, $11::json, $12, $13, $14, $15, $16, $17, $18, $19)
                     RETURNING id
                     """,
                     user_id,
@@ -1875,6 +1902,8 @@ async def save_session_recording(
                     json.dumps(long_summary)
                     if isinstance(long_summary, list)
                     else long_summary,
+                    split_reason_before,
+                    split_reason_after,
                 )
         return row["id"]
 
@@ -1892,6 +1921,8 @@ async def save_partition_recording(
     category: str | None = None,
     title: str | None = None,
     long_summary: str | None = None,
+    split_reason_before: str | None = None,
+    split_reason_after: str | None = None,
 ) -> int:
     """Insert a new partition recording for an existing session (gap-split path).
 
@@ -1908,9 +1939,10 @@ async def save_partition_recording(
                 (user_id, session_id, partition_index, timestamp, transcript,
                  summary, todos, calendar, notes, conversation_changes,
                  audio_filename, speaker_segments, category,
-                 audio_range_start, audio_range_end, title, long_summary)
+                 audio_range_start, audio_range_end, title, long_summary,
+                 split_reason_before, split_reason_after)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::json, $13,
-                    $14, $15, $16, $17)
+                    $14, $15, $16, $17, $18, $19)
             ON CONFLICT (session_id, partition_index)
                 WHERE session_id IS NOT NULL AND partition_index IS NOT NULL
                 DO UPDATE SET
@@ -1927,7 +1959,9 @@ async def save_partition_recording(
                     audio_range_start = EXCLUDED.audio_range_start,
                     audio_range_end = EXCLUDED.audio_range_end,
                     title = EXCLUDED.title,
-                    long_summary = EXCLUDED.long_summary
+                    long_summary = EXCLUDED.long_summary,
+                    split_reason_before = EXCLUDED.split_reason_before,
+                    split_reason_after = EXCLUDED.split_reason_after
             RETURNING id
             """,
             user_id,
@@ -1949,6 +1983,8 @@ async def save_partition_recording(
             json.dumps(long_summary)
             if isinstance(long_summary, list)
             else long_summary,
+            split_reason_before,
+            split_reason_after,
         )
         return row["id"]
 

@@ -26,6 +26,7 @@ from lifelog.instant_client import (
     wait_for_event as instant_wait_for_event,
 )
 from lifelog.pipeline.llm import detect_splits, summarize_partition
+from lifelog.pipeline.media import attach_media_runs, classify_media_dialogue
 
 logger = structlog.get_logger()
 # Naive datetime minimum — all postgres TIMESTAMP columns are naive (no tzinfo).
@@ -796,6 +797,25 @@ def _named_from_persisted(persisted: list[dict]) -> list[dict]:
     ]
 
 
+def _named_from_segments(segments: list[dict]) -> list[dict]:
+    """Build named segment list (for LLM) directly from raw speaker segments.
+
+    Applies the same sub-0.5 s drop as ``_persist_partition_segments`` so the
+    LLM sees the same input shape it did before the media pass existed.
+    """
+    return [
+        {
+            "name": seg.get("speaker", "Unknown"),
+            "start": seg.get("start", 0),
+            "end": seg.get("end", 0),
+            "text": seg.get("text", ""),
+        }
+        for seg in segments
+        if float(seg.get("end", 0)) - float(seg.get("start", 0))
+        >= MIN_SEGMENT_DURATION_SECONDS
+    ]
+
+
 def _offset_to_datetime(offset_seconds: float, base: datetime) -> datetime:
     """Convert an audio offset (seconds from session start) to an absolute datetime."""
     from datetime import timedelta
@@ -877,6 +897,92 @@ def _apply_topic_splits(
         partitions.append(current)
 
     return partitions if partitions else [flat_segments]
+
+
+# Partitions shorter than this are fragments of a real conversation (a stray
+# segment or two) rather than a distinct recording; they get merged away.
+MIN_PARTITION_SPAN_SECONDS = 30.0
+
+# Mechanical (>=300s gap) boundaries within this distance of an LLM boundary
+# are dropped in favour of the LLM entry.
+BOUNDARY_DEDUPE_SECONDS = 5.0
+
+_MECHANICAL_GAP_REASON = "mechanical: >=300s gap"
+
+
+def _merge_boundaries(
+    topic_splits: list[dict], gap_partition_starts: list[float]
+) -> list[dict]:
+    """Union of LLM topic splits and mechanical >=300s gap boundaries.
+
+    Mechanical boundary times within BOUNDARY_DEDUPE_SECONDS of an LLM
+    boundary are dropped in favour of the LLM entry, whose reason carries
+    more information. The result is sorted ascending by ``at_seconds``.
+    """
+    merged = [dict(s) for s in topic_splits]
+    for start in sorted(gap_partition_starts):
+        near_llm = any(
+            abs(start - float(s["at_seconds"])) <= BOUNDARY_DEDUPE_SECONDS
+            for s in merged
+        )
+        if not near_llm:
+            merged.append({"at_seconds": start, "reason": _MECHANICAL_GAP_REASON})
+    merged.sort(key=lambda s: float(s["at_seconds"]))
+    return merged
+
+
+def _partition_speech_seconds(partition: list[dict]) -> float:
+    return sum(float(s.get("end", 0)) - float(s.get("start", 0)) for s in partition)
+
+
+def _merge_fragment_partitions(
+    partitions: list[list[dict]],
+) -> list[list[dict]]:
+    """Merge partitions whose speech span is under MIN_PARTITION_SPAN_SECONDS.
+
+    A fragment merges into the adjacent partition with the larger total
+    speech duration (ties merge into the previous). Partitions are already
+    time-ordered and non-overlapping, so concatenation in that direction
+    keeps time order. Repeats until stable.
+    """
+    parts = [list(p) for p in partitions]
+    changed = True
+    while changed and len(parts) >= 2:
+        changed = False
+        for i, part in enumerate(parts):
+            span = float(part[-1].get("end", 0)) - float(part[0].get("start", 0))
+            if span >= MIN_PARTITION_SPAN_SECONDS:
+                continue
+            prev = parts[i - 1] if i > 0 else None
+            nxt = parts[i + 1] if i + 1 < len(parts) else None
+            if prev is not None and (
+                nxt is None
+                or _partition_speech_seconds(prev) >= _partition_speech_seconds(nxt)
+            ):
+                parts[i - 1] = prev + part
+            else:
+                parts[i + 1] = part + nxt
+            del parts[i]
+            changed = True
+            break
+    return parts
+
+
+def _split_reason_before_partition(
+    splits: list[dict], partition: list[dict]
+) -> str | None:
+    """Reason of the merged split that opened ``partition``, or None.
+
+    The boundary time is the partition's first segment start: an exact
+    ``at_seconds`` match wins; otherwise the nearest preceding boundary is
+    the split that actually created this partition.
+    """
+    boundary = float(partition[0].get("start", 0))
+    exact = [s for s in splits if float(s["at_seconds"]) == boundary]
+    candidates = exact or [s for s in splits if float(s["at_seconds"]) < boundary]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda s: float(s["at_seconds"])).get("reason")
 
 
 RAW_LABEL_RE = re.compile(r"^SPEAKER_\d+$")
@@ -1327,10 +1433,27 @@ async def _finalize_completed_sessions() -> None:
                 await db.mark_session_processed(session["id"])
                 continue
 
-            # ── Pass 1: detect topic splits in the full conversation ──
-            all_persisted = _persist_partition_segments(speaker_segments, user)
-            all_named = _named_from_persisted(all_persisted)
-            splits_result = detect_splits(all_named, llm_context=llm_context)
+            # ── Pass A: windowed MEDIA/DIALOGUE classification (#159 two-pass) ──
+            # Never raises: classifier errors default the whole session to
+            # DIALOGUE (today's behaviour) inside classify_media_dialogue.
+            media_pass = classify_media_dialogue(
+                speaker_segments, llm_context=llm_context
+            )
+            dialogue_segments = media_pass["dialogue_segments"]
+            logger.info(
+                "media_stretch_map",
+                session_id=session["id"],
+                runs=media_pass["runs"],
+                seams=media_pass["seams"],
+            )
+
+            # ── Pass 1 (Pass B): topic splits on dialogue-only stretches ──
+            # Media stretches are excluded so LLM splits and the mechanical
+            # >=300s gap boundaries never fire inside audiobook/podcast/YouTube
+            # content; media runs are merged back into adjacent partitions
+            # afterwards.
+            dialogue_named = _named_from_segments(dialogue_segments)
+            splits_result = detect_splits(dialogue_named, llm_context=llm_context)
             topic_splits = splits_result.get("topic_splits", [])
             logger.info(
                 "split_detection_complete",
@@ -1338,23 +1461,24 @@ async def _finalize_completed_sessions() -> None:
                 splits=len(topic_splits),
             )
 
-            # ── Build final partitions: topic splits → sub-partitions ──
-            if topic_splits:
-                # Apply LLM-detected topic boundaries
-                final_partitions = _apply_topic_splits(speaker_segments, topic_splits)
-                logger.info(
-                    "topic_splits_applied",
-                    session_id=session["id"],
-                    partition_count=len(final_partitions),
-                )
-            else:
-                # Fall back to gap-based partitions
-                final_partitions = _partition_segments(speaker_segments)
-                logger.info(
-                    "gap_partitions_used",
-                    session_id=session["id"],
-                    partition_count=len(final_partitions),
-                )
+            # ── Build final partitions: union of LLM splits and >=300s gaps ──
+            gap_partitions = _partition_segments(dialogue_segments)
+            mechanical_starts = [p[0]["start"] for p in gap_partitions[1:]]
+            merged_splits = _merge_boundaries(topic_splits, mechanical_starts)
+            dialogue_partitions = _merge_fragment_partitions(
+                _apply_topic_splits(dialogue_segments, merged_splits)
+            )
+            final_partitions = attach_media_runs(
+                dialogue_partitions, media_pass["media_runs"]
+            )
+            logger.info(
+                "partitions_built",
+                session_id=session["id"],
+                llm_splits=len(topic_splits),
+                mechanical_boundaries=len(mechanical_starts),
+                media_runs=len(media_pass["media_runs"]),
+                partition_count=len(final_partitions),
+            )
 
             # ── Pass 2: per-partition summarization ──
             async def _save_todos(recording_id: int, uid: int, todos: list) -> None:
@@ -1382,7 +1506,9 @@ async def _finalize_completed_sessions() -> None:
             # If we're splitting, delete any existing recordings for this session first.
             # This replaces the old session-level (partition_index=-1) recording with
             # fresh split recordings rather than leaving a stale partial record.
-            if topic_splits:
+            # A single final partition keeps its stable recording id, but any
+            # leftover partition rows from a previous split must go.
+            if len(final_partitions) > 1:
                 deleted = await db.delete_session_recordings(session["id"])
                 logger.info(
                     "split_recordings_replaced",
@@ -1390,11 +1516,32 @@ async def _finalize_completed_sessions() -> None:
                     deleted_count=deleted,
                     new_partition_count=len(final_partitions),
                 )
+            else:
+                deleted = await db.delete_stale_partition_recordings(session["id"])
+                if deleted:
+                    logger.info(
+                        "stale_partition_recordings_removed",
+                        session_id=session["id"],
+                        deleted_count=deleted,
+                    )
 
             all_recording_ids: list[int] = []
             for part_idx, partition in enumerate(final_partitions):
                 persisted_part = _persist_partition_segments(partition, user)
                 named_part = _named_from_persisted(persisted_part)
+
+                split_reason_before = (
+                    _split_reason_before_partition(merged_splits, partition)
+                    if part_idx > 0
+                    else None
+                )
+                split_reason_after = (
+                    _split_reason_before_partition(
+                        merged_splits, final_partitions[part_idx + 1]
+                    )
+                    if part_idx + 1 < len(final_partitions)
+                    else None
+                )
 
                 llm_result = summarize_partition(named_part, llm_context=llm_context)
                 category = _normalize_category(llm_result.get("category"))
@@ -1423,6 +1570,8 @@ async def _finalize_completed_sessions() -> None:
                         created_at=session_start,
                         title=llm_result.get("title"),
                         long_summary=llm_result.get("long_summary"),
+                        split_reason_before=split_reason_before,
+                        split_reason_after=split_reason_after,
                     )
                     await _save_todos(
                         recording_id, session["user_id"], llm_result.get("todos", [])
@@ -1481,6 +1630,8 @@ async def _finalize_completed_sessions() -> None:
                         category=category,
                         title=llm_result.get("title"),
                         long_summary=llm_result.get("long_summary"),
+                        split_reason_before=split_reason_before,
+                        split_reason_after=split_reason_after,
                     )
                     await _save_todos(
                         recording_id, session["user_id"], llm_result.get("todos", [])

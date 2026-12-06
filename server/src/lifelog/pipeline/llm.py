@@ -27,8 +27,7 @@ CONTEXT: The system has already split the recording wherever there was a
 5-minute silence. Your job is to find the remaining boundaries: cases where
 one conversation ENDED and another BEGAN back-to-back, with little or no
 gap — for example, someone wrapping up one conversation and starting
-another within minutes, or a structured conversation beginning right after
-a stretch of ambient noise, or back-to-back meetings changing rooms. When
+another within minutes, or back-to-back meetings changing rooms. When
 audio quality changes at a boundary (new room, new microphone placement),
 the transcription there may be poor. Occasionally a transcript contains
 several such back-to-back conversations in sequence. That is legitimate
@@ -135,9 +134,8 @@ the topic:
 
 A closure WITHOUT an opening (people say goodbye, then keep talking) is
 not a split. An opening WITHOUT a closure (a new person joins an ongoing
-discussion, or someone greets a latecomer) is not a split — EXCEPT where
-an opening sequence follows ambient noise (see DENSITY MARKERS), or a
-cold start follows a completed one-sided call or a clear closure. You
+discussion, or someone greets a latecomer) is not a split — EXCEPT when
+a cold start follows a completed one-sided call or a clear closure. You
 need the sequence: ending → new beginning.
 
 Conversational flow within one conversation is NOT a boundary: people
@@ -150,68 +148,11 @@ different workstream, or several subjects within one sitting are all
 still one conversation — even when the new topic occupies the rest of
 the conversation.
 
-DENSITY MARKERS: The transcript contains computed speech-density markers
-at each significant pause, e.g.:
-[gap: 18 min 29 sec | speech before: sparse — isolated fragments | speech
-after: dense — sustained conversation | elapsed: young conversation]
-
-These describe the computed share of time containing speech in the 5
-minutes on each side of the gap (the gap itself excluded). Use them:
-
-- Sparse on both sides of a gap = ambient noise: overheard fragments, not
-  a conversation. Do not split inside noise, and do not treat noise
-  ending as a conversation boundary.
-- Sparse before, dense after a gap = a structured conversation is
-  BEGINNING (e.g., a meeting starting). This IS a boundary candidate:
-  split at the opening, and confirm the opening signals in the text
-  (greetings, introductions, audio checks like "Can you not hear me?").
-  Do NOT require closure signals before it — ambient noise has no
-  goodbye to give.
-- Dense before and after a gap = the same conversation with a pause. Do
-  not split without strong closure AND opening evidence (farewells
-  followed by greetings AND a wholly unrelated topic).
-- Dense before, gap, dense after, but the text at the seam is garbled or
-  fragmentary = likely a physical change of conversation (new room or
-  mic placement). This favors a split; verify with the post-garble topic
-  and participants.
-- Dense before, none after = the conversation ended there (likely already
-  handled by the upstream silence splitter).
-- "insufficient data" or "no prior speech": do not draw conclusions from
-  that side; rely on the other side and the text.
-
-Density is supporting evidence only — it lowers or raises the bar for
-verbal evidence; it never alone determines a boundary.
-
-TIME CALIBRATION (from markers):
-- A gap of ~30+ minutes: strong evidence of a boundary (likely already
-  handled upstream); confirm closure/opening if text is present.
-- A gap of 5–30 minutes: the boundary rests on clear closure AND opening
-  signals (farewells, greetings, participant turnover, unrelated topic).
-- A gap under 5 minutes: requires OVERWHELMING evidence — explicit mutual
-  farewells immediately followed by greetings or a wholly new participant
-  set AND a completely unrelated topic — unless density markers show a
-  sparse→dense transition (a conversation beginning), or a completed
-  one-sided call is followed by a cold start.
-- ELAPSED TIME (from markers): a small gap in a young conversation
-  (< 30 min in) is almost never a boundary — treat it as a lull or
-  agenda transition. A small or moderate gap in a mature (30–60 min) or
-  long-running (60+ min) conversation is a plausible boundary — but
-  still require clear closure followed by opening.
-- In a long-running conversation (60+ min), a closure (farewells, thanks,
-  wrap-up) followed by a gap of any length may be sufficient EVEN IF the
-  opening signals are unreadable or garbled — weigh instead what the
-  conversation becomes after the gap: a wholly different topic and a
-  largely different participant set confirm the split.
-- Two proposed boundaries within ~30 minutes of each other is a red flag:
-  re-verify each independently; it usually means you are detecting topic
-  changes, not conversation changes.
-
 CALIBRATION: Most transcripts contain zero or one boundaries. If you
 find yourself proposing several, slow down and re-verify each one
 individually: does EACH boundary have its own clear closure and opening
-(or a sparse→dense transition, or a closure followed by a cold start)
-at that exact point? Drop any boundary whose evidence would not have
-convinced you on its own.
+(or a closure followed by a cold start) at that exact point? Drop any
+boundary whose evidence would not have convinced you on its own.
 
 If the transcript contains no such boundary sequence, it is one
 continuous conversation. Returning no boundaries is a valid and common
@@ -228,16 +169,19 @@ sides, or someone excusing themselves briefly and returning.
 
 Return a JSON object with this exact key:
 - "topic_splits": list of {{ "at_seconds": float, "reason": str }} objects,
-  sorted ascending by at_seconds.
+  sorted ascending by at_seconds. For each split, "at_seconds" MUST be the
+  bracketed timestamp of the FIRST line of the NEW conversation — copy it
+  from the transcript. Never use the timestamp of the closure line or any
+  point between closure and opening: the closure belongs to the OLD
+  conversation and is cited in "reason" only.
 
 The "reason" must cite the closure and opening evidence — quoted phrases,
-before/after participant sets and topics, or the density transition —
-never a topic change alone.
+before/after participant sets and topics — never a topic change alone.
 
-Markers (e.g. "[gap: ...]") are part of the input transcript, not speech:
-never quote a marker as closure/opening evidence, and set "at_seconds" to
-the timestamp of the first opening segment (e.g., the "Good morning." or
-"From year one." line), never to the marker's position.
+Set "at_seconds" to the timestamp of the FIRST segment of the NEW
+conversation (the opening, e.g. the "Good morning." line) — never to the
+closure, and never to a point between them. If the closure is at 95s and
+the new conversation starts at 455s, "at_seconds" must be 455, not 95.
 
 If there are no genuine conversation boundaries, return:
 {{ "topic_splits": [] }}
@@ -427,8 +371,33 @@ TRANSCRIPTS:
 {transcripts}"""
 
 
-def summarize_day(transcripts: str, llm_context: str = "") -> dict:
-    """Send combined daily transcripts to LLM for Work/Personal summary."""
+# The deployed local LLM truncates prompts at its context window (verified:
+# 16384 tokens — a busy day's transcript is ~26k tokens and silently produced
+# an empty/garbage daily summary). Chunk large days and reduce the digests.
+DAILY_CHUNK_CHARS = 40_000
+_DAILY_DIGEST_CHAR_CAP = 4_000
+
+
+def _daily_chunks(transcripts: str) -> list[str]:
+    """Split a day's transcript into chunks under DAILY_CHUNK_CHARS by lines."""
+    if len(transcripts) <= DAILY_CHUNK_CHARS:
+        return [transcripts]
+    chunks: list[str] = []
+    current: list[str] = []
+    size = 0
+    for line in transcripts.split("\n"):
+        if current and size + len(line) + 1 > DAILY_CHUNK_CHARS:
+            chunks.append("\n".join(current))
+            current = []
+            size = 0
+        current.append(line)
+        size += len(line) + 1
+    if current:
+        chunks.append("\n".join(current))
+    return chunks
+
+
+def _summarize_day_once(transcripts: str, llm_context: str = "") -> dict:
     start = time.monotonic()
     logger.info(
         "Generating daily summary (%d chars) with model %s",
@@ -460,6 +429,34 @@ def summarize_day(transcripts: str, llm_context: str = "") -> dict:
     logger.info("Daily summary complete in %.2fs: %d chars", duration, len(summary))
 
     return {"daily_summary": summary}
+
+
+def summarize_day(transcripts: str, llm_context: str = "") -> dict:
+    """Summarize a day's transcripts into Work/Personal sections.
+
+    Inputs larger than the model's context window are summarized per chunk
+    (map) and the per-part digests are combined (reduce) so a busy day can
+    never silently overflow into an empty summary.
+    """
+    chunks = _daily_chunks(transcripts)
+    if len(chunks) == 1:
+        return _summarize_day_once(transcripts, llm_context)
+
+    digests = []
+    for i, chunk in enumerate(chunks, start=1):
+        logger.info("Daily summary chunk %d/%d (%d chars)", i, len(chunks), len(chunk))
+        out = _summarize_day_once(chunk, llm_context)
+        digest = (out.get("daily_summary") or "").strip()
+        if digest:
+            digests.append(f"Part {i}:\n{digest[:_DAILY_DIGEST_CHAR_CAP]}")
+    if not digests:
+        return {"daily_summary": ""}
+
+    combined = "\n\n".join(digests)
+    final = _summarize_day_once(combined, llm_context)
+    if not (final.get("daily_summary") or "").strip():
+        final = {"daily_summary": combined}
+    return final
 
 
 # ---------------------------------------------------------------------------

@@ -61,20 +61,20 @@
   },
   "expected": {
     "category": "work",
-    "title": "Status Update on Login Bug and Release Preparation",
+    "title": "Login Bug Fix and Release Prep",
     "summary": "David Greenwald reported that he had fixed a login bug by addressing an issue with the token refresh handler. Priya Sharma was assigned to update the changelog before the Thursday release call.",
-    "long_summary": "- **Summary**: David Greenwald informed Priya Sharma about fixing a login bug, which involved resolving an expiry error in the token refresh handler and adding a regression test. Priya agreed to update the changelog for the upcoming release call on Thursday and draft the release notes for review.\n\n- **Key Decisions**:\n  - None explicit decisions were made during this conversation.\n\n- **Action Items**:\n  - Priya Sharma: Update the changelog with 2.3 entries before the release call (due: Thursday).\n  - Priya Sharma: Draft and review the release notes for the upcoming release.",
+    "long_summary": "## Summary\n\nDavid Greenwald informed Priya Sharma that he had resolved a login bug, which involved fixing the token refresh handler's handling of expiry errors and adding a regression test. The conversation then shifted to preparations for the upcoming Thursday release call, with Priya taking on the task of updating the changelog and drafting release notes for David’s review.\n\n## Decisions\n- None explicit decisions were made in this exchange; however, it was agreed that the changelog needed to be updated before the release call.",
     "decisions": [],
     "todos": [
       {
         "task": "Update the changelog with 2.3 entries",
         "owner": "Priya Sharma",
-        "due": "Thursday",
+        "due": "Before Thursday's release call",
         "priority": "high"
       },
       {
-        "task": "Draft and review release notes for the upcoming release",
-        "owner": "Priya Sharma",
+        "task": "Draft and review release notes for 2.3",
+        "owner": "Priya Sharma (for David Greenwald’s review)",
         "due": null,
         "priority": "medium"
       }

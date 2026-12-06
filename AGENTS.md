@@ -101,7 +101,7 @@ graph LR
 
 - **Asynchronous transcription**: the server owns encrypted audio, job state, session finalization, and persistence; `transcription-live` owns instant stream ASR (Parakeet), `transcription-full` owns batch ASR (Parakeet), diarization (Nemotron-3), S1-mini cleanup, and finalize payloads
 - **Live/full flows**: live transcript display comes from the instant WS stream written to `session_utterances` (the quick job type was removed); ended sessions queue full jobs for diarization, speaker audio, and finalization; late-arriving utterances whose timestamp falls inside a finalized session window attach there and re-kick full after a debounce
-- **Background worker**: `worker.py` polls uploads, groups utterances into per-session ordered queues feeding the instant WS stream, queues full jobs at session end, and finalizes completed sessions
+- **Background worker**: `worker.py` polls uploads, groups utterances into per-session ordered queues feeding the instant WS stream, queues full jobs at session end, and finalizes completed sessions. Finalize runs a two-pass media/dialogue classifier before boundary detection (#159): media stretches (audiobook/podcast/YouTube) are excluded from LLM splits and the mechanical ≥300s gap splitter, refined to segment-boundary seams, and merged back into neighbor partitions; boundaries are the union of LLM splits and ≥300s gaps with a 30s-span fragment guard, and every split's reason is persisted to `recordings.split_reason_before/after`
 - **Stateless GPU services**: Audio is passed in HTTP request bodies. Voiceprints live in a pgvector store in the shared postgres, owned by the speaker-id service (read/match/absorb/enroll + speaker-data writes); the server sends only candidate audio + eligibility metadata and receives identities (#162 — revised 2026-12-06: the original "voiceprints passed in HTTP bodies" decision was reversed when the 1-VP-per-person policy made every match a store write; the 4.2 MB per-resolve payload and write-rate inversion made service-side ownership the right trade)
 - **Per-user encryption**: Audio encrypted with Fernet keys derived via PBKDF2 from user-specific secrets
 - **Independent auth**: Device uploads use OAuth2 device code flow; dashboard uses OIDC JWT. Both map to the same user row
@@ -224,7 +224,12 @@ docker-compose logs -f server  # Tail orchestrator logs
 
 ```bash
 # Python services (each in its own venv)
-cd server && .venv/bin/python -m pytest tests/ -q        # 222 tests
+cd server && .venv/bin/python -m pytest tests/ -q        # ~300 tests (LLM smoke suites skip without LLM_SMOKE=1)
+
+# LLM golden smoke suites (live Ollama, temperature 0; skip without the env var):
+cd server && LLM_SMOKE=1 .venv/bin/python -m pytest tests/test_llm_smoke*.py -q
+# Regenerate goldens after a prompt/model change (invariants gate the re-pin):
+cd server && LLM_SMOKE=1 LLM_SMOKE_REGEN=1 .venv/bin/python -m pytest tests/test_llm_smoke*.py -q
 cd speaker-id && .venv/bin/python -m pytest tests/ -q    # 19 tests
 cd transcription-worker && python -m pytest -q           # 101 tests
 
@@ -316,7 +321,11 @@ for mod in ["torch", "speechbrain"]:
 |`server/src/lifelog/routes/speakers.py`|Speaker rename, merge, and delete endpoints|
 |`server/src/lifelog/routes/photos.py`|Photo upload/list/serve endpoints — `POST /photos` (magic-byte sniff, sha256 dedup), `GET /photos?start=&end=`, `GET /photos/{id}` (ETag + private-cache)|
 | `server/src/lifelog/pipeline/speaker_client.py` | Thin client for the speaker-id store (`POST /resolve` with audio + eligibility; service helpers for rename/merge/delete/mark-self) |
-| `server/src/lifelog/pipeline/llm.py` | LLM prompt template + `summarize()` |
+| `server/src/lifelog/pipeline/llm.py` | LLM prompts + calls: SPLIT_PROMPT (evidence-honesty cleaned), PARTITION_PROMPT (sparsity/hallucination guards), DAILY_PROMPT with map-reduce chunking (`DAILY_CHUNK_CHARS`) so busy days never overflow the model's 16k context |
+| `server/src/lifelog/pipeline/media.py` | Pass A media/dialogue classification: 90s windows, per-window LLM label (temp 0, fail-open to DIALOGUE), deterministic seam refinement (text sub-slicing inside long segments, snap-to-segment-boundary on inconsistent slices), media-run attachment |
+| `server/tests/test_llm_smoke.py` | Golden smoke suite for `summarize_partition` — 10 invariant-gated conversation fixtures; runs only with `LLM_SMOKE=1` |
+| `server/tests/test_llm_smoke_splits.py` | Golden smoke suite for `detect_splits` — 5 fixtures (sign-off boundaries, mid-conversation closures that must NOT split) |
+| `server/tests/test_llm_smoke_media.py` | Golden smoke suite for the media classifier — 5 fixtures incl. real session 3763 (seam at 2428s) |
 | `transcription-worker/audio.py` | ffmpeg decoding and timestamp-aware waveform assembly |
 | `transcription-worker/live.py` | Instant WS service (`WS /ws/instant/{session_id}`): Parakeet single-pass ASR, silence/short-chunk/zero-audio guards, per-session language cache, unload-only idle lifecycle (`LIVE_IDLE_GRACE_SECONDS`), `release_gpu_cache()` per chunk |
 | `transcription-worker/full.py` | Full-job poller (claim/audio/stage/complete/fail against the internal API): concatenation → Parakeet `timestamps=True` + `ChunkingConfig(30.0, 2.0)` → Nemotron-3 diarization → word→speaker join → turn assembly → S1-mini per turn → guard → `JobResult` + per-speaker Opus audio extraction; keeps idle unload + self-restart insurance (`IDLE_PROCESS_RESTART_SECONDS`); `/health` reports `models_loaded` and `last_activity` |
@@ -465,7 +474,11 @@ A failed build produces `conclusion: failure` for that component's job in `ci.ym
 
 ### Test counts
 
-Total: **~653 tests** across 5 components (247 server + 28 speaker-id + 101 transcription-worker + 165 dashboard + 112 firmware-ota).
+Total: **~690 tests** across 5 components (323 server incl. 25 LLM-gated smoke skips + 28 speaker-id + 101 transcription-worker + 165 dashboard + 112 firmware-ota).
+
+### LLM golden smoke suites (server)
+
+`tests/test_llm_smoke*.py` evaluate real LLM behavior against the live Ollama endpoint (temperature 0) and are **skipped unless `LLM_SMOKE=1`**, so CI and offline runs stay green. Methodology (#159): each conversation is authored around planted decisions/todos/boundaries; responses are checked against alignment invariants (category, grounded todo/decision extraction, boundary presence/absence); only an invariant-passing response is pinned as the golden (`LLM_SMOKE_REGEN=1`). Known flakiness: temperature-0 output drifts at the wording level across Ollama model loads (llama.cpp batching) — re-pin goldens after model reloads; `completed_vs_future` has drifted on two separate loads.
 
 ### Python test framework
 
@@ -489,6 +502,8 @@ Total: **~653 tests** across 5 components (247 server + 28 speaker-id + 101 tran
 | Auth (API key + OIDC) | 2 functions | Real RSA key generation for OIDC tests |
 | Crypto (encrypt/decrypt) | 4 methods | Full roundtrip with temp dirs |
 | Pipeline clients | 3 functions | Mock httpx/LLM |
+| LLM prompts & media classifier | 38+ tests | Fake OpenAI clients; partition sparsity/hallucination guards, split-boundary union + fragment guard + reason lookup, media windows/seams/attachment, chunked daily summary |
+| LLM golden smoke suites | 20 tests | Live Ollama (temp 0), invariant-gated goldens; `LLM_SMOKE=1`-gated, skipped in CI |
 | Route endpoints | 10+ routes | FastAPI `TestClient` + `dependency_overrides` |
 | Dashboard components | 7 components | `vi.mock` API client, `render` + `screen` queries |
 | API client | 8 methods | `vi.stubGlobal('fetch')` with mock responses |

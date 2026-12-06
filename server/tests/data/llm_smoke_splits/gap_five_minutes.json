@@ -1,0 +1,132 @@
+{
+  "name": "gap_five_minutes",
+  "segments": [
+    {
+      "name": "Dana",
+      "start": 0.0,
+      "end": 14.0,
+      "text": "Hi, I'm calling to reschedule my dental appointment."
+    },
+    {
+      "name": "Dana",
+      "start": 18.0,
+      "end": 34.0,
+      "text": "It's under Greenwald, Thursday the twelfth at nine."
+    },
+    {
+      "name": "Dana",
+      "start": 40.0,
+      "end": 54.0,
+      "text": "Could we move it to the following week?"
+    },
+    {
+      "name": "Dana",
+      "start": 60.0,
+      "end": 74.0,
+      "text": "Tuesday at three forty would be great."
+    },
+    {
+      "name": "Dana",
+      "start": 80.0,
+      "end": 90.0,
+      "text": "Perfect, thank you."
+    },
+    {
+      "name": "Dana",
+      "start": 95.0,
+      "end": 107.0,
+      "text": "Great, thanks a lot. Bye-bye."
+    },
+    {
+      "name": "Marcus",
+      "start": 455.0,
+      "end": 471.0,
+      "text": "Morning everyone. Let's get into the invoice backlog."
+    },
+    {
+      "name": "Priya",
+      "start": 475.0,
+      "end": 491.0,
+      "text": "There are three hundred forty open invoices, sixty flagged as mismatched."
+    },
+    {
+      "name": "Marcus",
+      "start": 495.0,
+      "end": 507.0,
+      "text": "What's causing the mismatches?"
+    },
+    {
+      "name": "Priya",
+      "start": 509.0,
+      "end": 525.0,
+      "text": "Currency rounding on partial payments, mostly."
+    },
+    {
+      "name": "Marcus",
+      "start": 529.0,
+      "end": 545.0,
+      "text": "Okay. Can we auto-resolve the ones under a cent?"
+    },
+    {
+      "name": "Priya",
+      "start": 549.0,
+      "end": 567.0,
+      "text": "Yes, with a tolerance rule. I'll draft the rule this week."
+    },
+    {
+      "name": "Marcus",
+      "start": 571.0,
+      "end": 585.0,
+      "text": "And the rest get a review queue."
+    },
+    {
+      "name": "Priya",
+      "start": 587.0,
+      "end": 603.0,
+      "text": "Right, sorted by amount, largest first."
+    },
+    {
+      "name": "Marcus",
+      "start": 607.0,
+      "end": 621.0,
+      "text": "Who reviews them?"
+    },
+    {
+      "name": "Priya",
+      "start": 623.0,
+      "end": 639.0,
+      "text": "Finance takes anything over five hundred dollars."
+    },
+    {
+      "name": "Marcus",
+      "start": 643.0,
+      "end": 657.0,
+      "text": "Good. Write that into the process doc."
+    },
+    {
+      "name": "Priya",
+      "start": 659.0,
+      "end": 673.0,
+      "text": "Will do, by Friday."
+    }
+  ],
+  "expect": {
+    "splits_at": [
+      [
+        95,
+        455
+      ]
+    ],
+    "min_splits": 1,
+    "max_splits": 1,
+    "reasons_nonempty": true
+  },
+  "expected": {
+    "topic_splits": [
+      {
+        "at_seconds": 95.0,
+        "reason": "Dana's call ends with 'Great, thanks a lot. Bye-bye.' and Marcus greets the group with 'Morning everyone. Let's get into the invoice backlog.'"
+      }
+    ]
+  }
+}

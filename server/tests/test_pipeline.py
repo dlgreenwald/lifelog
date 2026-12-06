@@ -179,6 +179,68 @@ def test_format_transcript_missing_keys():
     assert "Alice" in out
 
 
+def test_summarize_day_single_call_under_chunk_limit():
+    """Small days hit the LLM exactly once."""
+    from lifelog.pipeline.llm import summarize_day
+
+    mock_client = MagicMock()
+    mock_client.chat.completions.create.return_value = MagicMock(
+        choices=[
+            MagicMock(message=MagicMock(content=json.dumps({"daily_summary": "day"})))
+        ]
+    )
+    with patch("lifelog.pipeline.llm.client", mock_client):
+        result = summarize_day("[0.0s] Alice: hello")
+
+    assert result == {"daily_summary": "day"}
+    assert mock_client.chat.completions.create.call_count == 1
+
+
+def test_summarize_day_chunks_large_input():
+    """Days over the context limit are map-reduced (#159): one call per chunk
+    plus a reduce call; the reduce sees the per-part digests."""
+    from lifelog.pipeline.llm import DAILY_CHUNK_CHARS, summarize_day
+
+    mock_client = MagicMock()
+    responses = [json.dumps({"daily_summary": f"digest {i}"}) for i in range(1, 4)] + [
+        json.dumps({"daily_summary": "final day summary"})
+    ]
+    mock_client.chat.completions.create.side_effect = [
+        MagicMock(choices=[MagicMock(message=MagicMock(content=c))]) for c in responses
+    ]
+    lines = [f"[{i}.0s] Alice: line {i} " + "x" * 40 for i in range(1500)]
+    transcripts = "\n".join(lines)
+    assert len(transcripts) > 2 * DAILY_CHUNK_CHARS
+
+    with patch("lifelog.pipeline.llm.client", mock_client):
+        result = summarize_day(transcripts)
+
+    assert result == {"daily_summary": "final day summary"}
+    assert mock_client.chat.completions.create.call_count == 4
+    reduce_msg = mock_client.chat.completions.create.call_args_list[-1].kwargs[
+        "messages"
+    ][1]["content"]
+    assert "digest 1" in reduce_msg and "digest 3" in reduce_msg
+    assert "Part 1" in reduce_msg
+    # every map call's prompt stays under the chunk budget
+    for call in mock_client.chat.completions.create.call_args_list[:3]:
+        assert len(call.kwargs["messages"][1]["content"]) <= DAILY_CHUNK_CHARS + 2000
+
+
+def test_daily_chunks_respects_line_boundaries():
+    from lifelog.pipeline.llm import DAILY_CHUNK_CHARS, _daily_chunks
+
+    line = "a" * 100
+    transcripts = "\n".join([line] * 1000)
+    chunks = _daily_chunks(transcripts)
+    assert len(chunks) > 1
+    for chunk in chunks:
+        assert (
+            len(chunk) <= DAILY_CHUNK_CHARS + 101
+        )  # one line over is impossible; allow the last
+    assert "\n".join(chunks) == transcripts  # lossless
+
+
 def test_normalize_category_coerces_enum_drift():
     """LLM category output is whitelisted; typos map to not_meaningful (#88)."""
     from lifelog.worker import _normalize_category

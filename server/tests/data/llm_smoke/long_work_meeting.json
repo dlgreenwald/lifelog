@@ -111,28 +111,40 @@
   "expected": {
     "category": "work",
     "title": "Queue Migration Decision and Action Items",
-    "summary": "David and Priya discussed the job queue bottleneck and decided to use Postgres for the queue instead of RabbitMQ due to better performance and recovery capabilities. They agreed on a migration plan, with Priya reviewing the schema PR before a meeting on Wednesday.",
-    "long_summary": "- ## Summary\n- David and Priya addressed the job queue bottleneck by deciding to switch from RabbitMQ to Postgres for improved performance and reliability.\n- RabbitMQ was found to be limited at 400 messages per second with ordering issues, while Postgres managed 1200 messages per second with strict ordering through `SELECT FOR UPDATE SKIP LOCKED`.\n- Priya expressed concern about failure recovery but David assured that transactions in Postgres would handle this by leaving rows locked until lease expiry, allowing the next worker to pick them up.\n- The decision was made to use Postgres for the queue, and a migration plan was set for Friday morning before the weekend traffic lull.\n- David will send out a migration checklist by Thursday so they can review it together.\n- Priya agreed to review the schema PR before their Wednesday meeting.\n- Additional tasks include adding monitoring for queue depth per session to avoid backlogs and scheduling a separate discussion on retention policies next week.",
+    "summary": "David and Priya discussed the job queue bottleneck and decided to use Postgres for the queue instead of RabbitMQ due to better performance and recovery capabilities. They agreed on a migration plan, with Priya reviewing the schema PR before a Wednesday meeting and adding monitoring dashboard panels.",
+    "long_summary": "- ## Summary\n- David and Priya addressed the job queue bottleneck by deciding to switch from RabbitMQ to Postgres for improved performance and reliability.\n- **Key Decisions**\n  - *Decision:* Use Postgres for the queue, as it can handle more messages per second with strict ordering and provides built-in recovery mechanisms.\n  - *Decision:* Migrate to Postgres on Friday morning before the weekend traffic lull.\n- **Action Items**\n  - Priya will review the schema PR before the Wednesday meeting.\n  - David will send a migration checklist by Thursday for walkthroughs.\n  - Priya will add a queue depth panel to the monitoring dashboard to prevent backlogs.",
     "decisions": [
       {
-        "decision": "Switch from RabbitMQ to Postgres for the job queue",
+        "decision": "Use Postgres for the job queue",
         "made_by": null,
-        "context": "Performance and recovery issues with RabbitMQ were discussed, leading to this decision.",
-        "reason": "Postgres offered better performance (1200 messages per second) and automatic recovery through transactions."
+        "context": "Performance and recovery capabilities were discussed, with RabbitMQ falling short in both areas.",
+        "reason": "Postgres can handle more messages per second with strict ordering and provides built-in transactional recovery."
+      },
+      {
+        "decision": "Migrate to Postgres on Friday morning",
+        "made_by": null,
+        "context": "The decision was made during the meeting, considering the upcoming weekend traffic lull.",
+        "reason": "To ensure a smooth transition without impacting ongoing operations."
       }
     ],
     "todos": [
       {
-        "task": "Send out migration checklist by Thursday",
-        "owner": "David Greenwald",
+        "task": "Review schema PR before Wednesday meeting",
+        "owner": "Priya Sharma",
         "due": null,
         "priority": "high"
       },
       {
-        "task": "Review the schema PR before Wednesday meeting",
-        "owner": "Priya Sharma",
-        "due": "2023-11-15",
+        "task": "Send migration checklist by Thursday for walkthroughs",
+        "owner": "David Greenwald",
+        "due": null,
         "priority": "medium"
+      },
+      {
+        "task": "Add queue depth panel to monitoring dashboard",
+        "owner": "Priya Sharma",
+        "due": null,
+        "priority": "low"
       }
     ],
     "calendar": [],

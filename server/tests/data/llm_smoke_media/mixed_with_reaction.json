@@ -1,0 +1,96 @@
+{
+  "name": "mixed_with_reaction",
+  "segments": [
+    {
+      "name": "Alex",
+      "start": 0.0,
+      "end": 10.0,
+      "text": "Okay so, the sourdough starter finally took off after two weeks."
+    },
+    {
+      "name": "Bailey",
+      "start": 10.6,
+      "end": 24.6,
+      "text": "No way, the one you said was basically vinegar?"
+    },
+    {
+      "name": "Alex",
+      "start": 25.2,
+      "end": 36.2,
+      "text": "That's the one. It doubled in four hours yesterday."
+    },
+    {
+      "name": "Bailey",
+      "start": 36.8,
+      "end": 51.8,
+      "text": "So what did you bake first?"
+    },
+    {
+      "name": "Alex",
+      "start": 52.4,
+      "end": 65.4,
+      "text": "An olive loaf. The crust crackled exactly like the videos promised."
+    },
+    {
+      "name": "Bailey",
+      "start": 66.0,
+      "end": 81.0,
+      "text": "It was amazing for a month."
+    },
+    {
+      "name": "Alex",
+      "start": 81.6,
+      "end": 90.6,
+      "text": "Ha! For a month my kitchen smelled like a bakery."
+    },
+    {
+      "name": "Bailey",
+      "start": 91.2,
+      "end": 102.2,
+      "text": "And then what happened?"
+    },
+    {
+      "name": "Alex",
+      "start": 102.8,
+      "end": 117.8,
+      "text": "Then I over-proofed a batch at midnight and the whole thing deflated."
+    },
+    {
+      "name": "Bailey",
+      "start": 118.4,
+      "end": 132.4,
+      "text": "Classic. You have to feed it on a schedule, not vibes."
+    },
+    {
+      "name": "Alex",
+      "start": 133.0,
+      "end": 146.0,
+      "text": "I know, I know. I've set two phone alarms now."
+    },
+    {
+      "name": "Bailey",
+      "start": 146.6,
+      "end": 157.6,
+      "text": "Good. Save me a slice when the next loaf comes out."
+    },
+    {
+      "name": "Alex",
+      "start": 158.2,
+      "end": 172.2,
+      "text": "Deal. Sunday morning, still warm."
+    }
+  ],
+  "expect": {
+    "runs": [
+      "DIALOGUE"
+    ],
+    "no_media_runs_inside_dialogue": true
+  },
+  "expected": {
+    "window_labels": [
+      "DIALOGUE",
+      "DIALOGUE"
+    ],
+    "seams": []
+  }
+}

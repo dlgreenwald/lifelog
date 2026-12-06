@@ -1,0 +1,184 @@
+{
+  "name": "garbled_opening",
+  "segments": [
+    {
+      "name": "Unknown",
+      "start": 0.0,
+      "end": 10.0,
+      "text": "— appears that the answer is clear. —"
+    },
+    {
+      "name": "Unknown",
+      "start": 12.0,
+      "end": 22.0,
+      "text": "A lot is happening. Fair point."
+    },
+    {
+      "name": "Sam",
+      "start": 26.0,
+      "end": 42.0,
+      "text": "Okay, so the nightly backup finished at four, no errors."
+    },
+    {
+      "name": "Riley",
+      "start": 46.0,
+      "end": 56.0,
+      "text": "Good. And the restore drill?"
+    },
+    {
+      "name": "Sam",
+      "start": 58.0,
+      "end": 74.0,
+      "text": "Ran clean, eleven minutes end to end."
+    },
+    {
+      "name": "Riley",
+      "start": 78.0,
+      "end": 94.0,
+      "text": "We should document the drill steps in the runbook."
+    },
+    {
+      "name": "Sam",
+      "start": 98.0,
+      "end": 110.0,
+      "text": "Already started a page for it."
+    },
+    {
+      "name": "Riley",
+      "start": 112.0,
+      "end": 126.0,
+      "text": "Great, I'll review it tomorrow."
+    },
+    {
+      "name": "Sam",
+      "start": 130.0,
+      "end": 146.0,
+      "text": "Right. Next up, the disk usage on the audio workers."
+    },
+    {
+      "name": "Riley",
+      "start": 150.0,
+      "end": 168.0,
+      "text": "Seventy percent — the retention job hasn't run since Tuesday."
+    },
+    {
+      "name": "Sam",
+      "start": 172.0,
+      "end": 186.0,
+      "text": "Can you kick it off manually?"
+    },
+    {
+      "name": "Riley",
+      "start": 188.0,
+      "end": 202.0,
+      "text": "On it. It usually frees about twenty percent."
+    },
+    {
+      "name": "Sam",
+      "start": 206.0,
+      "end": 220.0,
+      "text": "Okay. And the stalled transcription queue?"
+    },
+    {
+      "name": "Riley",
+      "start": 222.0,
+      "end": 240.0,
+      "text": "Three jobs were stuck on the GPU node; I restarted them."
+    },
+    {
+      "name": "Sam",
+      "start": 244.0,
+      "end": 256.0,
+      "text": "Any failures?"
+    },
+    {
+      "name": "Riley",
+      "start": 258.0,
+      "end": 274.0,
+      "text": "One failed twice, it's on the retry list for tonight."
+    },
+    {
+      "name": "Sam",
+      "start": 278.0,
+      "end": 292.0,
+      "text": "Fine. Monitoring on the GPU node?"
+    },
+    {
+      "name": "Riley",
+      "start": 294.0,
+      "end": 312.0,
+      "text": "The memory alert was too low; I raised the threshold to ninety."
+    },
+    {
+      "name": "Sam",
+      "start": 316.0,
+      "end": 328.0,
+      "text": "Okay, that should stop the noise."
+    },
+    {
+      "name": "Riley",
+      "start": 330.0,
+      "end": 346.0,
+      "text": "Yeah, it paged four times last night for nothing."
+    },
+    {
+      "name": "Sam",
+      "start": 350.0,
+      "end": 364.0,
+      "text": "Right. Anything else on the fleet?"
+    },
+    {
+      "name": "Riley",
+      "start": 366.0,
+      "end": 384.0,
+      "text": "The firmware update for the edge units is ready for staging."
+    },
+    {
+      "name": "Sam",
+      "start": 388.0,
+      "end": 402.0,
+      "text": "Push it to staging today, prod next week."
+    },
+    {
+      "name": "Riley",
+      "start": 404.0,
+      "end": 416.0,
+      "text": "Will do."
+    },
+    {
+      "name": "Sam",
+      "start": 418.0,
+      "end": 434.0,
+      "text": "Okay, that's the ops list. Let's check the on-call handover."
+    },
+    {
+      "name": "Riley",
+      "start": 438.0,
+      "end": 456.0,
+      "text": "Nothing outstanding from the weekend — two pages, both resolved."
+    },
+    {
+      "name": "Sam",
+      "start": 460.0,
+      "end": 474.0,
+      "text": "Good. Then I'll see you at the retro on Friday."
+    },
+    {
+      "name": "Riley",
+      "start": 476.0,
+      "end": 486.0,
+      "text": "Sounds good."
+    }
+  ],
+  "expect": {
+    "no_splits_near": [
+      0,
+      12,
+      26
+    ],
+    "max_splits": 0
+  },
+  "expected": {
+    "topic_splits": []
+  }
+}

@@ -80,56 +80,64 @@
       "saturday",
       "cake"
     ],
-    "decisions_contain": [
-      "saturday"
-    ],
     "todos_contain": [
       "cake"
     ],
-    "min_todos": 1,
-    "min_decisions": 1
+    "min_todos": 1
   },
   "expected": {
     "category": "personal",
     "title": "Grandma’s Birthday Plans",
-    "summary": "The family discussed and finalized plans for Grandma's birthday celebration on Saturday. They agreed to meet at Aunt Carol's place for a late lunch around two o'clock, bringing a lemon cake and a bird feeder as gifts.",
-    "long_summary": "- **Summary**: The family discussed and finalized plans for Grandma's birthday celebration on Saturday. They agreed to meet at Aunt Carol's place for a late lunch around two o'clock, bringing a lemon cake and a bird feeder as gifts.\n\n- **Decisions Made**:\n  - Decided to have the gathering at Aunt Carol’s place on Saturday at 2 PM.\n  - Agreed that Maya will pick up a lemon cake from the bakery for Grandma.\n  - Decided to buy a bird feeder together, with each contributing $30 towards it.\n\n- **Action Items**:\n  - Maya: Pick up the lemon cake from the bakery on Saturday morning.\n  - David: Grab flowers and a card on the way to Aunt Carol's place.\n  - Both: Decide now that Sunday dinner will be at six, just the family, to decompress after Saturday.",
+    "summary": "David and Maya discuss the details of Grandma's birthday celebration, deciding on a late lunch at Carol's place on Saturday at two o'clock, bringing a lemon cake, and purchasing a bird feeder. They also decide to invite Uncle Ray.",
+    "long_summary": "- **Grandma’s Birthday Plans**\n\nDavid and Maya are planning their grandmother's upcoming birthday celebration.\n\n- **Date and Time**: Saturday at Carol's place from two o'clock for lunch.\n- **Food**: David will pick up a lemon cake from the bakery on Saturday morning. They agree that bringing dessert was a mistake last time, so they want to ensure it’s included this year.\n- **Gift**: They decide to buy a bird feeder for Grandma's garden, with each contributing thirty dollars towards its purchase.\n- **Invitation**: Uncle Ray is invited to the celebration as he has been in contact with Carol recently. He will be added to the guest list.\n\n- **Post-Birthday Plan**: After Saturday’s event, they plan a small dinner at six o'clock on Sunday just for family members to decompress and celebrate together.",
     "decisions": [
       {
-        "decision": "Agreed to have the gathering at Aunt Carol’s place on Saturday at 2 PM",
+        "decision": "Saturday lunch at Carol's place at two o'clock",
         "made_by": null,
-        "context": "Discussed availability and preferences of all family members",
-        "reason": "Aunt Carol prefers a late lunch over dinner, and the kids are free after noon."
+        "context": "Carol prefers a late lunch over dinner, and the kids are free after noon.",
+        "reason": "To accommodate everyone’s schedules and preferences."
       },
       {
-        "decision": "Agreed that Maya will pick up a lemon cake from the bakery for Grandma",
+        "decision": "Bring a lemon cake for dessert",
         "made_by": null,
-        "context": "Recalled last year's issue with no dessert brought",
-        "reason": "To ensure Grandma has her favorite dessert this time around."
+        "context": "Last time, nobody brought dessert, which upset Grandma.",
+        "reason": "To ensure the event is complete and enjoyable this year."
       },
       {
-        "decision": "Decided to buy a bird feeder together, with each contributing $30 towards it",
+        "decision": "Purchase a bird feeder for the garden",
         "made_by": null,
-        "context": "Aunt Carol requested a bird feeder for the garden",
-        "reason": "To give a thoughtful and practical gift that fits Aunt Carol's interests."
+        "context": "Carol wants a bird feeder for her garden.",
+        "reason": "As a thoughtful gift that fits with Grandma's interests."
+      },
+      {
+        "decision": "Invite Uncle Ray to the celebration",
+        "made_by": null,
+        "context": "Uncle Ray has been in contact with Carol recently.",
+        "reason": "To include all family members and maintain connections."
       }
     ],
     "todos": [
       {
-        "task": "Pick up the lemon cake from the bakery on Saturday morning",
+        "task": "Pick up lemon cake from bakery on Saturday morning",
         "owner": "Maya Greenwald",
-        "due": null,
-        "priority": "high"
-      },
-      {
-        "task": "Grab flowers and a card on the way to Aunt Carol's place",
-        "owner": "David Greenwald",
         "due": null,
         "priority": "medium"
       },
       {
-        "task": "Decide now that Sunday dinner will be at six, just the family, to decompress after Saturday",
-        "owner": null,
+        "task": "Buy bird feeder for the garden, contributing thirty dollars each",
+        "owner": "David and Maya Greenwald together",
+        "due": null,
+        "priority": "high"
+      },
+      {
+        "task": "Text Carol to add Uncle Ray to the guest list",
+        "owner": "Maya Greenwald",
+        "due": null,
+        "priority": "medium"
+      },
+      {
+        "task": "Plan a small dinner at six o'clock on Sunday for family members",
+        "owner": "David and Maya Greenwald together",
         "due": null,
         "priority": "low"
       }

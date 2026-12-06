@@ -1,0 +1,275 @@
+{
+  "name": "single_topic_meeting",
+  "segments": [
+    {
+      "name": "Alex",
+      "start": 0.0,
+      "end": 14.0,
+      "text": "Okay, let's get started on the billing service migration."
+    },
+    {
+      "name": "Kim",
+      "start": 16.0,
+      "end": 34.0,
+      "text": "Right. Today we pick the migration order for the three tables."
+    },
+    {
+      "name": "Sasha",
+      "start": 38.0,
+      "end": 54.0,
+      "text": "I'd start with invoices — it's the least coupled."
+    },
+    {
+      "name": "Alex",
+      "start": 58.0,
+      "end": 70.0,
+      "text": "Okay. Kim, dependencies on invoices?"
+    },
+    {
+      "name": "Kim",
+      "start": 72.0,
+      "end": 90.0,
+      "text": "Only the nightly rollup job reads from it, batch window at two."
+    },
+    {
+      "name": "Sasha",
+      "start": 94.0,
+      "end": 108.0,
+      "text": "So we can cutover invoices without touching the API."
+    },
+    {
+      "name": "Alex",
+      "start": 110.0,
+      "end": 122.0,
+      "text": "Right. What about payments?"
+    },
+    {
+      "name": "Kim",
+      "start": 124.0,
+      "end": 144.0,
+      "text": "Payments is coupled to the webhook processor, so it goes second."
+    },
+    {
+      "name": "Sasha",
+      "start": 148.0,
+      "end": 166.0,
+      "text": "And refunds last, since it reads from both payments and invoices."
+    },
+    {
+      "name": "Alex",
+      "start": 170.0,
+      "end": 182.0,
+      "text": "Okay, order agreed: invoices, payments, refunds."
+    },
+    {
+      "name": "Kim",
+      "start": 184.0,
+      "end": 200.0,
+      "text": "Let's talk the dual-write window for payments."
+    },
+    {
+      "name": "Sasha",
+      "start": 202.0,
+      "end": 220.0,
+      "text": "I'd cap it at two weeks. Any longer and the diffs get noisy."
+    },
+    {
+      "name": "Alex",
+      "start": 224.0,
+      "end": 234.0,
+      "text": "Two weeks works."
+    },
+    {
+      "name": "Kim",
+      "start": 236.0,
+      "end": 254.0,
+      "text": "During the window, which store is the source of truth?"
+    },
+    {
+      "name": "Sasha",
+      "start": 256.0,
+      "end": 274.0,
+      "text": "Postgres stays source of truth; the old DB is read-only fallback."
+    },
+    {
+      "name": "Alex",
+      "start": 278.0,
+      "end": 292.0,
+      "text": "Right. Rollback plan if the diff rate spikes?"
+    },
+    {
+      "name": "Kim",
+      "start": 294.0,
+      "end": 314.0,
+      "text": "Kill the dual-write, keep Postgres, and re-queue the webhooks."
+    },
+    {
+      "name": "Sasha",
+      "start": 318.0,
+      "end": 332.0,
+      "text": "And the webhook re-queue is idempotent."
+    },
+    {
+      "name": "Alex",
+      "start": 334.0,
+      "end": 346.0,
+      "text": "Okay, good. Migration tooling?"
+    },
+    {
+      "name": "Kim",
+      "start": 348.0,
+      "end": 366.0,
+      "text": "I built a backfill runner with checkpointing every ten thousand rows."
+    },
+    {
+      "name": "Sasha",
+      "start": 370.0,
+      "end": 386.0,
+      "text": "Does it resume after a crash mid-batch?"
+    },
+    {
+      "name": "Kim",
+      "start": 388.0,
+      "end": 404.0,
+      "text": "Yes, from the last checkpoint, no duplicates."
+    },
+    {
+      "name": "Alex",
+      "start": 406.0,
+      "end": 418.0,
+      "text": "Right. Validation queries?"
+    },
+    {
+      "name": "Sasha",
+      "start": 420.0,
+      "end": 440.0,
+      "text": "Row counts, checksums per day, and a sampled field-by-field diff."
+    },
+    {
+      "name": "Kim",
+      "start": 444.0,
+      "end": 462.0,
+      "text": "The sampled diff catches type coercion issues that counts miss."
+    },
+    {
+      "name": "Alex",
+      "start": 466.0,
+      "end": 478.0,
+      "text": "Okay, add that to the plan. Performance?"
+    },
+    {
+      "name": "Sasha",
+      "start": 480.0,
+      "end": 498.0,
+      "text": "Postgres handles the current write rate with a lot of headroom."
+    },
+    {
+      "name": "Kim",
+      "start": 502.0,
+      "end": 518.0,
+      "text": "We benchmarked peak load at forty percent CPU."
+    },
+    {
+      "name": "Alex",
+      "start": 520.0,
+      "end": 530.0,
+      "text": "Right, fine. Indexes?"
+    },
+    {
+      "name": "Kim",
+      "start": 532.0,
+      "end": 550.0,
+      "text": "Ported the six hot indexes; two cold ones we're dropping."
+    },
+    {
+      "name": "Sasha",
+      "start": 554.0,
+      "end": 570.0,
+      "text": "The dropped ones are the fiscal-quarter reports, unused since March."
+    },
+    {
+      "name": "Alex",
+      "start": 574.0,
+      "end": 586.0,
+      "text": "Okay. Access and permissions?"
+    },
+    {
+      "name": "Kim",
+      "start": 588.0,
+      "end": 606.0,
+      "text": "Same role mapping, plus row-level security on the tenant column."
+    },
+    {
+      "name": "Sasha",
+      "start": 610.0,
+      "end": 624.0,
+      "text": "RLS tested with the staging tenant set."
+    },
+    {
+      "name": "Alex",
+      "start": 626.0,
+      "end": 638.0,
+      "text": "Right. Timeline then."
+    },
+    {
+      "name": "Kim",
+      "start": 640.0,
+      "end": 658.0,
+      "text": "Invoices cutover the 8th, payments the 22nd, refunds the 5th of next month."
+    },
+    {
+      "name": "Sasha",
+      "start": 662.0,
+      "end": 678.0,
+      "text": "With the two-week dual-write overlapping as agreed."
+    },
+    {
+      "name": "Alex",
+      "start": 682.0,
+      "end": 696.0,
+      "text": "Okay. Comms plan for finance?"
+    },
+    {
+      "name": "Sasha",
+      "start": 698.0,
+      "end": 716.0,
+      "text": "I'll send a heads-up before each cutover with the freeze times."
+    },
+    {
+      "name": "Kim",
+      "start": 720.0,
+      "end": 734.0,
+      "text": "And the dashboard banner during the window."
+    },
+    {
+      "name": "Alex",
+      "start": 736.0,
+      "end": 748.0,
+      "text": "Right. Anything else today?"
+    },
+    {
+      "name": "Sasha",
+      "start": 750.0,
+      "end": 766.0,
+      "text": "One item: the archive bucket for the old DB snapshots."
+    },
+    {
+      "name": "Kim",
+      "start": 770.0,
+      "end": 784.0,
+      "text": "It's provisioned, lifecycle policy set to ninety days."
+    },
+    {
+      "name": "Alex",
+      "start": 786.0,
+      "end": 800.0,
+      "text": "Okay. Then same plan Thursday — Kim sends the checkpoint results."
+    }
+  ],
+  "expect": {
+    "max_splits": 0
+  },
+  "expected": {
+    "topic_splits": []
+  }
+}

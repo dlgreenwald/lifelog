@@ -646,6 +646,43 @@ async def test_save_partition_recording_inserts_with_partition_index(mock_conn):
     assert recording_id == 42
     sql = mock_conn.fetchrow.call_args.args[0]
     assert "$2" in sql  # session_id
+    assert "split_reason_before" in sql
+    assert "split_reason_after" in sql
+    assert "split_reason_before = EXCLUDED.split_reason_before" in sql
+    assert "split_reason_after = EXCLUDED.split_reason_after" in sql
+    # Binding order regression: INSERT args are bound by placeholder number.
+    args = mock_conn.fetchrow.call_args.args[1:]
+    assert args[0] == 1  # user_id -> $1
+    assert args[1] == 10  # session_id -> $2
+    assert args[2] == 2  # partition_index -> $3
+    assert args[3] == datetime(2025, 1, 1, 10, 0, 0)  # partition_start -> $4
+    assert args[17] is None  # split_reason_before -> $18
+    assert args[18] is None  # split_reason_after -> $19
+
+
+@pytest.mark.asyncio
+async def test_delete_stale_partition_recordings_keeps_session_row(mock_conn):
+    from lifelog.database import delete_stale_partition_recordings
+
+    mock_conn.execute.return_value = "DELETE 2"
+    with patch("lifelog.database.pool", _make_mock_pool(mock_conn)):
+        deleted = await delete_stale_partition_recordings(7)
+    assert deleted == 2
+    sql = mock_conn.execute.call_args.args[0]
+    assert (
+        "DELETE FROM recordings WHERE session_id = $1 AND partition_index >= 1" in sql
+    )
+    assert mock_conn.execute.call_args.args[1] == 7
+
+
+@pytest.mark.asyncio
+async def test_delete_stale_partition_recordings_none(mock_conn):
+    from lifelog.database import delete_stale_partition_recordings
+
+    mock_conn.execute.return_value = "DELETE 0"
+    with patch("lifelog.database.pool", _make_mock_pool(mock_conn)):
+        deleted = await delete_stale_partition_recordings(7)
+    assert deleted == 0
 
 
 # ── Late-arrival containment tests ──────────────────────────────────
