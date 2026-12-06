@@ -1,0 +1,38 @@
+{
+  "name": "junk_ambient",
+  "segments": [
+    {
+      "name": "SPEAKER_00",
+      "start": 0.0,
+      "end": 0.8,
+      "text": "Okay."
+    },
+    {
+      "name": "SPEAKER_00",
+      "start": 240.0,
+      "end": 240.5,
+      "text": "Shh."
+    }
+  ],
+  "expect": {
+    "category": "not_meaningful",
+    "max_todos": 0,
+    "max_decisions": 0,
+    "summary_avoids": [
+      "plan",
+      "decided",
+      "meeting"
+    ]
+  },
+  "expected": {
+    "category": "not_meaningful",
+    "title": "Silence and Acknowledgment",
+    "summary": "The conversation consists of a brief acknowledgment followed by silence.",
+    "long_summary": "",
+    "decisions": [],
+    "todos": [],
+    "calendar": [],
+    "notes": [],
+    "conversation_changes": []
+  }
+}

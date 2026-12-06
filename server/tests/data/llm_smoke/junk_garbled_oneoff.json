@@ -1,0 +1,34 @@
+{
+  "name": "junk_garbled_oneoff",
+  "segments": [
+    {
+      "name": "SPEAKER_00",
+      "start": 0.3,
+      "end": 2.8,
+      "text": "Wanna... it's gonna... huh. Okay, so the the thing with the— never mind."
+    }
+  ],
+  "expect": {
+    "category": "not_meaningful",
+    "max_todos": 0,
+    "max_decisions": 0,
+    "summary_avoids": [
+      "plan",
+      "task",
+      "decided",
+      "meeting",
+      "project"
+    ]
+  },
+  "expected": {
+    "category": "not_meaningful",
+    "title": "Incoherent Statement",
+    "summary": "",
+    "long_summary": "- Speaker_00 made an incoherent statement that was cut off mid-sentence.\n\n## Context and Analysis\nThe transcript contains only a brief, unclear utterance from one speaker. There is no discernible conversation or meaningful content to extract decisions or action items.",
+    "decisions": [],
+    "todos": [],
+    "calendar": [],
+    "notes": [],
+    "conversation_changes": []
+  }
+}

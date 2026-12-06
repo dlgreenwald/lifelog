@@ -38,6 +38,9 @@ dev = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+markers = [
+    "llm_smoke: live-Ollama golden tests; only run with LLM_SMOKE=1 (deselect with -m 'not llm_smoke')",
+]
 
 [build-system]
 requires = ["hatchling"]

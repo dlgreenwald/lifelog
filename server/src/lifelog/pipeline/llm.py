@@ -296,8 +296,14 @@ Classify this conversation partition as one of:
 - "not_meaningful" — silence, noise, garbled speech, no substantive content, \
   or audio from an audiobook, podcast, movie, TV show, or other entertainment \
   source
+- "not_meaningful" also covers partitions too sparse to judge: a single \
+  utterance, or only brief isolated acknowledgments ("Thank you.", "Okay.", \
+  "I got me.", "There we go.") with no actual conversational exchange.
 
 Heuristics:
+- Sparsity rule: if the transcript contains one utterance or only \
+  acknowledgments with no back-and-forth, the partition is "not_meaningful" \
+  even if the words are intelligible.
 - Time-of-day matters: standard work hours (roughly 09:00–17:00 on weekdays) \
   tilt toward "work"; late-night / early-morning hours tilt toward \
   "not_meaningful".
@@ -311,6 +317,11 @@ Write like a journalist composing a brief: focus on *what happened* and *what \
 was decided*, not on who said what. Never write "Speaker_0 said X" or similar \
 attribution-heavy sentences. Capture the substance, outcomes, and context in \
 concise prose.
+
+Every statement must be grounded in words that appear in the transcript. Do \
+not invent prior context, tasks, plans, or events. If the partition is a \
+single utterance or a few seconds of speech, the summary must restate \
+exactly what was said and nothing more.
 
 === LONG SUMMARY ===
 
@@ -352,6 +363,10 @@ Extract only clear, explicit action items — things like:
 Do NOT extract casual language, offhand suggestions, or vague intentions. If \
 there are no concrete action items, return an empty list.
 
+Todos are FUTURE actions only — never list something that was already done or \
+completed earlier in the conversation. "You made it three feet shorter" is \
+not a todo; "remember to do X" or "do X now" is.
+
 === DECISION EXTRACTION ===
 
 Extract only explicit decisions — language such as:
@@ -362,6 +377,9 @@ Extract only explicit decisions — language such as:
 
 Do NOT extract tentative preferences or unconfirmed plans. If no decisions \
 were made, return an empty list.
+
+If the transcript is a single utterance or only acknowledgments, return empty \
+decisions and todos.
 
 === NOTE ON TRANSCRIPT QUALITY ===
 

@@ -1,0 +1,34 @@
+{
+  "name": "short_work",
+  "segments": [
+    {
+      "name": "David Greenwald",
+      "start": 0.0,
+      "end": 3.0,
+      "text": "Can you deploy the auth fix to staging?"
+    },
+    {
+      "name": "Priya Sharma",
+      "start": 4.0,
+      "end": 7.0,
+      "text": "Done, it's live now. Pipeline ran green."
+    }
+  ],
+  "expect": {
+    "category": "work",
+    "summary_mentions": [
+      "deploy"
+    ]
+  },
+  "expected": {
+    "category": "work",
+    "title": "Deploy Auth Fix",
+    "summary": "David requested that Priya deploy an authentication fix to the staging environment, which she completed successfully.",
+    "long_summary": "- David Greenwald asked Priya Sharma to deploy an auth fix to the staging environment.\n- Priya confirmed the deployment and reported that the pipeline ran without errors.\n\n## Decisions Made\n- None explicitly stated in the conversation.\n\n## Action Items\n- None explicitly stated in the conversation.",
+    "decisions": [],
+    "todos": [],
+    "calendar": [],
+    "notes": [],
+    "conversation_changes": []
+  }
+}

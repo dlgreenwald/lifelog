@@ -1,0 +1,86 @@
+{
+  "name": "completed_vs_future",
+  "segments": [
+    {
+      "name": "David Greenwald",
+      "start": 0.0,
+      "end": 5.0,
+      "text": "Morning status: the login bug is handled. I already fixed the login bug this morning."
+    },
+    {
+      "name": "Priya Sharma",
+      "start": 6.0,
+      "end": 12.0,
+      "text": "Nice. Was it the token refresh thing you suspected?"
+    },
+    {
+      "name": "David Greenwald",
+      "start": 13.0,
+      "end": 21.0,
+      "text": "Yeah, the refresh handler swallowed the expiry error. Fixed the login bug and added a regression test."
+    },
+    {
+      "name": "Priya Sharma",
+      "start": 22.0,
+      "end": 29.0,
+      "text": "Great. What's left before Thursday's release call?"
+    },
+    {
+      "name": "David Greenwald",
+      "start": 30.0,
+      "end": 37.0,
+      "text": "Docs are stale. Can you update the changelog before the release call? The 2.3 entries aren't in yet."
+    },
+    {
+      "name": "Priya Sharma",
+      "start": 38.0,
+      "end": 44.0,
+      "text": "Will do. I'll update the changelog today and draft the release notes for your review."
+    },
+    {
+      "name": "David Greenwald",
+      "start": 45.0,
+      "end": 51.0,
+      "text": "Thanks. I already fixed the login bug, so once the changelog lands we're clear to cut 2.3."
+    }
+  ],
+  "expect": {
+    "category": "work",
+    "summary_mentions": [
+      "login",
+      "changelog"
+    ],
+    "todos_contain": [
+      "changelog"
+    ],
+    "todos_avoid": [
+      "login",
+      "fix"
+    ],
+    "max_todos": 2
+  },
+  "expected": {
+    "category": "work",
+    "title": "Status Update on Login Bug and Release Preparation",
+    "summary": "David Greenwald reported that he had fixed a login bug by addressing an issue with the token refresh handler. Priya Sharma was assigned to update the changelog before the Thursday release call.",
+    "long_summary": "- **Summary**: David Greenwald informed Priya Sharma about fixing a login bug, which involved resolving an expiry error in the token refresh handler and adding a regression test. Priya agreed to update the changelog for the upcoming release call on Thursday and draft the release notes for review.\n\n- **Key Decisions**:\n  - None explicit decisions were made during this conversation.\n\n- **Action Items**:\n  - Priya Sharma: Update the changelog with 2.3 entries before the release call (due: Thursday).\n  - Priya Sharma: Draft and review the release notes for the upcoming release.",
+    "decisions": [],
+    "todos": [
+      {
+        "task": "Update the changelog with 2.3 entries",
+        "owner": "Priya Sharma",
+        "due": "Thursday",
+        "priority": "high"
+      },
+      {
+        "task": "Draft and review release notes for the upcoming release",
+        "owner": "Priya Sharma",
+        "due": null,
+        "priority": "medium"
+      }
+    ],
+    "calendar": [],
+    "notes": [],
+    "conversation_changes": []
+  }
+}

@@ -1,0 +1,149 @@
+{
+  "name": "long_work_meeting_noisy",
+  "segments": [
+    {
+      "name": "David Greenwald",
+      "start": 0.0,
+      "end": 9.0,
+      "text": "okay so um ingestion sync kicking off main thing is the job queue bottleneck we hit last week"
+    },
+    {
+      "name": "Priya Sharma",
+      "start": 9.0,
+      "end": 19.0,
+      "text": "right so rabbitmq is falling over at like 400 messages a second and we lose ordering when consumers restart it's that the one"
+    },
+    {
+      "name": "David Greenwald",
+      "start": 20.0,
+      "end": 35.0,
+      "text": "yeah so i benchmarked postgres with select for update skip locked last night held twelve hundred a second with strict ordering so"
+    },
+    {
+      "name": "Priya Sharma",
+      "start": 36.0,
+      "end": 43.0,
+      "text": "huh that's better than i expected what about failure recovery though"
+    },
+    {
+      "name": "David Greenwald",
+      "start": 44.0,
+      "end": 59.0,
+      "text": "right transactions give us recovery for free a crashed worker just leaves the row locked until lease expiry and the next worker picks it up we just avoid that at like all costs the old approach"
+    },
+    {
+      "name": "Priya Sharma",
+      "start": 60.0,
+      "end": 67.0,
+      "text": "okay i'm convinced rabbitmq is one more system to operate anyway"
+    },
+    {
+      "name": "David Greenwald",
+      "start": 69.0,
+      "end": 76.0,
+      "text": "so let's go with postgres for the queue then"
+    },
+    {
+      "name": "Priya Sharma",
+      "start": 77.0,
+      "end": 84.0,
+      "text": "agreed we'll do the migration friday morning before the weekend traffic lull"
+    },
+    {
+      "name": "David Greenwald",
+      "start": 86.0,
+      "end": 95.0,
+      "text": "good i'll send the migration checklist by thursday so we can walk through it all right"
+    },
+    {
+      "name": "Priya Sharma",
+      "start": 96.0,
+      "end": 103.0,
+      "text": "sounds good anything you need from me this week"
+    },
+    {
+      "name": "David Greenwald",
+      "start": 105.0,
+      "end": 112.0,
+      "text": "yes priya can you review the schema pr before the meeting on wednesday"
+    },
+    {
+      "name": "Priya Sharma",
+      "start": 113.0,
+      "end": 120.0,
+      "text": "sure i'll review the schema pr tomorrow morning"
+    },
+    {
+      "name": "David Greenwald",
+      "start": 122.0,
+      "end": 137.0,
+      "text": "one more thing the monitoring dashboard should show queue depth per session otherwise we're blind to backlogs again like what happened"
+    },
+    {
+      "name": "Priya Sharma",
+      "start": 137.0,
+      "end": 148.0,
+      "text": "i'll add a panel for queue depth anything else the retention policy discussion probably deserves its own hour"
+    },
+    {
+      "name": "David Greenwald",
+      "start": 149.0,
+      "end": 158.0,
+      "text": "agreed retention next week let's wrap thanks everyone"
+    }
+  ],
+  "expect": {
+    "category": "work",
+    "summary_mentions": [
+      "queue",
+      "postgres"
+    ],
+    "decisions_contain": [
+      "postgres",
+      "friday"
+    ],
+    "todos_contain": [
+      "checklist",
+      "schema pr"
+    ],
+    "min_todos": 2,
+    "min_decisions": 2
+  },
+  "expected": {
+    "category": "work",
+    "title": "Queue Migration and Schema Review Decisions",
+    "summary": "David and Priya discussed the issues with RabbitMQ and decided to use PostgreSQL for the queue. They also planned a migration on Friday morning before the weekend traffic lull, and agreed that Priya would review the schema PR by Wednesday's meeting.",
+    "long_summary": "- **Summary**: David and Priya discussed the performance bottlenecks of using RabbitMQ as the ingestion sync job queue and decided to switch to PostgreSQL. They also planned a migration on Friday morning before the weekend traffic lull, and agreed that Priya would review the schema PR by Wednesday's meeting. Additionally, they decided to add monitoring for queue depth per session and discussed reserving an hour next week for retention policy discussions.\n\n- **Key Decisions**:\n  - Switch from RabbitMQ to PostgreSQL for the queue due to performance issues and recovery challenges.\n  - Migrate the queue on Friday morning before the weekend traffic lull.\n  - Priya will review the schema PR by Wednesday's meeting.\n  - Add monitoring for queue depth per session.\n  - Reserve an hour next week for retention policy discussions.\n\n- **Action Items**:\n  - Review and merge the schema PR (Priya, due: Wednesdays' meeting).\n  - Send migration checklist to Priya by Thursday.",
+    "decisions": [
+      {
+        "decision": "Switch from RabbitMQ to PostgreSQL for the queue",
+        "made_by": null,
+        "context": "Performance bottlenecks and recovery issues with RabbitMQ",
+        "reason": "PostgreSQL offers better performance and easier recovery mechanisms."
+      },
+      {
+        "decision": "Migrate the queue on Friday morning before the weekend traffic lull",
+        "made_by": null,
+        "context": "To avoid potential disruptions during high traffic times",
+        "reason": "Ensures minimal impact on ongoing operations."
+      }
+    ],
+    "todos": [
+      {
+        "task": "Review and merge the schema PR",
+        "owner": "Priya Sharma",
+        "due": null,
+        "priority": "high"
+      },
+      {
+        "task": "Send migration checklist to Priya by Thursday",
+        "owner": "David Greenwald",
+        "due": "2023-11-16",
+        "priority": "medium"
+      }
+    ],
+    "calendar": [],
+    "notes": [],
+    "conversation_changes": []
+  }
+}

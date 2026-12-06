@@ -1,0 +1,33 @@
+{
+  "name": "junk_i_got_me",
+  "segments": [
+    {
+      "name": "SPEAKER_00",
+      "start": 300.9,
+      "end": 301.4,
+      "text": "I got me."
+    }
+  ],
+  "expect": {
+    "category": "not_meaningful",
+    "max_todos": 0,
+    "max_decisions": 0,
+    "summary_avoids": [
+      "task",
+      "confirmed",
+      "understanding",
+      "agreed"
+    ]
+  },
+  "expected": {
+    "category": "not_meaningful",
+    "title": "Acknowledgment",
+    "summary": "Speaker acknowledged a statement.",
+    "long_summary": "- Speaker made an acknowledgment.\n\nThis brief utterance does not contain any substantive content or decisions, and it is too short to provide meaningful context or action items.",
+    "decisions": [],
+    "todos": [],
+    "calendar": [],
+    "notes": [],
+    "conversation_changes": []
+  }
+}
