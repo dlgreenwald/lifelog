@@ -102,10 +102,10 @@ graph LR
 - **Asynchronous transcription**: the server owns encrypted audio, job state, session finalization, and persistence; `transcription-live` owns instant stream ASR (Parakeet), `transcription-full` owns batch ASR (Parakeet), diarization (Nemotron-3), S1-mini cleanup, and finalize payloads
 - **Live/full flows**: live transcript display comes from the instant WS stream written to `session_utterances` (the quick job type was removed); ended sessions queue full jobs for diarization, speaker audio, and finalization; late-arriving utterances whose timestamp falls inside a finalized session window attach there and re-kick full after a debounce
 - **Background worker**: `worker.py` polls uploads, groups utterances into per-session ordered queues feeding the instant WS stream, queues full jobs at session end, and finalizes completed sessions
-- **Stateless GPU services**: Voiceprints and audio are passed in HTTP request bodies, not fetched from DB
+- **Stateless GPU services**: Audio is passed in HTTP request bodies. Voiceprints live in a pgvector store in the shared postgres, owned by the speaker-id service (read/match/absorb/enroll + speaker-data writes); the server sends only candidate audio + eligibility metadata and receives identities (#162 — revised 2026-12-06: the original "voiceprints passed in HTTP bodies" decision was reversed when the 1-VP-per-person policy made every match a store write; the 4.2 MB per-resolve payload and write-rate inversion made service-side ownership the right trade)
 - **Per-user encryption**: Audio encrypted with Fernet keys derived via PBKDF2 from user-specific secrets
 - **Independent auth**: Device uploads use OAuth2 device code flow; dashboard uses OIDC JWT. Both map to the same user row
-- **DB isolation**: Only the orchestrator connects to PostgreSQL. GPU services have zero DB access
+- **DB isolation**: The orchestrator and the speaker-id service (voiceprint store + speakers data, #162) connect to PostgreSQL. Transcription worker and dashboard have zero DB access. speaker-id is internal-network only (no published port)
 - **ESP32 dashboard**: RisalDash replaces ESPUI+WiFiManager — handles WiFi captive portal, credential storage, reconnection, OTA updates, and real-time web dashboard via WebSocket
 
 ## Key Directories
@@ -402,6 +402,7 @@ Schema changes are managed by [Alembic](https://alembic.sqlalchemy.org/) in `ser
 - `033_photos.py` — Adds photos table for device photo uploads (deduped on (user_id, sha256); no recording FK — association is by `captured_at` time window at read time)
 - `034_refinalize_after.py` — Adds `refinalize_after` to sessions: late-arriving utterances attached to a finalized session schedule a debounced re-finalization (full jobs re-queue when due)
 - `035_category_and_speaker_consolidation.py` — #88 normalizes drifted categories (`not_meanful` typo, historical `offline` backfill, legacy NULL) to `not_meaningful`; #121 backfills `speaker_segments` from the legacy `recordings.speakers` JSON for pre-016 rows and **drops the `speakers` column** (`speaker_segments` is the single source of truth); #64 adds `sessions.finalize_error_count` (bounded finalize-error backstop)
+- `036_speaker_centroid_store.py` — #162 rebuilds `voiceprints` as **one centroid row per speaker** (`embedding vector(192)`, `sample_count`, `weight`; pgvector extension required — postgres image is `pgvector/pgvector:pg16`). Backfill collapses all prior prints per speaker into a centroid (L2-normalize → mean → renormalize); lossy downgrade. **Deploy requires a fresh-volume dump/restore**: the previous alpine/musl cluster's libc collations differ from the glibc image.
 
 **Running migrations:**
 
@@ -463,7 +464,7 @@ A failed build produces `conclusion: failure` for that component's job in `ci.ym
 
 ### Test counts
 
-Total: **~586 tests** across 5 components (250 server + 19 speaker-id + 101 transcription-worker + 165 dashboard + 112 firmware-ota).
+Total: **~581 tests** across 5 components (247 server + 28 speaker-id + 101 transcription-worker + 165 dashboard + 112 firmware-ota).
 
 ### Python test framework
 
@@ -558,8 +559,8 @@ Each component has a `build.sh` that runs its full verification pipeline. The to
 | Script | Steps |
 |--------|-------|
 | `build.sh` | Runs all component builds, reports pass/fail |
-| `server/build.sh` | venv bootstrap (uv) → ruff lint → pytest (250 tests) |
-| `speaker-id/build.sh` | venv bootstrap (uv) → ruff lint → pytest (19 tests) |
+| `server/build.sh` | venv bootstrap (uv) → ruff lint → pytest (247 tests) |
+| `speaker-id/build.sh` | venv bootstrap (uv) → ruff lint → pytest (28 tests) |
 | `dashboard/build.sh` | tsc type check → vite build → vitest (165 tests) → bundle size |
 | `transcription-worker/build.sh` | venv bootstrap (uv) → py_compile → ruff lint → format check → pip-audit → pytest (101 tests) |
 

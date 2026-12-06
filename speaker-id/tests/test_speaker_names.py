@@ -1,6 +1,6 @@
 """Tests for the generated alliterative speaker names."""
 
-from lifelog.speaker_names import (
+from speaker_id.speaker_names import (
     FIRST_NAMES,
     LAST_NAMES,
     generate_speaker_name,

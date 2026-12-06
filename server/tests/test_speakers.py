@@ -1,7 +1,8 @@
-"""Mock integration tests for speaker rename/merge/delete routes."""
+"""Mock integration tests for speaker rename/merge/delete routes (#162: orchestrated with the speaker-id service)."""
 
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -22,16 +23,49 @@ def _app_with_mocks(oidc_user=None):
     return app
 
 
-@pytest.mark.asyncio
-async def test_rename_speaker():
-    """Rename returns ok with the new name."""
-    app = _app_with_mocks()
+def _mock_response(status_code):
+    response = httpx.Response(
+        status_code=status_code, request=httpx.Request("POST", "http://speaker-id/x")
+    )
+    return response
 
-    with patch(
-        "lifelog.routes.speakers.rename_speaker",
+
+def _service_patch(name, status_code=200):
+    """Patch a speaker_client.service_* helper to return ok/404/409 as specified."""
+    if status_code in (404, 409):
+        return patch(
+            f"lifelog.pipeline.speaker_client.{name}",
+            new_callable=AsyncMock,
+            side_effect=httpx.HTTPStatusError(
+                "err",
+                request=httpx.Request("POST", "x"),
+                response=_mock_response(status_code),
+            ),
+        )
+    return patch(
+        f"lifelog.pipeline.speaker_client.{name}",
         new_callable=AsyncMock,
         return_value=True,
-    ) as mock_rename:
+    )
+
+
+def _domain_patch(name, return_value=True):
+    return patch(
+        f"lifelog.routes.speakers.{name}",
+        new_callable=AsyncMock,
+        return_value=return_value,
+    )
+
+
+@pytest.mark.asyncio
+async def test_rename_speaker():
+    """Rename orchestrates service + domain halves."""
+    app = _app_with_mocks()
+
+    with (
+        _service_patch("service_rename_speaker", 200),
+        _domain_patch("rename_speaker") as mock_domain,
+    ):
         client = TestClient(app)
         response = client.post(
             "/rename", json={"speaker_id": 9, "name": "Alice Ashford"}
@@ -40,18 +74,17 @@ async def test_rename_speaker():
     assert response.status_code == 200
     data = response.json()
     assert data == {"ok": True, "speaker_id": 9, "name": "Alice Ashford"}
-    mock_rename.assert_awaited_once_with(1, 9, "Alice Ashford")
+    mock_domain.assert_awaited_once_with(1, 9, "Alice Ashford")
 
 
 @pytest.mark.asyncio
 async def test_rename_speaker_not_found():
-    """Renaming an unknown speaker returns 404."""
+    """Service 404 propagates."""
     app = _app_with_mocks()
 
-    with patch(
-        "lifelog.routes.speakers.rename_speaker",
-        new_callable=AsyncMock,
-        return_value=False,
+    with (
+        _service_patch("service_rename_speaker", 404),
+        _domain_patch("rename_speaker") as mock_domain,
     ):
         client = TestClient(app)
         response = client.post(
@@ -60,22 +93,17 @@ async def test_rename_speaker_not_found():
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Speaker not found"
+    mock_domain.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_rename_speaker_duplicate_name():
-    """Renaming to an existing name returns 409."""
-    import asyncpg
-
+    """Service 409 (unique name) propagates."""
     app = _app_with_mocks()
 
-    async def raise_duplicate(*args, **kwargs):
-        raise asyncpg.UniqueViolationError("duplicate key value")
-
-    with patch(
-        "lifelog.routes.speakers.rename_speaker",
-        new_callable=AsyncMock,
-        side_effect=raise_duplicate,
+    with (
+        _service_patch("service_rename_speaker", 409),
+        _domain_patch("rename_speaker") as mock_domain,
     ):
         client = TestClient(app)
         response = client.post(
@@ -84,87 +112,88 @@ async def test_rename_speaker_duplicate_name():
 
     assert response.status_code == 409
     assert response.json()["detail"] == "Speaker name already exists"
+    mock_domain.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_merge_speakers():
-    """Merge returns ok with the target id."""
+    """Merge orchestrates service + domain halves."""
     app = _app_with_mocks()
 
-    with patch(
-        "lifelog.routes.speakers.merge_speakers",
-        new_callable=AsyncMock,
-        return_value=True,
-    ) as mock_merge:
+    with (
+        _service_patch("service_merge_speakers", 200),
+        _domain_patch("merge_speakers") as mock_domain,
+    ):
         client = TestClient(app)
         response = client.post("/merge", json={"source_id": 3, "target_id": 9})
 
     assert response.status_code == 200
     assert response.json() == {"ok": True, "speaker_id": 9}
-    mock_merge.assert_awaited_once_with(1, 3, 9)
+    mock_domain.assert_awaited_once_with(1, 3, 9)
 
 
 @pytest.mark.asyncio
 async def test_merge_speakers_self_merge():
-    """Merging a speaker into itself returns 400."""
+    """Merging a speaker into itself returns 400 before any call."""
     app = _app_with_mocks()
 
-    with patch(
-        "lifelog.routes.speakers.merge_speakers", new_callable=AsyncMock
-    ) as mock_merge:
+    with (
+        _service_patch("service_merge_speakers", 200) as mock_service,
+        _domain_patch("merge_speakers") as mock_domain,
+    ):
         client = TestClient(app)
         response = client.post("/merge", json={"source_id": 9, "target_id": 9})
 
     assert response.status_code == 400
     assert response.json()["detail"] == "Cannot merge a speaker into itself"
-    mock_merge.assert_not_awaited()
+    mock_service.assert_not_called()
+    mock_domain.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_merge_speakers_not_found():
-    """Merging an unknown speaker returns 404."""
+    """Service 404 propagates."""
     app = _app_with_mocks()
 
-    with patch(
-        "lifelog.routes.speakers.merge_speakers",
-        new_callable=AsyncMock,
-        return_value=False,
+    with (
+        _service_patch("service_merge_speakers", 404),
+        _domain_patch("merge_speakers") as mock_domain,
     ):
         client = TestClient(app)
         response = client.post("/merge", json={"source_id": 3, "target_id": 999})
 
     assert response.status_code == 404
+    mock_domain.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_delete_speaker():
-    """Delete returns ok."""
+    """Delete orchestrates service + domain halves."""
     app = _app_with_mocks()
 
-    with patch(
-        "lifelog.routes.speakers.delete_speaker",
-        new_callable=AsyncMock,
-        return_value=True,
-    ) as mock_delete:
+    with (
+        _service_patch("service_delete_speaker", 200),
+        _domain_patch("delete_speaker") as mock_domain,
+    ):
         client = TestClient(app)
         response = client.delete("/9")
 
     assert response.status_code == 200
     assert response.json() == {"ok": True}
-    mock_delete.assert_awaited_once_with(1, 9)
+    mock_domain.assert_awaited_once_with(1, 9)
 
 
 @pytest.mark.asyncio
 async def test_delete_speaker_not_found():
-    """Deleting an unknown speaker returns 404."""
+    """Service 404 propagates."""
     app = _app_with_mocks()
 
-    with patch(
-        "lifelog.routes.speakers.delete_speaker",
-        new_callable=AsyncMock,
-        return_value=False,
+    with (
+        _service_patch("service_delete_speaker", 404),
+        _domain_patch("delete_speaker") as mock_domain,
     ):
         client = TestClient(app)
         response = client.delete("/999")
 
     assert response.status_code == 404
+    mock_domain.assert_not_awaited()

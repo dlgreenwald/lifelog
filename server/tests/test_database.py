@@ -185,62 +185,11 @@ async def test_get_unknown_speakers(mock_conn):
 
 
 @pytest.mark.asyncio
-async def test_get_all_voiceprints(mock_conn):
-    from lifelog.database import get_all_voiceprints
-
-    mock_conn.fetch.return_value = [
-        {"id": 1, "speaker_id": 7, "name": "Alice", "embedding": b"\x01\x02\x03"},
-    ]
-    pool = _make_mock_pool(mock_conn)
-
-    with patch("lifelog.database.pool", pool):
-        result = await get_all_voiceprints(1)
-
-    sql = mock_conn.fetch.call_args.args[0]
-    assert "JOIN speakers s" in sql
-    assert "vp.speaker_id" in sql
-    assert len(result) == 1
-    assert result[0]["speaker_id"] == 7
-    assert result[0]["name"] == "Alice"
-
-
-@pytest.mark.asyncio
-async def test_create_speaker(mock_conn):
-    from lifelog.database import create_speaker
-
-    mock_conn.fetchrow.return_value = {"id": 9, "name": "Alice Ashford"}
-    pool = _make_mock_pool(mock_conn)
-
-    with patch("lifelog.database.pool", pool):
-        result = await create_speaker(1, "Alice Ashford")
-
-    sql = mock_conn.fetchrow.call_args.args[0]
-    assert "INSERT INTO speakers (user_id, name)" in sql
-    assert result == {"id": 9, "name": "Alice Ashford"}
-
-
-@pytest.mark.asyncio
-async def test_add_voiceprint_no_upsert(mock_conn):
-    from lifelog.database import add_voiceprint
-
-    mock_conn.fetchval.return_value = 42
-    pool = _make_mock_pool(mock_conn)
-
-    with patch("lifelog.database.pool", pool):
-        result = await add_voiceprint(9, b"\x01\x02\x03")
-
-    sql = mock_conn.fetchval.call_args.args[0]
-    assert "INSERT INTO voiceprints (speaker_id, embedding)" in sql
-    assert "ON CONFLICT" not in sql
-    assert result == 42
-
-
-@pytest.mark.asyncio
 async def test_get_speakers(mock_conn):
     from lifelog.database import get_speakers
 
     mock_conn.fetch.return_value = [
-        {"id": 9, "name": "Alice Ashford", "voiceprint_count": 2},
+        {"id": 9, "name": "Alice Ashford", "sample_count": 2},
     ]
     pool = _make_mock_pool(mock_conn)
 
@@ -249,8 +198,8 @@ async def test_get_speakers(mock_conn):
 
     sql = mock_conn.fetch.call_args.args[0]
     assert "FROM speakers s" in sql
-    assert "COUNT(vp.id)" in sql
-    assert result[0]["voiceprint_count"] == 2
+    assert "sample_count" in sql
+    assert result[0]["sample_count"] == 2
 
 
 @pytest.mark.asyncio
@@ -265,11 +214,15 @@ async def test_rename_speaker(mock_conn):
 
     assert result is True
     execute_calls = [call.args[0] for call in mock_conn.execute.call_args_list]
-    assert any("UPDATE speakers SET name" in sql for sql in execute_calls)
+    assert not any(
+        "UPDATE speakers" in sql for sql in execute_calls
+    )  # #162: service owns the speakers row
     rewrite = next(sql for sql in execute_calls if "UPDATE recordings" in sql)
     assert "elem->>'speaker' = $2" in rewrite
     assert "jsonb_set(elem, '{speaker}', $3::jsonb)" in rewrite
     assert "speakers = " not in rewrite  # #121: legacy column dropped
+    assert any("UPDATE todos SET owner" in sql for sql in execute_calls)
+    assert any("UPDATE decisions SET made_by" in sql for sql in execute_calls)
 
 
 @pytest.mark.asyncio
@@ -300,10 +253,14 @@ async def test_merge_speakers(mock_conn):
 
     assert result is True
     execute_calls = [call.args[0] for call in mock_conn.execute.call_args_list]
-    assert any("UPDATE voiceprints SET speaker_id" in sql for sql in execute_calls)
+    assert not any(
+        "voiceprints" in sql for sql in execute_calls
+    )  # #162: service owns the VP store
+    assert not any("DELETE FROM speakers" in sql for sql in execute_calls)  # #162
     rewrite = next(sql for sql in execute_calls if "UPDATE recordings" in sql)
     assert "'{speaker_id}'" in rewrite
-    assert any("DELETE FROM speakers" in sql for sql in execute_calls)
+    assert any("UPDATE todos SET speaker_id" in sql for sql in execute_calls)
+    assert any("UPDATE decisions SET speaker_id" in sql for sql in execute_calls)
 
 
 @pytest.mark.asyncio
@@ -334,8 +291,9 @@ async def test_delete_speaker(mock_conn):
     rewrite = next(sql for sql in execute_calls if "UPDATE recordings" in sql)
     assert "raw_speaker" in rewrite
     assert "- 'speaker_id'" in rewrite
-    assert any("DELETE FROM voiceprints" in sql for sql in execute_calls)
-    assert any("DELETE FROM speakers" in sql for sql in execute_calls)
+    assert not any(
+        "DELETE" in sql for sql in execute_calls
+    )  # #162: service owns deletion
 
 
 @pytest.mark.asyncio

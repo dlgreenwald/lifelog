@@ -70,7 +70,7 @@ export interface SpeakerSegment {
 export interface SpeakerSummary {
   id: number;
   name: string;
-  voiceprint_count: number;
+  sample_count: number;
   recording_id: number | null;
   is_self: boolean;
 }

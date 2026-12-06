@@ -2,7 +2,10 @@
 services:
   # PostgreSQL Database - Encrypted Data Service
   postgres:
-    image: postgres:16-alpine
+    # pgvector build of postgres 16 (#162: voiceprint centroid store).
+    # Deploy note: fresh-volume restore required — the existing alpine/musl
+    # cluster's libc collations differ from this image's glibc.
+    image: pgvector/pgvector:pg16
     environment:
       - POSTGRES_DB=lifelog
       - POSTGRES_USER=lifelog
@@ -186,9 +189,9 @@ services:
   # Speaker identification - No DB access
   speaker-id:
     build: ./speaker-id
-    ports:
-      - "8445:8443"
+    # Internal-network only (#162): the service holds user speaker data now.
     environment:
+      - SPEAKER_ID_DATABASE_URL=postgresql://lifelog:${POSTGRES_PASSWORD}@postgres:5432/lifelog
       - HF_TOKEN=${HF_TOKEN}
       # Keep the ECAPA allocator from fragmenting when the shared card
       # is squeezed by the transcription worker's full-session peak.
@@ -204,6 +207,9 @@ services:
       uvicorn speaker_id.main:app
         --host 0.0.0.0
         --port 8443
+    depends_on:
+      postgres:
+        condition: service_healthy
     # Match the transcription worker: resurrect after hard crashes
     # (e.g. CUDA context corruption) so /resolve stays available.
     restart: unless-stopped
