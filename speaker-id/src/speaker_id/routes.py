@@ -2,13 +2,15 @@ import base64
 import logging
 import subprocess
 import tempfile
+import time
 
+import asyncpg
 import numpy as np
 import torch
 from fastapi import APIRouter, HTTPException
 
-from speaker_id.config import settings
 from speaker_id.embeddings import AudioTooShortError, encoder
+from speaker_id.store import store
 
 logger = logging.getLogger(__name__)
 
@@ -17,7 +19,6 @@ router = APIRouter()
 
 def compute_centroid(embeddings: list[np.ndarray]) -> np.ndarray:
     """L2-normalize each embedding, take the mean, renormalize."""
-    import torch
     import torch.nn.functional as F
 
     emb = torch.tensor(np.stack(embeddings), dtype=torch.float32)
@@ -26,50 +27,33 @@ def compute_centroid(embeddings: list[np.ndarray]) -> np.ndarray:
     return centroid.cpu().numpy()
 
 
-def match_centroid(
-    centroid: np.ndarray,
-    voiceprints: list[dict],
-    threshold: float = settings.similarity_threshold,
-) -> dict | None:
-    """Match a centroid against voiceprints; return best match above threshold."""
-    best: dict | None = None
-    best_sim = 0.0
+def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
+    return float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b)))
 
-    for vp in voiceprints:
-        vp_embedding = np.array(vp["embedding"])
-        sim = cosine_similarity(centroid, vp_embedding)
-        logger.debug(
-            "voiceprint_compare",
-            speaker_id=vp["speaker_id"],
-            name=vp["name"],
-            similarity=sim,
-            threshold=threshold,
+
+def opus_to_wav(opus_bytes: bytes) -> bytes:
+    with tempfile.NamedTemporaryFile(suffix=".opus", delete=False) as f:
+        f.write(opus_bytes)
+        opus_path = f.name
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
+        wav_path = f.name
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-i", opus_path, "-ar", "16000", "-ac", "1", wav_path],
+            capture_output=True,
+            check=True,
         )
-        if sim > best_sim:
-            best_sim = sim
-            best = {"speaker_id": vp["speaker_id"], "name": vp["name"]}
+        with open(wav_path, "rb") as f:
+            return f.read()
+    finally:
+        import os
 
-    logger.info(
-        "match_result",
-        best_speaker_id=best["speaker_id"] if best else None,
-        best_name=best["name"] if best else None,
-        best_similarity=best_sim,
-        threshold=threshold,
-        above_threshold=best is not None and best_sim > threshold,
-    )
-
-    if best is None or best_sim <= threshold:
-        return None
-    best["similarity"] = best_sim
-    return best
+        os.unlink(opus_path)
+        os.unlink(wav_path)
 
 
-@router.post("/resolve")
-async def resolve_speaker(data: dict):
-    """Compute a centroid for one raw label's segments and match it to a speaker."""
-    encoded_audios = data.get("audio_b64", [])
-    voiceprints = data.get("voiceprints", [])
-
+def _embed_audios(encoded_audios: list[str]) -> np.ndarray | None:
+    """Decode + embed each chunk; None when no chunk produced a usable embedding."""
     embeddings: list[np.ndarray] = []
     for encoded in encoded_audios:
         try:
@@ -102,49 +86,123 @@ async def resolve_speaker(data: dict):
         except (RuntimeError, OSError) as exc:
             logger.warning("segment_skipped_embedding_failed error=%s", exc)
             continue
-
     if not embeddings:
-        raise HTTPException(status_code=400, detail="no valid audio")
+        return None
+    return compute_centroid(embeddings)
 
-    centroid = compute_centroid(embeddings)
-    match = match_centroid(centroid, voiceprints) if voiceprints else None
+
+@router.post("/resolve")
+async def resolve_speaker(data: dict):
+    """Embed one raw label's segment audio; match, absorb, or enroll (store-side).
+
+    #162 contract: the caller sends user_id + audio; the service owns the
+    voiceprint store. Match ≥ similarity_threshold resolves the identity;
+    matches ≥ absorb_threshold also update the stored centroid (high
+    confidence only). No match + enroll_eligible creates a new speaker and
+    its first centroid atomically.
+    """
+    user_id = data.get("user_id")
+    if not isinstance(user_id, int):
+        raise HTTPException(status_code=422, detail="user_id is required")
+    encoded_audios = data.get("audio_b64", [])
+    weight = float(data.get("weight", 1.0))
+    enroll_eligible = bool(data.get("enroll_eligible", False))
+
+    start = time.monotonic()
+    centroid = _embed_audios(encoded_audios)
+    if centroid is None:
+        raise HTTPException(status_code=400, detail="no valid audio")
+    vec = centroid.tolist()
+
+    matched = await store.match_and_absorb(
+        user_id, vec, weight if enroll_eligible else None
+    )
+    result: dict = {}
+    if matched:
+        result = {
+            "matched": True,
+            "created": False,
+            "speaker_id": matched["speaker_id"],
+            "name": matched["name"],
+            "similarity": matched["similarity"],
+        }
+    elif enroll_eligible:
+        speaker = await store.enroll(user_id, vec, weight)
+        result = {
+            "matched": False,
+            "created": True,
+            "speaker_id": speaker["id"],
+            "name": speaker["name"],
+            "similarity": None,
+        }
+    else:
+        result = {"matched": False, "created": False}
+
+    duration = time.monotonic() - start
     logger.info(
         "resolve_complete",
-        embedding_count=len(embeddings),
-        voiceprint_count=len(voiceprints),
-        matched_speaker_id=match["speaker_id"] if match else None,
-        matched_name=match["name"] if match else None,
-        matched_similarity=match.get("similarity") if match else None,
-        new_speaker=match is None,
+        user_id=user_id,
+        embedding_chunks=len(encoded_audios),
+        weight=weight,
+        matched=result["matched"],
+        created=result["created"],
+        speaker_id=result.get("speaker_id"),
+        similarity=result.get("similarity"),
+        duration=round(duration, 3),
     )
-    return {"centroid": centroid.tolist(), "match": match}
+    return result
 
 
-def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
-    return float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b)))
-
-
-def opus_to_wav(opus_bytes: bytes) -> bytes:
-    """Convert Opus to WAV format."""
-    with tempfile.NamedTemporaryFile(suffix=".opus", delete=False) as opus_file:
-        opus_file.write(opus_bytes)
-        opus_file.flush()
-        opus_path = opus_file.name
-
-    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as wav_file:
-        wav_path = wav_file.name
-
+@router.post("/speakers/{speaker_id}/rename")
+async def rename_speaker(speaker_id: int, data: dict):
+    user_id = data.get("user_id")
+    new_name = data.get("name")
+    if not isinstance(user_id, int) or not new_name:
+        raise HTTPException(status_code=422, detail="user_id and name are required")
     try:
-        subprocess.run(
-            ["ffmpeg", "-i", opus_path, "-ar", "16000", "-ac", "1", "-y", wav_path],
-            check=True,
-            capture_output=True,
+        renamed = await store.rename_speaker(user_id, speaker_id, new_name)
+    except asyncpg.UniqueViolationError:
+        raise HTTPException(status_code=409, detail="Speaker name already exists")
+    if not renamed:
+        raise HTTPException(status_code=404, detail="Speaker not found")
+    return {"ok": True}
+
+
+@router.post("/speakers/{speaker_id}/merge")
+async def merge_speakers(speaker_id: int, data: dict):
+    """Fold source into target (target_id is the URL speaker)."""
+    user_id = data.get("user_id")
+    source_id = data.get("source_id")
+    if not isinstance(user_id, int) or not isinstance(source_id, int):
+        raise HTTPException(
+            status_code=422, detail="user_id and source_id are required"
         )
+    if source_id == speaker_id:
+        raise HTTPException(
+            status_code=400, detail="Cannot merge a speaker into itself"
+        )
+    merged = await store.merge_speakers(user_id, source_id, speaker_id)
+    if not merged:
+        raise HTTPException(status_code=404, detail="Speakers not found")
+    return {"ok": True}
 
-        with open(wav_path, "rb") as f:
-            return f.read()
-    finally:
-        import os
 
-        os.unlink(opus_path)
-        os.unlink(wav_path)
+@router.delete("/speakers/{speaker_id}")
+async def delete_speaker(speaker_id: int, user_id: int):
+    deleted = await store.delete_speaker(user_id, speaker_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Speaker not found")
+    return {"ok": True}
+
+
+@router.post("/speakers/{speaker_id}/mark-self")
+async def mark_self(speaker_id: int, data: dict):
+    user_id = data.get("user_id")
+    if not isinstance(user_id, int):
+        raise HTTPException(status_code=422, detail="user_id is required")
+    updated = await store.set_mark_self(
+        user_id, speaker_id, bool(data.get("is_self", True))
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail="Speaker not found")
+    return {"ok": True}

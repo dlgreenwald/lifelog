@@ -435,48 +435,13 @@ async def get_all_recordings_with_speakers(user_id: int) -> list[dict]:
         return [dict(row) for row in rows]
 
 
-async def get_all_voiceprints(user_id: int) -> list[dict]:
-    """Get all voiceprints for a user, joined with speaker names."""
-    async with pool.acquire() as conn:
-        rows = await conn.fetch(
-            """
-            SELECT vp.id, vp.speaker_id, s.name, vp.embedding
-            FROM voiceprints vp
-            JOIN speakers s ON s.id = vp.speaker_id
-            WHERE s.user_id = $1
-        """,
-            user_id,
-        )
-        return [dict(row) for row in rows]
-
-
-async def create_speaker(user_id: int, name: str) -> dict:
-    """Create a new speaker for a user."""
-    async with pool.acquire() as conn:
-        row = await conn.fetchrow(
-            "INSERT INTO speakers (user_id, name) VALUES ($1, $2) RETURNING id, name",
-            user_id,
-            name,
-        )
-        return dict(row)
-
-
-async def add_voiceprint(speaker_id: int, embedding: bytes) -> int:
-    """Append a voiceprint to a speaker (accumulation is the point — no upsert)."""
-    async with pool.acquire() as conn:
-        return await conn.fetchval(
-            "INSERT INTO voiceprints (speaker_id, embedding) VALUES ($1, $2) RETURNING id",
-            speaker_id,
-            embedding,
-        )
-
-
 async def get_speakers(user_id: int) -> list[dict]:
-    """List a user's speakers with their voiceprint counts."""
+    """List a user's speakers with their voiceprint sample counts (#162)."""
     async with pool.acquire() as conn:
         rows = await conn.fetch(
             """
-            SELECT s.id, s.name, s.is_self, COUNT(vp.id) AS voiceprint_count
+            SELECT s.id, s.name, s.is_self,
+                   COALESCE(MAX(vp.sample_count), 0) AS sample_count
             FROM speakers s
             LEFT JOIN voiceprints vp ON vp.speaker_id = s.id
             WHERE s.user_id = $1
@@ -489,7 +454,11 @@ async def get_speakers(user_id: int) -> list[dict]:
 
 
 async def rename_speaker(user_id: int, speaker_id: int, new_name: str) -> bool:
-    """Rename a speaker and rewrite its display name across recordings."""
+    """Server-domain half of a speaker rename (#162 ownership split).
+
+    Rewrites display names across recordings, todos, and decisions. The
+    speakers row rename itself is owned by the speaker-id service.
+    """
     async with pool.acquire() as conn, conn.transaction():
         row = await conn.fetchrow(
             "SELECT name FROM speakers WHERE id = $2 AND user_id = $1",
@@ -499,11 +468,6 @@ async def rename_speaker(user_id: int, speaker_id: int, new_name: str) -> bool:
         if row is None:
             return False
         old_name = row["name"]
-        await conn.execute(
-            "UPDATE speakers SET name = $2 WHERE id = $1",
-            speaker_id,
-            new_name,
-        )
         await conn.execute(
             """
                 UPDATE recordings SET
@@ -534,7 +498,12 @@ async def rename_speaker(user_id: int, speaker_id: int, new_name: str) -> bool:
 
 
 async def merge_speakers(user_id: int, source_id: int, target_id: int) -> bool:
-    """Merge one speaker into another and rewrite recording display names."""
+    """Server-domain half of a speaker merge (#162 ownership split).
+
+    Rewrites recording display names, todos, and decisions from source to
+    target. The VP centroid fold + source speaker deletion are owned by the
+    speaker-id service.
+    """
     async with pool.acquire() as conn, conn.transaction():
         rows = await conn.fetch(
             "SELECT id, name FROM speakers WHERE user_id = $1 AND id = ANY($2)",
@@ -546,11 +515,6 @@ async def merge_speakers(user_id: int, source_id: int, target_id: int) -> bool:
             return False
         source_name = by_id[source_id]
         target_name = by_id[target_id]
-        await conn.execute(
-            "UPDATE voiceprints SET speaker_id = $2 WHERE speaker_id = $1",
-            source_id,
-            target_id,
-        )
         await conn.execute(
             """
                 UPDATE recordings SET
@@ -578,16 +542,15 @@ async def merge_speakers(user_id: int, source_id: int, target_id: int) -> bool:
             source_id,
             target_id,
         )
-        await conn.execute(
-            "DELETE FROM speakers WHERE id = $1 AND user_id = $2",
-            source_id,
-            user_id,
-        )
         return True
 
 
 async def delete_speaker(user_id: int, speaker_id: int) -> bool:
-    """Delete a speaker; recordings revert to raw labels for re-resolution."""
+    """Server-domain half of a speaker delete (#162 ownership split).
+
+    Recordings revert to raw labels for re-resolution; the VP row and speaker
+    deletion are owned by the speaker-id service.
+    """
     async with pool.acquire() as conn, conn.transaction():
         row = await conn.fetchrow(
             "SELECT name FROM speakers WHERE id = $2 AND user_id = $1",
@@ -612,12 +575,6 @@ async def delete_speaker(user_id: int, speaker_id: int) -> bool:
                 """,
             user_id,
             name,
-        )
-        await conn.execute("DELETE FROM voiceprints WHERE speaker_id = $1", speaker_id)
-        await conn.execute(
-            "DELETE FROM speakers WHERE id = $1 AND user_id = $2",
-            speaker_id,
-            user_id,
         )
         return True
 
@@ -2242,18 +2199,6 @@ async def get_user_timezone(user_id: int) -> str:
         if row:
             return row["timezone"]
         return "America/New_York"
-
-
-async def mark_speaker_self(user_id: int, speaker_id: int, is_self: bool) -> bool:
-    """Set or unset the is_self flag on a speaker. Returns True if updated."""
-    async with pool.acquire() as conn:
-        result = await conn.execute(
-            "UPDATE speakers SET is_self = $3 WHERE id = $2 AND user_id = $1",
-            user_id,
-            speaker_id,
-            is_self,
-        )
-        return result == "UPDATE 1"
 
 
 async def save_photo(

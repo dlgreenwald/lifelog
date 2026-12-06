@@ -25,8 +25,11 @@ async def test_reidentify_matched_label_appends_voiceprint():
         ],
     }
     result = {
-        "centroid": [0.1, 0.2],
-        "match": {"speaker_id": 7, "name": "Alice Ashford", "similarity": 0.9},
+        "matched": True,
+        "created": False,
+        "speaker_id": 7,
+        "name": "Alice Ashford",
+        "similarity": 0.9,
     }
 
     with (
@@ -36,19 +39,17 @@ async def test_reidentify_matched_label_appends_voiceprint():
             "lifelog.pipeline.speaker_client.resolve_speaker", new_callable=AsyncMock
         ) as mock_resolve,
     ):
-        # module-level import inside the function
-        import lifelog.worker  # noqa: F401
-
-        mock_db.get_all_voiceprints = AsyncMock(return_value=[])
-        mock_db.add_voiceprint = AsyncMock(return_value=1)
         mock_db.update_recording_speaker_data = AsyncMock()
         mock_resolve.return_value = result
         await _reidentify_recording(USER, recording)
 
     mock_resolve.assert_awaited_once()
-    mock_db.add_voiceprint.assert_awaited_once()
-    speaker_id = mock_db.add_voiceprint.call_args.args[0]
-    assert speaker_id == 7
+    request = mock_resolve.await_args.kwargs
+    assert request["user_id"] == 1
+    assert request["weight"] == 30.0  # 45s non-overlap, capped at the enrollment bar
+    assert (
+        request["enroll_eligible"] is True
+    )  # eligible group: match + absorb + enroll-capable
     (updated,) = mock_db.update_recording_speaker_data.call_args.args[1:2]
     assert updated[0]["speaker"] == "Alice Ashford"
     assert updated[0]["speaker_id"] == 7
@@ -57,7 +58,7 @@ async def test_reidentify_matched_label_appends_voiceprint():
 
 @pytest.mark.asyncio
 async def test_reidentify_unmatched_label_creates_speaker():
-    """An unmatched centroid creates a new speaker with an alliterative name."""
+    """An unmatched eligible group enrolls: the service creates the speaker (#162)."""
     from lifelog.worker import _reidentify_recording
 
     recording = {
@@ -67,35 +68,38 @@ async def test_reidentify_unmatched_label_creates_speaker():
                 "speaker": "SPEAKER_01",
                 "start": 0,
                 "end": 45.0,
-                "text": "hi this is a longer segment",
+                "text": "hello this is a longer segment",
                 "audio_filename": "seg.enc",
             }
         ],
     }
-    result = {"centroid": [0.3, 0.4], "match": None}
+    result = {
+        "matched": False,
+        "created": True,
+        "speaker_id": 42,
+        "name": "Sam Stone",
+        "similarity": None,
+    }
 
     with (
         patch("lifelog.worker.db") as mock_db,
         patch("lifelog.worker.audio_crypto.decrypt_audio", return_value=b"audio"),
         patch(
-            "lifelog.pipeline.speaker_client.resolve_speaker",
-            new_callable=AsyncMock,
+            "lifelog.pipeline.speaker_client.resolve_speaker", new_callable=AsyncMock
         ) as mock_resolve,
     ):
-        mock_db.get_all_voiceprints = AsyncMock(return_value=[])
-        mock_db.create_speaker = AsyncMock(return_value={"id": 42, "name": "Sam Stone"})
-        mock_db.add_voiceprint = AsyncMock(return_value=1)
         mock_db.update_recording_speaker_data = AsyncMock()
         mock_resolve.return_value = result
         await _reidentify_recording(USER, recording)
 
-    mock_db.create_speaker.assert_awaited_once()
-    name = mock_db.create_speaker.call_args.args[1]
-    first, last = name.split(" ")
-    assert first[0] == last[0]
-    assert mock_db.add_voiceprint.call_args.args[0] == 42
+    mock_resolve.assert_awaited_once()
+    request = mock_resolve.await_args.kwargs
+    # Eligible group: single call with eligible-only audio → enrollment
+    assert request["enroll_eligible"] is True
+    assert request["weight"] == 30.0
+    assert len(request["audio_b64"]) == 1
     (updated,) = mock_db.update_recording_speaker_data.call_args.args[1:2]
-    assert updated[0]["speaker"] == name
+    assert updated[0]["speaker"] == "Sam Stone"
     assert updated[0]["speaker_id"] == 42
     assert updated[0]["raw_speaker"] == "SPEAKER_01"
 
@@ -123,7 +127,6 @@ async def test_reidentify_label_without_audio_left_raw():
             "lifelog.pipeline.speaker_client.resolve_speaker", new_callable=AsyncMock
         ) as mock_resolve,
     ):
-        mock_db.get_all_voiceprints = AsyncMock(return_value=[])
         mock_db.update_recording_speaker_data = AsyncMock()
         await _reidentify_recording(USER, recording)
 
@@ -135,7 +138,7 @@ async def test_reidentify_label_without_audio_left_raw():
 
 @pytest.mark.asyncio
 async def test_reidentify_overlap_segment_skipped_for_enrollment():
-    """Segments flagged with ``overlap_with`` are resolved (for matching) but not used for enrollment."""
+    """Overlap audio is excluded from enrollment weights/eligibility, but still resolved."""
     from lifelog.worker import _reidentify_recording
 
     recording = {
@@ -152,8 +155,11 @@ async def test_reidentify_overlap_segment_skipped_for_enrollment():
         ],
     }
     result = {
-        "centroid": [0.1, 0.2],
-        "match": {"speaker_id": 7, "name": "Alice Ashford", "similarity": 0.9},
+        "matched": True,
+        "created": False,
+        "speaker_id": 7,
+        "name": "Alice Ashford",
+        "similarity": 0.9,
     }
 
     with (
@@ -163,17 +169,12 @@ async def test_reidentify_overlap_segment_skipped_for_enrollment():
             "lifelog.pipeline.speaker_client.resolve_speaker", new_callable=AsyncMock
         ) as mock_resolve,
     ):
-        mock_db.get_all_voiceprints = AsyncMock(return_value=[])
-        mock_db.add_voiceprint = AsyncMock(return_value=1)
         mock_db.update_recording_speaker_data = AsyncMock()
         mock_resolve.return_value = result
         await _reidentify_recording(USER, recording)
 
-    # Overlapping segment IS resolved (for matching) even though it's excluded from enrollment
     mock_resolve.assert_called_once()
-    # Matched → voiceprint accumulated, no new speaker enrolled
-    mock_db.add_voiceprint.assert_called_once()
-    # Segment gets the matched speaker's name
+    # Matched → label applied; no server-side print insert (service owns absorbs)
     (updated,) = mock_db.update_recording_speaker_data.call_args.args[1:2]
     assert updated[0]["raw_speaker"] == "SPEAKER_00"
     assert updated[0]["speaker"] == "Alice Ashford"
@@ -262,8 +263,6 @@ async def test_reidentify_drops_sub_half_second_segments():
             new_callable=AsyncMock,
         ) as mock_resolve,
     ):
-        mock_db.get_all_voiceprints = AsyncMock(return_value=[])
-        mock_db.add_voiceprint = AsyncMock(return_value=1)
         mock_db.update_recording_speaker_data = AsyncMock()
         mock_resolve.return_value = result
         await _reidentify_recording(USER, recording)

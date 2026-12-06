@@ -15,8 +15,8 @@ vi.mock('../api/client', () => ({
 
 const mockApi = vi.mocked(api);
 
-const alice = { id: 1, name: 'Alice Ashford', voiceprint_count: 2, recording_id: 5 };
-const bob = { id: 2, name: 'Bob Brown', voiceprint_count: 1, recording_id: null };
+const alice = { id: 1, name: 'Alice Ashford', sample_count: 2, recording_id: 5 };
+const bob = { id: 2, name: 'Bob Brown', sample_count: 1, recording_id: null };
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -24,7 +24,7 @@ beforeEach(() => {
 });
 
 describe('SpeakerLabel', () => {
-  it('renders speaker names and voiceprint counts', async () => {
+  it('renders speaker names and sample counts', async () => {
     render(<SpeakerLabel />);
 
     await waitFor(() => {

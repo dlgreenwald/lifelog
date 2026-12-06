@@ -4,14 +4,17 @@ from fastapi import FastAPI
 
 from speaker_id.embeddings import encoder
 from speaker_id.routes import router
+from speaker_id.store import store
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Manage application lifespan events."""
-    # Startup: encoder is already initialized as singleton
+    # Startup: voiceprint store pool + encoder singleton
+    await store.init()
     yield
-    # Shutdown: stop watchdog and release GPU memory
+    # Shutdown: close pool, stop watchdog, release GPU memory
+    await store.close()
     encoder.shutdown()
 
 

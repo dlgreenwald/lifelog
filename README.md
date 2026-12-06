@@ -203,7 +203,6 @@ services:
   speaker-id:
     image: ghcr.io/dlgreenwald/lifelog-speaker-id:latest
     ports:
-      - "8445:8443"
     environment:
       HF_TOKEN: ${HF_TOKEN}
       PYTORCH_CUDA_ALLOC_CONF: expandable_segments:True
@@ -272,7 +271,7 @@ Services started:
 | **Dashboard** | `http://localhost:3000` | React SPA |
 | **Orchestrator** | `https://localhost:8444` | FastAPI, HTTPS |
 | **Transcription worker** | `http://localhost:9001/health` | WhisperX transcription + diarization, GPU |
-| **Speaker ID** | `https://localhost:8445` | ECAPA-TDNN, GPU |
+| **Speaker ID** | internal only (no published port) | ECAPA-TDNN + voiceprint store, GPU |
 | **PostgreSQL** | `localhost:5432` | SSL enabled |
 | **Meilisearch** | `localhost:7700` | Full-text search index |
 

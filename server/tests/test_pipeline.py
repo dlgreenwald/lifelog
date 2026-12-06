@@ -9,45 +9,71 @@ import pytest
 
 @pytest.mark.asyncio
 async def test_resolve_speaker_client():
-    """resolve_speaker() sends base64 audio + voiceprint bodies to /resolve."""
+    """resolve_speaker() posts user_id + base64 audio to /resolve (#162 contract)."""
     from lifelog.pipeline.speaker_client import resolve_speaker
 
-    fake_voiceprints = [{"speaker_id": 7, "name": "Alice", "embedding": b"[1.0, 0.0]"}]
     mock_response = MagicMock()
     mock_response.json.return_value = {
-        "centroid": [1.0, 0.0],
-        "match": {"speaker_id": 7, "name": "Alice", "similarity": 0.9},
+        "matched": True,
+        "created": False,
+        "speaker_id": 7,
+        "name": "Alice",
+        "similarity": 0.9,
     }
     mock_client = AsyncMock()
     mock_client.post.return_value = mock_response
     mock_client.__aenter__ = AsyncMock(return_value=mock_client)
     mock_client.__aexit__ = AsyncMock(return_value=False)
 
-    with (
-        patch(
-            "lifelog.pipeline.speaker_client.get_all_voiceprints",
-            new_callable=AsyncMock,
-        ) as mock_vp,
-        patch(
-            "lifelog.pipeline.speaker_client.httpx.AsyncClient",
-            return_value=mock_client,
-        ),
+    with patch(
+        "lifelog.pipeline.speaker_client.httpx.AsyncClient",
+        return_value=mock_client,
     ):
-        mock_vp.return_value = fake_voiceprints
-        result = await resolve_speaker({"id": 1}, [b"audio-one", b"audio-two"])
+        result = await resolve_speaker(
+            user_id=1,
+            audio_b64=[
+                base64.b64encode(b"audio-one").decode(),
+                base64.b64encode(b"audio-two").decode(),
+            ],
+            weight=30.0,
+            enroll_eligible=True,
+        )
 
     url = mock_client.post.call_args.args[0]
     assert url.endswith("/resolve")
     request_json = mock_client.post.call_args.kwargs["json"]
+    assert request_json["user_id"] == 1
     assert request_json["audio_b64"] == [
         base64.b64encode(b"audio-one").decode(),
         base64.b64encode(b"audio-two").decode(),
     ]
-    assert request_json["voiceprints"] == [
-        {"speaker_id": 7, "name": "Alice", "embedding": [1.0, 0.0]}
-    ]
-    assert result["match"]["speaker_id"] == 7
-    assert result["centroid"] == [1.0, 0.0]
+    assert request_json["weight"] == 30.0
+    assert request_json["enroll_eligible"] is True
+    assert result["speaker_id"] == 7
+    assert result["matched"] is True
+
+
+@pytest.mark.asyncio
+async def test_resolve_speaker_400_maps_to_no_match():
+    """A 400 (no valid audio) is a no-match, not an error (#161)."""
+    from lifelog.pipeline.speaker_client import resolve_speaker
+
+    mock_response = MagicMock()
+    mock_response.status_code = 400
+    mock_response.text = '{"detail":"no valid audio"}'
+    mock_client = AsyncMock()
+    mock_client.post.return_value = mock_response
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=False)
+
+    with patch(
+        "lifelog.pipeline.speaker_client.httpx.AsyncClient",
+        return_value=mock_client,
+    ):
+        result = await resolve_speaker(
+            user_id=1, audio_b64=["zzz"], weight=1.0, enroll_eligible=False
+        )
+    assert result == {"matched": False, "created": False}
 
 
 def test_summarize():

@@ -14,14 +14,14 @@ import { Popover } from '@headlessui/react';
 import { useIsMobile } from '@/hooks/use-mobile';
 import type { SpeakerSummary } from '../types';
 
-type SortColumn = 'name' | 'voiceprint_count' | 'is_self';
+type SortColumn = 'name' | 'sample_count' | 'is_self';
 type SortDirection = 'asc' | 'desc';
 
 export default function SpeakerLabel() {
   const [speakers, setSpeakers] = useState<SpeakerSummary[] | null>(null);
   const [renamingId, setRenamingId] = useState<number | null>(null);
   const [renameValue, setRenameValue] = useState('');
-  const [sortColumn, setSortColumn] = useState<SortColumn>('voiceprint_count');
+  const [sortColumn, setSortColumn] = useState<SortColumn>('sample_count');
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
   // Blob URLs per speaker ID — only created on first play
   const blobUrls = useRef(new Map<number, string>());
@@ -96,8 +96,8 @@ export default function SpeakerLabel() {
       let cmp = 0;
       if (sortColumn === 'name') {
         cmp = a.name.localeCompare(b.name);
-      } else if (sortColumn === 'voiceprint_count') {
-        cmp = a.voiceprint_count - b.voiceprint_count;
+      } else if (sortColumn === 'sample_count') {
+        cmp = a.sample_count - b.sample_count;
       } else if (sortColumn === 'is_self') {
         cmp = (a.is_self === b.is_self) ? 0 : a.is_self ? -1 : 1;
       }
@@ -130,8 +130,8 @@ export default function SpeakerLabel() {
                 <TableHead className="cursor-pointer select-none" onClick={() => handleSort('name')}>
                   Name <SortIcon column="name" />
                 </TableHead>
-                <TableHead className="cursor-pointer select-none w-24 text-right whitespace-nowrap" onClick={() => handleSort('voiceprint_count')}>
-                  Prints <SortIcon column="voiceprint_count" />
+                <TableHead className="cursor-pointer select-none w-24 text-right whitespace-nowrap" onClick={() => handleSort('sample_count')}>
+                  Samples <SortIcon column="sample_count" />
                 </TableHead>
                 {!isMobile && (
                   <TableHead className="cursor-pointer select-none w-28 text-center" onClick={() => handleSort('is_self')}>
@@ -187,7 +187,7 @@ export default function SpeakerLabel() {
                     )}
                   </TableCell>
                   <TableCell className="text-right text-muted-foreground text-sm">
-                    {speaker.voiceprint_count}
+                    {speaker.sample_count}
                   </TableCell>
                   {!isMobile && (
                     <TableCell className="text-center">
