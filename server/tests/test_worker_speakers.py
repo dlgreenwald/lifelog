@@ -223,3 +223,73 @@ def test_shifted_segments_shifts_word_timestamps():
     # Original segments must NOT be mutated
     assert segments[0]["words"][0]["start"] == 0.0
     assert segments[0]["start"] == 0.0
+
+
+@pytest.mark.asyncio
+async def test_reidentify_drops_sub_half_second_segments():
+    """Sub-0.5 s items are not re-persisted, so the strip cannot be undone (#161)."""
+    from lifelog.worker import _reidentify_recording
+
+    recording = {
+        "id": 10,
+        "speaker_segments": [
+            {
+                "speaker": "SPEAKER_00",
+                "start": 0,
+                "end": 45.0,
+                "text": "hello this is a longer segment",
+                "audio_filename": "seg.enc",
+            },
+            {
+                "speaker": "SPEAKER_00",
+                "start": 46,
+                "end": 46.2,
+                "text": "blip",
+                "audio_filename": "blip.enc",
+            },
+        ],
+    }
+    result = {
+        "centroid": [0.3, 0.4],
+        "match": {"speaker_id": 7, "name": "Alice Ashford"},
+    }
+
+    with (
+        patch("lifelog.worker.db") as mock_db,
+        patch("lifelog.worker.audio_crypto.decrypt_audio", return_value=b"audio"),
+        patch(
+            "lifelog.pipeline.speaker_client.resolve_speaker",
+            new_callable=AsyncMock,
+        ) as mock_resolve,
+    ):
+        mock_db.get_all_voiceprints = AsyncMock(return_value=[])
+        mock_db.add_voiceprint = AsyncMock(return_value=1)
+        mock_db.update_recording_speaker_data = AsyncMock()
+        mock_resolve.return_value = result
+        await _reidentify_recording(USER, recording)
+
+    (updated,) = mock_db.update_recording_speaker_data.call_args.args[1:2]
+    assert len(updated) == 1
+    assert updated[0]["end"] == 45.0
+
+
+def test_persist_partition_segments_drops_short_segments():
+    """Sub-0.5 s segments never reach the DB (#161 source-side filter)."""
+    from lifelog.worker import _persist_partition_segments
+
+    user = {"encryption_secret": "s", "key_salt": b"k"}
+    partition = [
+        {"speaker": "SPEAKER_00", "start": 0, "end": 0.3, "text": "um", "audio": None},
+        {
+            "speaker": "SPEAKER_01",
+            "start": 2,
+            "end": 8.5,
+            "text": "real speech",
+            "audio": None,
+        },
+        {"speaker": "SPEAKER_00", "start": 9, "end": 9.1, "text": "k", "audio": None},
+    ]
+    persisted = _persist_partition_segments(partition, user)
+    assert len(persisted) == 1
+    assert persisted[0]["end"] == 8.5
+    assert persisted[0]["speaker"] == "SPEAKER_01"

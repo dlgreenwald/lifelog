@@ -411,8 +411,14 @@ async def get_unknown_speakers(user_id: int) -> list[dict]:
                 EXISTS (SELECT 1 FROM jsonb_array_elements(
                     CASE WHEN jsonb_typeof(speaker_segments::jsonb) = 'array'
                          THEN speaker_segments::jsonb ELSE '[]'::jsonb END) e
-                    WHERE e->>'speaker' = 'Unknown'
-                       OR e->>'speaker' LIKE 'SPEAKER_%'))
+                    WHERE (e->>'speaker' = 'Unknown'
+                       OR e->>'speaker' LIKE 'SPEAKER_%')
+                      -- Only unresolved segments long enough to ever resolve
+                      -- (#161): sub-0.5 s raw labels are permanent — re-picking
+                      -- their recordings re-ran the doomed resolve forever.
+                      AND (COALESCE(NULLIF(e->>'end', '')::double precision, 0)
+                         - COALESCE(NULLIF(e->>'start', '')::double precision, 0))
+                          >= 0.5))
             """,
             user_id,
         )

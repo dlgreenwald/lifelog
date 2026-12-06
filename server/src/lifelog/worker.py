@@ -40,6 +40,10 @@ MAX_RETRY_COUNT = 3
 # never engages and the session would otherwise re-fire its LLM calls every
 # poll cycle forever.
 MAX_FINALIZE_ERRORS = 5
+# Minimum speaker-segment duration worth persisting/resolving (#161). Matches
+# the speaker-id service's MIN_EMBEDDING_SECONDS floor: anything shorter gets
+# a guaranteed 400 "no valid audio" and can never resolve or enroll.
+MIN_SEGMENT_DURATION_SECONDS = 0.5
 
 # Out-of-order utterance tracking: session_id -> highest processed utterance_id
 _session_high_water: dict[int, int] = {}
@@ -734,11 +738,26 @@ def _persist_partition_segments(
     partition: list[dict],
     user: dict,
 ) -> list[dict]:
-    """Encrypt audio payloads and build persisted segment list for one partition."""
+    """Encrypt audio payloads and build persisted segment list for one partition.
+
+    Sub-0.5 s segments are dropped at the source (#161): they are shorter than
+    the speaker-id service's embedding floor (``AudioTooShortError`` → 400),
+    so they can never resolve, enroll, or contribute usable audio preview —
+    persisting them only recreates the too-short groups the retro-ID pass
+    then skips forever.
+    """
     import base64
 
     persisted = []
     for segment in partition:
+        duration = float(segment.get("end", 0)) - float(segment.get("start", 0))
+        if duration < MIN_SEGMENT_DURATION_SECONDS:
+            logger.debug(
+                "persist_skipped_short_segment",
+                speaker=segment.get("speaker"),
+                duration=round(duration, 3),
+            )
+            continue
         audio_payload = segment.get("audio")
         if audio_payload:
             try:
@@ -1088,6 +1107,9 @@ async def _reidentify_recording(user: dict, recording: dict) -> None:
             )
 
     # ── Persist resolved labels onto segments ─────────────────────────────────
+    # Drop sub-0.5 s items so a re-identification pass cannot resurrect the
+    # too-short segments the migration stripped (#161): re-persisting them
+    # re-armed the 400-skip loop on every pass.
     updated = []
     for item in items:
         chunk_idx = item.get("_chunk_idx", -1)
@@ -1097,6 +1119,9 @@ async def _reidentify_recording(user: dict, recording: dict) -> None:
         if resolved:
             item["speaker"] = resolved["name"]
             item["speaker_id"] = resolved["speaker_id"]
+        duration = float(item.get("end", 0)) - float(item.get("start", 0))
+        if duration < MIN_SEGMENT_DURATION_SECONDS:
+            continue
         updated.append(item)
     await db.update_recording_speaker_data(recording["id"], updated)
 
