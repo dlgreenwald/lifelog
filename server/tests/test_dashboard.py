@@ -651,3 +651,48 @@ async def test_get_recording_detail_includes_photos():
     assert mock_photos.call_args.args[2] == 7  # session_id
     assert mock_photos.call_args.args[3] == datetime(2024, 1, 15, 10, 0, 0)
     assert mock_photos.call_args.args[4] == datetime(2024, 1, 15, 11, 0, 0)
+
+
+def test_resolve_transcript_speaker_labels_preserves_raw_speaker():
+    """Resolved names overwrite `speaker`; the index-time SPEAKER_NN label is
+    preserved as `raw_speaker` for the frontend's search-offset mapping."""
+    from lifelog.routes.dashboard import _resolve_transcript_speaker_labels
+
+    rec = {
+        "transcript": {
+            "segments": [
+                {"start": 0, "end": 5, "text": "hi", "speaker": "SPEAKER_00"},
+                {"start": 10, "end": 15, "text": "yo", "speaker": "SPEAKER_01"},
+            ]
+        }
+    }
+    diar = [
+        {"start": 0, "end": 6, "speaker": "Dad", "speaker_id": 3},
+        {"start": 8, "end": 20, "speaker": "Mom", "speaker_id": 4},
+    ]
+    _resolve_transcript_speaker_labels(rec, diar)
+    segs = rec["transcript"]["segments"]
+    assert segs[0]["speaker"] == "Dad"
+    assert segs[0]["raw_speaker"] == "SPEAKER_00"
+    assert segs[1]["speaker"] == "Mom"
+    assert segs[1]["raw_speaker"] == "SPEAKER_01"
+
+
+def test_resolve_transcript_speaker_labels_unresolved_left_alone():
+    """Segments outside any diarization range keep their raw label and gain
+    no raw_speaker (they were never overwritten)."""
+    from lifelog.routes.dashboard import _resolve_transcript_speaker_labels
+
+    rec = {
+        "transcript": {
+            "segments": [
+                {"start": 100, "end": 105, "text": "out", "speaker": "SPEAKER_02"}
+            ]
+        }
+    }
+    _resolve_transcript_speaker_labels(
+        rec, [{"start": 0, "end": 6, "speaker": "Dad", "speaker_id": 3}]
+    )
+    seg = rec["transcript"]["segments"][0]
+    assert seg["speaker"] == "SPEAKER_02"
+    assert "raw_speaker" not in seg

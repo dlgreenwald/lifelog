@@ -1,7 +1,7 @@
 """Tests for instant_client.py WebSocket client."""
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -52,97 +52,112 @@ class TestOutOfOrderUtteranceSkipped:
         assert is_out_of_order is True
 
 
-class TestInstantFlagDisabled:
-    """When instant_transcribe_enabled=false, neither instant nor quick jobs run."""
+class TestInstantDegrade:
+    """On WS failure/timeout the session worker degrades to transcript-at-finalize.
+
+    No quick jobs exist anymore: the utterance row is stored untranscribed and
+    the finalize (full) pass produces the transcript later.
+    """
+
+    def _make_item(self, utterance_id: int) -> dict:
+        from datetime import datetime
+
+        return {
+            "user_id": 1,
+            "utterance_id": utterance_id,
+            "audio_opus": b"audio",
+            "utterance_timestamp": datetime(2025, 1, 1, 10),
+            "language": "auto",
+            "done_event": asyncio.Event(),
+            "audio_filename": "utt.enc",
+        }
+
+    async def _run_worker_until_append(self, session_id: int, mock_db) -> asyncio.Task:
+        from lifelog import worker as w
+
+        queue = asyncio.Queue()
+        queue.put_nowait(self._make_item(5))
+        w._session_queues[session_id] = queue
+        w._session_high_water.pop(session_id, None)
+
+        task = asyncio.create_task(w._session_worker(session_id))
+        for _ in range(200):
+            if mock_db.append_session_utterance.await_count:
+                break
+            await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        w._session_queues.pop(session_id, None)
+        return task
 
     @pytest.mark.asyncio
-    async def test_instant_client_not_called_when_disabled(self):
-        """When instant_transcribe_enabled=false, open_session must NOT be called."""
-        from lifelog import instant_client
-        from lifelog.config import settings
+    async def test_feed_failure_stops_instant_and_defers_to_finalize(self):
+        """Unrecoverable WS feed failure stores the utterance untranscribed, no quick job."""
 
-        # Save original value
-        original = settings.instant_transcribe_enabled
-        settings.instant_transcribe_enabled = False
+        with (
+            patch(
+                "lifelog.worker.instant_open_session", new_callable=AsyncMock
+            ) as mock_open,
+            patch(
+                "lifelog.worker.instant_feed_audio",
+                new_callable=AsyncMock,
+                side_effect=ConnectionError("ws down"),
+            ),
+            patch(
+                "lifelog.worker.instant_close_session", new_callable=AsyncMock
+            ) as mock_close,
+            patch("lifelog.worker.instant_wait_for_event", new_callable=AsyncMock),
+            patch("lifelog.worker.db") as mock_db,
+        ):
+            mock_db.append_session_utterance = AsyncMock()
+            mock_db.create_session_quick_job = AsyncMock()
+            await self._run_worker_until_append(7, mock_db)
 
-        try:
-            with patch.object(
-                instant_client, "open_session", new_callable=AsyncMock
-            ) as mock_open:
-                # The instant block in process_utterance is gated on settings.instant_transcribe_enabled
-                # When False, the entire instant block is skipped
-                if settings.instant_transcribe_enabled:
-                    await instant_client.open_session(1)
-
-                mock_open.assert_not_called()
-        finally:
-            settings.instant_transcribe_enabled = original
-
-
-class TestWsFallback:
-    """If WS connection fails, a quick job is created as fallback."""
-
-    @pytest.mark.asyncio
-    async def test_open_session_raises_connection_error_for_fallback_session(self):
-        """A session marked as fallback should raise ConnectionError on open_session."""
-        from lifelog import instant_client
-
-        # Reset
-        instant_client._sessions.clear()
-        instant_client._session_uses_fallback.clear()
-
-        # Mark session 1 as fallback
-        instant_client._session_uses_fallback.add(1)
-
-        with pytest.raises(ConnectionError) as exc_info:
-            await instant_client.open_session(1)
-
-        assert "fallback mode" in str(exc_info.value)
-
-    def test_uses_fallback_returns_true_for_marked_session(self):
-        """uses_fallback returns True for sessions marked as fallback."""
-        from lifelog import instant_client
-
-        instant_client._session_uses_fallback.add(42)
-
-        assert instant_client.uses_fallback(42) is True
-        assert instant_client.uses_fallback(99) is False
-
-    def test_mark_fallback_adds_session(self):
-        """mark_fallback adds a session to the fallback set."""
-        from lifelog import instant_client
-
-        instant_client._session_uses_fallback.discard(99)
-        assert instant_client.uses_fallback(99) is False
-
-        instant_client.mark_fallback(99)
-        assert instant_client.uses_fallback(99) is True
-
-
-class TestPerSessionFallback:
-    """After a session enters fallback, all subsequent utterances create quick jobs directly."""
+        # Retried once (reconnect + feed again)
+        assert mock_open.await_count == 2
+        # Row stored with empty transcript so finalize can transcribe it
+        mock_db.append_session_utterance.assert_awaited_once()
+        args = mock_db.append_session_utterance.await_args.args
+        assert args[0] == 7
+        assert args[1] == 5
+        assert args[3] == {"segments": []}
+        # No quick fallback
+        mock_db.create_session_quick_job.assert_not_called()
+        mock_close.assert_awaited()
 
     @pytest.mark.asyncio
-    async def test_fallback_session_skips_ws_feed(self):
-        """When a session is in fallback mode, open_session is not called."""
-        from lifelog import instant_client
+    async def test_transcribe_timeout_retries_once_then_stops(self):
+        """A transcription timeout retries the wait once, then stops instant for the session."""
 
-        # Reset
-        instant_client._sessions.clear()
-        instant_client._session_uses_fallback.clear()
-        instant_client._session_uses_fallback.add(1)  # Session 1 is in fallback
+        with (
+            patch("lifelog.worker.instant_open_session", new_callable=AsyncMock),
+            patch("lifelog.worker.instant_feed_audio", new_callable=AsyncMock),
+            patch(
+                "lifelog.worker.instant_close_session", new_callable=AsyncMock
+            ) as mock_close,
+            patch(
+                "lifelog.worker.instant_wait_for_event",
+                new_callable=AsyncMock,
+                return_value=None,
+            ) as mock_wait,
+            patch("lifelog.worker.db") as mock_db,
+        ):
+            mock_db.append_session_utterance = AsyncMock()
+            mock_db.create_session_quick_job = AsyncMock()
+            await self._run_worker_until_append(8, mock_db)
 
-        mock_settings = MagicMock()
-        mock_settings.instant_transcribe_enabled = True
+        assert mock_wait.await_count == 2  # one retry after the first timeout
+        mock_db.append_session_utterance.assert_awaited_once()
+        args = mock_db.append_session_utterance.await_args.args
+        assert args[0] == 8
+        assert args[3] == {"segments": []}
+        mock_db.create_session_quick_job.assert_not_called()
+        mock_close.assert_awaited()
 
-        with patch.object(
-            instant_client, "open_session", new_callable=AsyncMock
-        ) as mock_open:
-            # Session 1 is in fallback — should not try to open WS
-            if not instant_client.uses_fallback(1):
-                await instant_client.open_session(1)
 
-            mock_open.assert_not_called()
+class TestSessionRegistry:
+    """Session handle registry lifecycle."""
 
     @pytest.mark.asyncio
     async def test_close_session_cleans_up(self):
@@ -151,7 +166,6 @@ class TestPerSessionFallback:
 
         # Reset
         instant_client._sessions.clear()
-        instant_client._session_uses_fallback.clear()
 
         mock_ws = AsyncMock()
         mock_task = asyncio.create_task(asyncio.sleep(10))  # background task
@@ -281,7 +295,6 @@ class TestFeedAudio:
         from lifelog import instant_client
 
         instant_client._sessions.clear()
-        instant_client._session_uses_fallback.clear()
 
         # Dead old WS that raises ConnectionClosedError
         dead_ws = AsyncMock()

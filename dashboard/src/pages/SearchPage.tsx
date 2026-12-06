@@ -434,11 +434,12 @@ export default function SearchPage() {
                     if (hit._matchesPosition) {
                       params.set('matches', btoa(JSON.stringify(hit._matchesPosition)));
                     }
-                    // Pass ALL formatted text types so RecordingDetail can highlight
-                    // any section regardless of which hit kind was clicked. Each param
-                    // contains the Meilisearch-rendered text with [[hilite]] tags.
+                    // Pass formatted text for blob-like fields (summary, decision,
+                    // todo) so RecordingDetail can highlight them directly. The
+                    // transcript is NOT passed — its render rules must be
+                    // identical to a direct arrival; RecordingDetail applies the
+                    // `matches` offsets to the real segments instead.
                     const fmt = hit._formatted ?? {};
-                    if (fmt.text) params.set('fmt_text', btoa(fmt.text));
                     if (fmt.summary) params.set('fmt_summary', btoa(fmt.summary));
                     if (fmt.decision) params.set('fmt_decision', btoa(fmt.decision));
                     if (fmt.todo) params.set('fmt_todo', btoa(fmt.todo));

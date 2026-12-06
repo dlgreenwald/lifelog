@@ -146,6 +146,11 @@ def _resolve_transcript_speaker_labels(rec: dict, speaker_segments: list) -> Non
 
         resolved, speaker_id = resolve_speaker_label(seg_start, seg_end)
         if resolved:
+            # Preserve the raw SPEAKER_NN label: the search index was built
+            # from the stored (raw) transcript, so the frontend needs it to
+            # map _matchesPosition offsets back onto segments.
+            if "raw_speaker" not in seg:
+                seg["raw_speaker"] = seg.get("speaker")
             seg["speaker"] = resolved
             if speaker_id is not None:
                 seg["speaker_id"] = speaker_id

@@ -1,4 +1,4 @@
-"""Server-side WebSocket client for instant transcription via transcription-worker.
+"""Server-side WebSocket client for instant transcription via transcription-live.
 
 Design: one persistent WebSocket per session. The session handle owns a single
 reader task that drains the WebSocket and puts events onto a queue.
@@ -21,14 +21,13 @@ from typing import Any
 
 import websockets
 
+from lifelog.config import settings
+
 logger = logging.getLogger("instant_client")
 
 # {session_id: _SessionHandle}
 _sessions: dict[int, _SessionHandle] = {}
 _lock = asyncio.Lock()
-
-# Sessions that fell back to quick jobs (per-session, not per-utterance)
-_session_uses_fallback: set[int] = set()
 
 
 @dataclass
@@ -42,25 +41,20 @@ class _SessionHandle:
     ready_event: asyncio.Event = field(default_factory=asyncio.Event)
 
 
-def uses_fallback(session_id: int) -> bool:
-    """Return True if this session has fallen back to quick jobs."""
-    return session_id in _session_uses_fallback
-
-
-def mark_fallback(session_id: int) -> None:
-    """Mark a session as having fallen back to quick jobs."""
-    _session_uses_fallback.add(session_id)
+def _ws_url(session_id: int) -> str:
+    """Derive the instant WebSocket URL from settings.transcription_live_url."""
+    base = settings.transcription_live_url.rstrip("/")
+    scheme, _, rest = base.partition("://")
+    ws_scheme = "wss" if scheme == "https" else "ws"
+    return f"{ws_scheme}://{rest}/ws/instant/{session_id}"
 
 
 async def open_session(session_id: int) -> _SessionHandle:
-    """Open a WebSocket to the transcription-worker for this session.
+    """Open a WebSocket to the transcription-live service for this session.
 
     If a handle already exists for this session the existing handle is returned
     (the WebSocket is reused, not reopened).
     """
-    if session_id in _session_uses_fallback:
-        raise ConnectionError(f"session {session_id} is in fallback mode")
-
     async with _lock:
         if session_id in _sessions:
             logger.debug(
@@ -68,7 +62,7 @@ async def open_session(session_id: int) -> _SessionHandle:
             )
             return _sessions[session_id]
 
-    url = f"ws://transcription-worker:9000/ws/instant/{session_id}"
+    url = _ws_url(session_id)
     logger.info("instant_ws_connecting", extra={"session_id": session_id, "url": url})
     ws = await websockets.connect(url, open_timeout=10, close_timeout=5)
     logger.info("instant_ws_connected", extra={"session_id": session_id})

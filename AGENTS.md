@@ -81,14 +81,16 @@ Aspirational thoughts live in **one place**: the root `TODO.md` (untracked, giti
 
 ## Project Overview
 
-LifeLog is a voice-activated life journal. A wearable recorder (XIAO ESP32-S3 + PDM mic) captures audio, compresses it with Opus, and uploads via HTTPS. A FastAPI orchestrator encrypts uploads, groups utterances into sessions, queues quick/full transcription jobs, finalizes completed jobs, identifies speakers (ECAPA-TDNN), summarizes (local LLM via OpenAI-compatible API), and stores results in PostgreSQL. A standalone GPU transcription worker runs WhisperX ASR/diarization through the internal job API. A React dashboard provides calendar browsing, recording playback with speaker segments, TODO/decision views, and speaker labeling with retroactive re-identification.
+LifeLog is a voice-activated life journal. A wearable recorder (XIAO ESP32-S3 + PDM mic) captures audio, compresses it with Opus, and uploads via HTTPS. A FastAPI orchestrator encrypts uploads, groups utterances into sessions, streams them to a live transcription service for instant display, and finalizes completed sessions with full transcription jobs before identifying speakers (ECAPA-TDNN), summarizing (local LLM via OpenAI-compatible API), and storing results in PostgreSQL. Two GPU transcription services split the work: `transcription-live` serves the instant WebSocket stream (Parakeet ASR); `transcription-full` claims full jobs and runs Parakeet ASR + Nemotron-3 diarization + S1-mini transcript normalization through the internal job API. A React dashboard provides calendar browsing, recording playback with speaker segments, TODO/decision views, and speaker labeling with retroactive re-identification.
 
 ## Architecture & Data Flow
 
 ```mermaid
 graph LR
     ESP32[Wearable<br/>ESP32-S3] -->|HTTPS + OAuth2 Bearer| ORCH[Orchestrator<br/>FastAPI :8443]
-    ORCH -->|Internal job API| TRANS[Transcription Worker<br/>WhisperX GPU]
+    ORCH -->|WS instant stream| LIVE[Transcription Live<br/>Parakeet GPU :9000]
+    ORCH -->|Internal job API| TRANS[Transcription Full<br/>Parakeet + Nemotron-3 GPU]
+    TRANS -->|per-turn cleanup| S1[S1-mini<br/>llama.cpp :8080]
     ORCH -->|HTTPS| SPK[Speaker ID<br/>ECAPA-TDNN GPU :8443]
     ORCH -->|OpenAI-compat API| LLM[Local LLM]
     ORCH -->|SSL| PG[(PostgreSQL)]
@@ -97,9 +99,9 @@ graph LR
 
 **Key architectural decisions:**
 
-- **Asynchronous transcription**: the server owns encrypted audio, job state, session finalization, and persistence; the standalone transcription worker owns WhisperX ASR/diarization
-- **Quick/full jobs**: uploads queue ASR-only quick jobs for live transcript display; ended sessions queue ten-minute full jobs for diarization, speaker audio, and finalization
-- **Background worker**: `worker.py` polls uploads, applies quick results, queues full jobs, and finalizes completed sessions
+- **Asynchronous transcription**: the server owns encrypted audio, job state, session finalization, and persistence; `transcription-live` owns instant stream ASR (Parakeet), `transcription-full` owns batch ASR (Parakeet), diarization (Nemotron-3), S1-mini cleanup, and finalize payloads
+- **Live/full flows**: live transcript display comes from the instant WS stream written to `session_utterances` (the quick job type was removed); ended sessions queue full jobs for diarization, speaker audio, and finalization; late-arriving utterances whose timestamp falls inside a finalized session window attach there and re-kick full after a debounce
+- **Background worker**: `worker.py` polls uploads, groups utterances into per-session ordered queues feeding the instant WS stream, queues full jobs at session end, and finalizes completed sessions
 - **Stateless GPU services**: Voiceprints and audio are passed in HTTP request bodies, not fetched from DB
 - **Per-user encryption**: Audio encrypted with Fernet keys derived via PBKDF2 from user-specific secrets
 - **Independent auth**: Device uploads use OAuth2 device code flow; dashboard uses OIDC JWT. Both map to the same user row
@@ -119,7 +121,7 @@ lifelog/
 │   ├── auth.py            API key + OIDC validation
 │   ├── crypto.py          Per-user Fernet audio encryption
 │   └── rate_limit.py      Shared rate limiter instance (slowapi)
-├── transcription-worker/  Standalone WhisperX ASR + diarization GPU worker
+├── transcription-worker/  Live + full NeMo transcription services (Parakeet ASR; Dockerfile.live/.full)
 ├── speaker-id/src/        ECAPA-TDNN microservice (Python)
 ├── dashboard/src/         React SPA (TypeScript)
 │   ├── components/        AudioPlayer, Calendar, DecisionsList, RecordingDetail, RecordingList, SpeakerLabel, TodoList, UploadModal
@@ -160,10 +162,11 @@ uvicorn lifelog.main:app --reload --host 0.0.0.0 --port 8443 \
 cd transcription-worker
 uv venv .venv && uv pip install -e ".[dev]"
 .venv/bin/python -m pytest -q
-uvicorn main:app --host 0.0.0.0 --port 9000  # requires CUDA, HF_TOKEN, and model cache
+uvicorn live:app --host 0.0.0.0 --port 9000   # instant WS service (CUDA, HF_TOKEN, model cache)
+uvicorn full:app --host 0.0.0.0 --port 9001   # full-job poller (also needs S1MINI_URL when deployed)
 ```
 
-The worker owns WhisperX model inference and polls the server's internal job API every five seconds by default.
+Two services share one package: `live.py` serves the instant WebSocket stream (Parakeet single-pass ASR, unload-only idle lifecycle); `full.py` claims full jobs from the server's internal job API every five seconds by default and runs Parakeet ASR + Nemotron-3 diarization + S1-mini per-turn normalization.
 
 ### Speaker ID service
 
@@ -221,10 +224,9 @@ docker-compose logs -f server  # Tail orchestrator logs
 
 ```bash
 # Python services (each in its own venv)
-cd server && .venv/bin/python -m pytest tests/ -q        # 220 tests
-cd diarization && .venv/bin/python -m pytest tests/ -q   # 8 tests
+cd server && .venv/bin/python -m pytest tests/ -q        # 222 tests
 cd speaker-id && .venv/bin/python -m pytest tests/ -q    # 19 tests
-cd transcription-worker && python -m pytest -q           # 35 tests
+cd transcription-worker && python -m pytest -q           # 101 tests
 
 # Dashboard (119 tests pass)
 cd dashboard && npx vitest run                            # 119 tests
@@ -238,7 +240,7 @@ cd firmware-ota && pio test -e test                       # 112 tests
 
 **Async pattern**: All DB and HTTP operations use `async/await`. FastAPI routes are `async def`. Database access uses `asyncpg` with `async with pool.acquire() as conn:`.
 
-**Background worker**: `worker.py` claims upload queue entries, encrypts and groups utterances, applies quick results, queues ten-minute full jobs, and finalizes completed sessions. The separate `transcription-worker` claims GPU jobs and reports ASR/diarization results.
+**Background worker**: `worker.py` claims upload queue entries, encrypts and groups utterances into per-session ordered queues feeding the instant WS stream, queues full jobs at session end, and finalizes completed sessions. `transcription-live` serves the instant stream; `transcription-full` claims full GPU jobs and reports ASR/diarization/cleanup results.
 
 **Config**: `pydantic-settings` `BaseSettings` with `.env` file support. Settings are a module-level singleton:
 
@@ -266,13 +268,13 @@ pool = MagicMock()
 pool.acquire.return_value = MockPoolConnection(mock_conn)
 ```
 
-**Heavy ML dep mocking**: pyannote, torch, and speechbrain are mocked via `sys.modules` in `conftest.py` before any application imports:
+**Heavy ML deps are never imported at module import time**: NeMo is lazy-imported inside the model-load functions so tests can inject fake model objects without the toolkit installed (`transcription-worker/models.py`); speaker-id mocks torch/speechbrain via `sys.modules` in `conftest.py` before any application imports:
 
 ```python
 # conftest.py
 import sys
 from unittest.mock import MagicMock
-for mod in ["pyannote", "pyannote.audio", "torch"]:
+for mod in ["torch", "speechbrain"]:
     if mod not in sys.modules:
         sys.modules[mod] = MagicMock()
 ```
@@ -317,9 +319,14 @@ for mod in ["pyannote", "pyannote.audio", "torch"]:
 | `server/src/lifelog/speaker_names.py` | Alliterative generated speaker names (`generate_speaker_name()`) |
 | `server/src/lifelog/pipeline/llm.py` | LLM prompt template + `summarize()` |
 | `transcription-worker/audio.py` | ffmpeg decoding and timestamp-aware waveform assembly |
-| `transcription-worker/pipeline.py` | Process-global WhisperX ASR/alignment/diarization, segment extraction, and a `torch.load` retry wrapper that transparently downgrades `weights_only=True` to `weights_only=False` for checkpoints resolved under the HuggingFace cache, the pyannote.audio cache (`~/.cache/torch/pyannote`), and the active Python `site-packages` tree (torch 2.6+ safe-globals workaround for `omegaconf` / `pyannote.audio`). Also wraps `huggingface_hub.hf_hub_download` to translate pyannote.audio 3.x's deprecated `use_auth_token=` keyword to `token=` for compatibility with huggingface_hub 1.0+ |
-| `transcription-worker/main.py` | GPU job poller, `ModelManager` with lazy load + watchdog-triggered idle unload (`IDLE_UNLOAD_SECONDS=300`) and self-restart (`IDLE_PROCESS_RESTART_SECONDS=900` by default via `docker-compose.yml`) which calls `os._exit` after extended idleness so docker-compose's `restart: unless-stopped` policy resurrects the container and reclaims GPU memory that the in-process unload cannot (CTranslate2 + pyannote pinned device buffers). Restart path requires `IDLE_PROCESS_RESTART_SECONDS > IDLE_UNLOAD_SECONDS + WARM_KEEPALIVE_SECONDS` so unload runs first; `/health` reports `models_loaded` and `last_activity` |
-| `transcription-worker/Dockerfile` | CUDA worker image |
+| `transcription-worker/live.py` | Instant WS service (`WS /ws/instant/{session_id}`): Parakeet single-pass ASR, silence/short-chunk/zero-audio guards, per-session language cache, unload-only idle lifecycle (`LIVE_IDLE_GRACE_SECONDS`), `release_gpu_cache()` per chunk |
+| `transcription-worker/full.py` | Full-job poller (claim/audio/stage/complete/fail against the internal API): concatenation → Parakeet `timestamps=True` + `ChunkingConfig(30.0, 2.0)` → Nemotron-3 diarization → word→speaker join → turn assembly → S1-mini per turn → guard → `JobResult` + per-speaker Opus audio extraction; keeps idle unload + self-restart insurance (`IDLE_PROCESS_RESTART_SECONDS`); `/health` reports `models_loaded` and `last_activity` |
+| `transcription-worker/diarize.py` | Nemotron-3 speaker activity probs (`include_tensor_outputs=True`), frame-duration derivation from audio length, word→speaker argmax join with `>0.5×` overlap flag, turn assembly (`MAX_TURN_GAP_S`/`MAX_TURN_S`), `SPEAKER_00…` relabeling |
+| `transcription-worker/normalize.py` | S1-mini per-turn normalization: verbatim published system prompt + fixed control line, temperature 0, content-keyed cache, timeout/error→raw fallback, English gating, protected-token guard (digits/capitalized non-fillers/negations survive; 0.45–1.2 token-ratio band) with firing-rate logging; `raw_text` always retained |
+| `transcription-worker/asr.py` | Shared Parakeet transcription call; module docstring documents the timestamp convention (chunked word timestamps are absolute seconds, matching server `_shifted_segments`) |
+| `transcription-worker/models.py` | Lazy NeMo imports (fakes injectable without the toolkit), model load/unload, `release_gpu_cache` |
+| `transcription-worker/lifecycle.py` | Shared `ModelManager`: user accounting, watchdog idle unload, optional self-restart (full service only) |
+| `transcription-worker/Dockerfile.live` / `Dockerfile.full` | CUDA 12.8.1 + Python 3.12 images; full adds Nemotron-3 + ffmpeg and the three-model license NOTICE |
 | `speaker-id/src/speaker_id/routes.py` | `cosine_similarity()`, `compute_centroid()`, `match_centroid()`, and the service's single endpoint `POST /resolve` |
 | `speaker-id/src/speaker_id/embeddings.py` | ECAPA-TDNN `SpeakerEncoder` class |
 | `dashboard/src/api/client.ts` | API client (all `fetchApi` calls, oidc-client-ts integration) |
@@ -393,6 +400,7 @@ Schema changes are managed by [Alembic](https://alembic.sqlalchemy.org/) in `ser
 - `023_speakers_table.py` — Creates speakers table; voiceprints become 1-many per speaker (backfilled from distinct (user_id, name))
 - `032_recording_notes.py` — Adds `notes TEXT NULL` column to recordings
 - `033_photos.py` — Adds photos table for device photo uploads (deduped on (user_id, sha256); no recording FK — association is by `captured_at` time window at read time)
+- `034_refinalize_after.py` — Adds `refinalize_after` to sessions: late-arriving utterances attached to a finalized session schedule a debounced re-finalization (full jobs re-queue when due)
 
 **Running migrations:**
 
@@ -406,7 +414,7 @@ Schema changes are managed by [Alembic](https://alembic.sqlalchemy.org/) in `ser
 |-----------|---------|----------------|------------|
 | Server | Python 3.11+ | `uv` (preferred) / pip | hatchling |
 | Speaker ID | Python 3.11+ | `uv` / pip | hatchling |
-| Transcription worker | Python 3.11+ | `uv` / pip | WhisperX + CUDA Torch |
+| Transcription services | Python 3.12+ | `uv` / pip | NeMo (NVIDIA-NeMo/Speech git pin) + CUDA Torch |
 | Dashboard | Node.js 24+ | npm | Vite 5 |
 | Firmware-OTA | PlatformIO | pio lib | Arduino framework (2.x) |
 | Docker | Docker Compose v3.8 | — | Multi-stage builds |
@@ -418,7 +426,8 @@ Schema changes are managed by [Alembic](https://alembic.sqlalchemy.org/) in `ser
 - Dashboard has `package-lock.json` for reproducible npm installs; uses **shadcn/ui** (Base UI) components with Tailwind CSS 3
 - Docker images use CUDA runtime for GPU services; dashboard uses `node:24-alpine` → `nginx:alpine`
 - GPU services require NVIDIA runtime with CUDA
-- Transcription worker: **`ASR_COMPUTE_TYPE=int8`** is **required on 16 GiB GPU cards** (RTX 4060/5070, RTX 5060 Ti); at float16 the WhisperX ASR load alone overflows the card once Ollama shares it. int8 quantizes only the Whisper encoder — wav2vec2 alignment and pyannote diarization stay fp32 — for a ~3.5 GiB loaded-model floor. Full-session jobs push torch's caching allocator to a ~12 GiB high-water mark, so the worker calls `release_gpu_cache()` after every job (returns workspace blocks to the driver without unloading models), and both GPU services set `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` to curb fragmentation growth. Do not remove the post-job release: speaker-id hit repeated CUDA OOM against the retained peak on 2026-09-09 before it existed.
+- Transcription services: the WhisperX-era `ASR_COMPUTE_TYPE=int8` constraint is gone — the NeMo stack's residency (Parakeet fp16 ~1.3 GB per service, + Nemotron-3 ~0.4 GB in full) fits the 16 GiB card alongside speaker-id and the host Ollama. Both GPU transcription services and speaker-id set `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` to curb fragmentation growth, and the full service calls `release_gpu_cache()` after every job (returns workspace blocks to the driver without unloading models). Do not remove the post-job release: speaker-id hit repeated CUDA OOM against the retained peak on 2026-09-09 before it existed.
+- NeMo pin: **no PyPI `nemo-toolkit` wheel loads both models** (3.0.0 rejects Nemotron-3's RoPE transformer encoder; 2.4.0 lacks `TransformerEncoder` entirely — verified 2026-12-04). Both load only on the `NVIDIA-NeMo/Speech` git build pinned at `7cf9190a1a6471c4dd1696e80b9755eb2c17a303` (`nemo-toolkit[asr] @ git+...`); requires Python ≥ 3.12 and torch ≥ 2.7.0.
 - SSL certs are generated at compose level (command overrides), not baked into Dockerfiles
 
 ## Testing & QA
@@ -453,12 +462,12 @@ A failed build produces `conclusion: failure` for that component's job in `ci.ym
 
 ### Test counts
 
-Total: **~533 tests** across 6 components (220 server + 8 diarization + 19 speaker-id + 35 transcription-worker + 139 dashboard + 112 firmware-ota).
+Total: **~593 tests** across 5 components (222 server + 19 speaker-id + 101 transcription-worker + 139 dashboard + 112 firmware-ota).
 
 ### Python test framework
 
 - **pytest** with `pytest-asyncio` (`asyncio_mode = "auto"`)
-- **Coverage**: `pytest-cov` — server at 93%, diarization at 93%, speaker-id at 95%
+- **Coverage**: `pytest-cov` — server at 93%, speaker-id at 95%
 - Tests run per-component in isolated venvs: `cd server && .venv/bin/python -m pytest tests/ -q`
 
 ### Dashboard test framework
@@ -480,7 +489,7 @@ Total: **~533 tests** across 6 components (220 server + 8 diarization + 19 speak
 | Route endpoints | 10+ routes | FastAPI `TestClient` + `dependency_overrides` |
 | Dashboard components | 7 components | `vi.mock` API client, `render` + `screen` queries |
 | API client | 8 methods | `vi.stubGlobal('fetch')` with mock responses |
-| ML pipeline | 3 functions | `sys.modules` mocking for pyannote/torch/speechbrain |
+| Transcription services | 101 tests | Injected fake NeMo models (lazy imports); deterministic unit tests for word→speaker join, turn assembly, S1-mini guard/fallback, WS guards, JobResult shape |
 | Firmware-OTA | 112 tests | Native Unity tests with full ESP32/FreeRTOS mock layer |
 
 ### Key testing patterns
@@ -518,7 +527,7 @@ Before merging any change:
 0. **Build**: Run the component's `build.sh` (or `pio test -e test` for firmware) — this catches lint errors, format drift, pip-audit CVEs, and test failures before they reach CI. Never commit if `build.sh` reports any failures.
 1. **Lint**: `ruff check src/ tests/` passes on all Python services (0 errors)
 2. **Type check**: `npx tsc --noEmit` passes on dashboard (0 errors)
-3. **Tests**: All ~439 tests pass across all 6 components
+3. **Tests**: All ~593 tests pass across all 5 components
 4. **No regressions**: Existing functionality not broken
 
 Python services use these ruff rules (in `pyproject.toml`):
@@ -543,16 +552,15 @@ Dashboard uses `strict: true` in `tsconfig.json`. No `: any` allowed — use `un
 
 ## Build Scripts
 
-Each component has a `build.sh` that runs its full verification pipeline. The top-level `build.sh` runs all of them. Python-service scripts (`server/build.sh`, `diarization/build.sh`, `speaker-id/build.sh`) bootstrap a `.venv` with `uv venv .venv && uv pip install -e ".[dev]"` if missing, then run ruff + pytest against it.
+Each component has a `build.sh` that runs its full verification pipeline. The top-level `build.sh` runs all of them. Python-service scripts (`server/build.sh`, `speaker-id/build.sh`, `transcription-worker/build.sh`) bootstrap a `.venv` with `uv venv .venv && uv pip install -e ".[dev]"` if missing, then run ruff + pytest against it.
 
 | Script | Steps |
 |--------|-------|
 | `build.sh` | Runs all component builds, reports pass/fail |
-| `server/build.sh` | venv bootstrap (uv) → ruff lint → pytest (220 tests) |
-| `diarization/build.sh` | venv bootstrap (uv) → ruff lint → pytest (8 tests) |
+| `server/build.sh` | venv bootstrap (uv) → ruff lint → pytest (222 tests) |
 | `speaker-id/build.sh` | venv bootstrap (uv) → ruff lint → pytest (19 tests) |
 | `dashboard/build.sh` | tsc type check → vite build → vitest (119 tests) → bundle size |
-| `transcription-worker/build.sh` | venv bootstrap (uv) → ruff lint → py_compile → pytest (35 tests) |
+| `transcription-worker/build.sh` | venv bootstrap (uv) → py_compile → ruff lint → format check → pip-audit → pytest (101 tests) |
 
 **Run everything:**
 
@@ -568,11 +576,10 @@ GitHub Actions runs the verification and publishing pipeline on every PR and on 
 
 ### Workflow files (`.github/workflows/`)
 
-- `ci.yml` — **PR only** trigger (`opened` / `synchronize` / `reopened`). Runs `detect-changes` (a `dorny/paths-filter@v3` job — safe on PR events) plus a matrix of `server`, `diarization`, `speaker-id`, `transcription-worker`, `dashboard`, `firmware` component jobs and a `security` job (CodeQL `init`/`analyze` for python,javascript + `npm audit --omit=dev --audit-level=critical` on the dashboard). The `ci-config` filter (`.github/workflows/**`, `AGENTS.md`, `README.md`) is OR'd into every downstream gate so a CI-file edit re-validates everything.
+- `ci.yml` — **PR only** trigger (`opened` / `synchronize` / `reopened`). Runs `detect-changes` (a `dorny/paths-filter@v3` job — safe on PR events) plus a matrix of `server`, `speaker-id`, `transcription-worker`, `dashboard`, `firmware` component jobs and a `security` job (CodeQL `init`/`analyze` for python,javascript + `npm audit --omit=dev --audit-level=critical` on the dashboard). The `ci-config` filter (`.github/workflows/**`, `AGENTS.md`, `README.md`) is OR'd into every downstream gate so a CI-file edit re-validates everything.
   ```
   detect-changes               (dorny/paths-filter@v3)
   ├── server
-  ├── diarization
   ├── speaker-id
   ├── transcription-worker
   ├── dashboard
@@ -587,17 +594,17 @@ GitHub Actions runs the verification and publishing pipeline on every PR and on 
     3. `retag-latest` — `needs: publish`; pulls the `:main-${short_sha}` image emitted by `publish.outputs.image-tag`, retags as `:latest`, and pushes.
   The `retag-latest` step lives in the same workflow so the `:latest` write is synchronized with this service's actual `:main-${short_sha}` push. Each service workflow owns its OWN `:latest` write using its OWN publish output, so even if all four service workflows race on a multi-service merge, each pushes the image it just built (last-writer-wins on `:latest`, but every writer pushed its own just-built image, so convergence is always coherent).
 - `main-speaker-id.yml` — main-branch gate for the speaker-id image. Same `test → publish → retag-latest` shape as `main-server.yml`, gated on `speaker-id/**` paths; pushes `lifelog-speaker-id:main-${short_sha}` then retags `:latest`.
-- `main-transcription-worker.yml` — main-branch gate for the transcription-worker image. Same shape, gated on `transcription-worker/**` paths; pushes `lifelog-transcription-worker:main-${short_sha}` then retags `:latest`.
+- `main-transcription-worker.yml` — main-branch gate for the two transcription images. Same path gate (`transcription-worker/**`). One `test` job, then `publish-live`/`publish-full` build `Dockerfile.live`/`Dockerfile.full` and push `ghcr.io/<owner>/lifelog-transcription-live:main-${short_sha}` and `...-full:main-${short_sha}` (each emitting its own `image-tag`), then `retag-latest-live`/`retag-latest-full` retag each from their own publish output — the same synchronized-`:latest` contract as the single-service workflows, applied per image.
 - `main-dashboard.yml` — main-branch gate for the dashboard image. Same shape, gated on `dashboard/**` paths; pushes `lifelog-dashboard:main-${short_sha}` then retags `:latest`.
 - `main-firmware.yml` — main-branch gate for firmware-ota. Same path-filter shape, gated on `firmware-ota/**` paths. Two in-tree jobs:
     1. `test` — `uses: ./.github/workflows/pr-check.yml` with `component: firmware` (runs `pio test -e test`).
     2. `build` — `needs: test`; runs `pio run -e xiao_esp32s3`, generates `SHA256SUMS`, and uploads `firmware.bin` + `bootloader.bin` + `partitions.bin` + `SHA256SUMS` as a 90-day Actions artifact named `firmware-main-${sha}`. PR builds intentionally don't get artifacts — the firmware production compile is a post-merge job only.
   **Not a container** — firmware is shipped via `release.yml` (no docker image, no `:latest`); per-merge CI artifacts are inspection-only and don't count as a release.
-- `containers.yml` — release-only tag-push workflow. Trigger: `on.push.tags: ['v[0-9]*.[0-9]*']` (matches `vX.Y[.Z][-rcN]`). On a `vX.Y[.Z]` tag push, pulls `:latest` for each of the four services and retags as `:X.Y.Z` and `<sha>` (plus `:rc-N` if the tag carries an `-rcN` suffix), then pushes. No rebuild — the merge-contract image set (`:main-${sha}` written by each `main-<service>.yml`) is the source of truth via `:latest`. Does NOT touch `:latest`. Older prefixes `containers-v*` and `firmware-v*` are deprecated; only `v*` is honored by this workflow going forward.
+- `containers.yml` — release-only tag-push workflow. Trigger: `on.push.tags: ['v[0-9]*.[0-9]*']` (matches `vX.Y[.Z][-rcN]`). On a `vX.Y[.Z]` tag push, pulls `:latest` for each of the five service images (server, speaker-id, transcription-live, transcription-full, dashboard) and retags as `:X.Y.Z` and `<sha>` (plus `:rc-N` if the tag carries an `-rcN` suffix), then pushes. No rebuild — the merge-contract image set (`:main-${sha}` written by each `main-<service>.yml`) is the source of truth via `:latest`. Does NOT touch `:latest`. Older prefixes `containers-v*` and `firmware-v*` are deprecated; only `v*` is honored by this workflow going forward.
 - `release.yml` — paired with `containers.yml`: same trigger tag, same `vX.Y[.Z][-rcN]` shape, fires the GitHub Release half of the same release contract. Preferred path: locate the `firmware-main-<sha>` artifact uploaded by `main-firmware.yml` via the Actions REST API (`actions/github-script@v8` + `curl` against `archive_download_url`) and unzip into `.pio-artifacts/`; if the artifact is absent or expired (90-day retention), fall back to `pio run -e xiao_esp32s3` and re-upload. Either way, `softprops/action-gh-release@v2` attaches `firmware.bin`, `bootloader.bin`, `partitions.bin`, and `SHA256SUMS` to the GitHub Release named after the tag (`contents: write` permission, plus `actions: read` for the artifact lookup). Two workflows, one trigger, single release artifact set.
 
 
-Partial-build verification: a PR touching only `server/` shows `detect-changes` plus the `server` and `security` jobs (because server source is Python and CodeQL/npm-audit run on PRs touching Python or `dashboard/`). Dashboard / firmware / diarization / speaker-id / transcription-worker nodes are skipped via the output gate. The `ci-config` filter short-circuits this: a PR touching only `.github/workflows/**`, `AGENTS.md`, or `README.md` runs every job in the matrix — that's intentional, since a path-filter or workflow change should not go unverified. On push to main, the same path rules apply via workflow-level `on.push.paths` filters, so a fingerprint-edit-only merge (e.g., `AGENTS.md`) only triggers `main-{server,speaker-id,transcription-worker,dashboard,firmware}.yml` (each carries `.github/workflows/**` and `AGENTS.md` in its gate list). A pure-docs push fires the five component workflows because `.github/workflows/**` is in every paths list; this is deliberate — a workflow/AGENTS change must re-validate every merge contract.
+Partial-build verification: a PR touching only `server/` shows `detect-changes` plus the `server` and `security` jobs (because server source is Python and CodeQL/npm-audit run on PRs touching Python or `dashboard/`). Dashboard / firmware / speaker-id / transcription-worker nodes are skipped via the output gate. The `ci-config` filter short-circuits this: a PR touching only `.github/workflows/**`, `AGENTS.md`, or `README.md` runs every job in the matrix — that's intentional, since a path-filter or workflow change should not go unverified. On push to main, the same path rules apply via workflow-level `on.push.paths` filters, so a fingerprint-edit-only merge (e.g., `AGENTS.md`) only triggers `main-{server,speaker-id,transcription-worker,dashboard,firmware}.yml` (each carries `.github/workflows/**` and `AGENTS.md` in its gate list). A pure-docs push fires the five component workflows because `.github/workflows/**` is in every paths list; this is deliberate — a workflow/AGENTS change must re-validate every merge contract.
 
 Local validation: `actionlint .github/workflows/*.yml` runs against `.github/actionlint.yaml` (currently a no-op; workflow syntax is straightforward and actionlint's bundled grammar lags GitHub's).
 

@@ -1,23 +1,45 @@
 [project]
 name = "lifelog-transcription-worker"
-version = "1.0.0"
-description = "Standalone WhisperX transcription worker for LifeLog"
-requires-python = ">=3.11"
+version = "2.0.0"
+description = "Standalone NeMo transcription services (live WS + full batch) for LifeLog"
+requires-python = ">=3.12"
 dependencies = [
+    # Single pin constant for the NeMo stack: both the live (Parakeet) and
+    # full (Parakeet + Nemotron-3 diarization) services must load their
+    # models from this one version. NO PyPI nemo-toolkit wheel loads both
+    # models (verified 2026-12-04 with error evidence): 3.0.0 fails
+    # Nemotron-3 (`self_attention_model='rope' not supported`), 2.4.0 fails
+    # it (no `nemo.collections.asr.modules.TransformerEncoder`). Speech git
+    # main @ 7cf9190a1a6471c4dd1696e80b9755eb2c17a303 loads BOTH on CPU —
+    # Nemotron-3's card's "NeMo Framework v3.0" refers to this repo, not the
+    # PyPI wheel. Bump only after verifying that one version loads both.
+    "nemo-toolkit[asr] @ git+https://github.com/NVIDIA-NeMo/Speech@7cf9190a1a6471c4dd1696e80b9755eb2c17a303",
+    "torch>=2.7.0",
+    # Mirrors the pinned Speech repo's own torch wheel-index mapping (minus
+    # its cu12/cu13 extras, which we don't use): without it, uv refuses to
+    # resolve because NeMo's embedded [tool.uv.sources] sends torch to the
+    # pytorch-cpu index outside linux/macOS while ours comes from PyPI.
+    # On linux this resolves torch from PyPI; the containers instead
+    # pre-install the cu128 wheel, which pip keeps because >=2.7.0 is met.
+    "soundfile>=0.12.0",
+    "httpx>=0.25.0",
     "fastapi>=0.104.0",
     # fastapi 0.165.x telemetry calls otel get_logger positionally; otel 1.46.0
     # made it keyword-only -> TypeError at request time. Drop when fixed upstream.
     "opentelemetry-api>=1.44.0,<1.46.0",
     "uvicorn[standard]>=0.24.0",
-    "httpx>=0.25.0",
     "numpy>=1.24.0",
-    "soundfile>=0.12.0",
-    "whisperx>=3.3.0",
-    "transformers>=5.5.0",
-    "torch>=2.10.0",
-    "torchaudio>=2.10.0",
     "pydantic-settings>=2.1.0",
     "structlog>=24.0.0",
+    # Transitive-via-NeMo floors resolving pip-audit CVEs (2026-12-04):
+    "aiohttp>=3.14.4",     # PYSEC-2026-4365/4366/4368/4369
+    "certifi>=2026.10.18",
+    "filelock>=4.2.1",     # CVE-2026-112907..112940
+    "msgpack>=1.2.3",      # CVE-2026-114613
+    "nltk>=3.10.4",        # CVE-2026-126295..126304
+    "pillow>=13.0.0",      # CVE-2026-128066
+    "semver>=3.1.3",       # CVE-2026-140095
+    "setuptools>=84.1.0",  # GHSA-xmj3-9gf7-h52w
 ]
 [project.optional-dependencies]
 dev = [
@@ -27,16 +49,29 @@ dev = [
     "pip-audit>=2.7.0",
 ]
 
+[tool.uv.sources]
+torch = [
+  { index = "pypi", marker = "sys_platform == 'linux' or sys_platform == 'darwin'" },
+  { index = "pytorch-cpu", marker = "sys_platform != 'linux' and sys_platform != 'darwin'" },
+]
 
+[[tool.uv.index]]
+name = "pypi"
+url = "https://pypi.org/simple"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
 
 [tool.ruff]
-target-version = "py311"
+target-version = "py312"
 
 [tool.ruff.lint]
 # Anti-pattern guards tolerate:
-#  * broad excepts inside the safe-load wrapper (pickle.UnpicklingError
-#    can wrap unrelated errors; we re-raise selectively based on
-#    candidate-path trust).
+#  * broad excepts around model calls and the S1-mini request (any failure
+#    there must degrade to raw text, not kill the job).
 #  * try-except-continue where import-time configurability is best-effort.
 ignore = ["BLE001", "S110", "S112"]
 
@@ -44,9 +79,17 @@ ignore = ["BLE001", "S110", "S112"]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.metadata]
+# The NeMo pin is a direct git+https reference; hatchling refuses PEP 508
+# direct references in project.dependencies without this.
+allow-direct-references = true
+
 [tool.hatch.build.targets.wheel]
 # Source files live at the project root (not under src/<pkg>). Pick
 # them up explicitly so hatchling doesn't refuse to ship a wheel;
 # keep tests and CI helpers out of the wheel payload.
 packages = ["."]
-exclude = ["test_*.py", "build.sh", ".venv*", "build", "dist", "Dockerfile"]
+exclude = ["test_*.py", "build.sh", ".venv*", "build", "dist", "Dockerfile*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"

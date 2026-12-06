@@ -2,14 +2,14 @@ name: Component build
 
 # Reusable workflow called by main.yml's matrix to build a single component.
 # Drives ./build.sh (Python services), pio test (firmware), or npm ci+test+tsc
-# (dashboard). Caller passes `component: server | diarization | speaker-id |
+# (dashboard). Caller passes `component: server | speaker-id |
 # transcription-worker | dashboard | firmware`.
 
 on:
   workflow_call:
     inputs:
       component:
-        description: 'Component to build: server, diarization, speaker-id, transcription-worker, dashboard, or firmware'
+        description: 'Component to build: server, speaker-id, transcription-worker, dashboard, or firmware'
         required: true
         type: string
 
@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # --- Python service component (server, diarization, speaker-id, transcription-worker) ---
+      # --- Python service component (server, speaker-id, transcription-worker) ---
       - name: Set up Python
         if: inputs.component != 'dashboard' && inputs.component != 'firmware'
         uses: actions/setup-python@v6

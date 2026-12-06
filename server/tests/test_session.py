@@ -214,29 +214,6 @@ class TestSessionCRUD:
         assert result == ["f1.opus", "f2.opus"]
 
     @pytest.mark.asyncio
-    async def test_join_sessions(self, mock_conn):
-        from lifelog.database import join_sessions
-
-        pool = _make_mock_pool(mock_conn)
-
-        with patch("lifelog.database.pool", pool):
-            await join_sessions([1, 2, 3], keep_id=1)
-
-        assert mock_conn.execute.await_count == 3  # UPDATE, UPDATE, DELETE
-
-    @pytest.mark.asyncio
-    async def test_join_sessions_noop(self, mock_conn):
-        from lifelog.database import join_sessions
-
-        pool = _make_mock_pool(mock_conn)
-
-        with patch("lifelog.database.pool", pool):
-            await join_sessions([1], keep_id=1)
-
-        # No calls — only session is the kept one
-        mock_conn.execute.assert_not_awaited()
-
-    @pytest.mark.asyncio
     async def test_get_sessions_for_reprocessing(self, mock_conn):
         from lifelog.database import get_sessions_for_reprocessing
 
@@ -465,6 +442,67 @@ class TestHourlyReprocessing:
         )
 
     @pytest.mark.asyncio
+    async def test_finalize_offline_session_all_jobs_failed(self):
+        """Terminal-failure finalize closes the session instead of crashing."""
+        from lifelog.worker import _finalize_offline_session
+
+        failed = {
+            "job_type": "full",
+            "status": "failed",
+            "window_start": datetime(2025, 1, 1, 10, 0, 0),
+            "result": {},
+        }
+        with patch("lifelog.worker.db") as mock_db:
+            mock_db.get_transcription_jobs = AsyncMock(return_value=[failed])
+            mock_db.update_session_utterances_transcript_by_session = AsyncMock()
+            mock_db.mark_session_processed = AsyncMock()
+            await _finalize_offline_session({"id": 5})
+
+        mock_db.update_session_utterances_transcript_by_session.assert_not_awaited()
+        mock_db.mark_session_processed.assert_awaited_once_with(5)
+
+    @pytest.mark.asyncio
+    async def test_finalize_offline_session_writes_done_transcripts(self):
+        """Done jobs' segments land in session_utterances with chunk offsets."""
+        from lifelog.worker import _finalize_offline_session
+
+        done_first = {
+            "job_type": "full",
+            "status": "done",
+            "window_start": datetime(2025, 1, 1, 10, 0, 0),
+            "result": {"segments": []},
+        }
+        done = {
+            "job_type": "full",
+            "status": "done",
+            "window_start": datetime(2025, 1, 1, 10, 0, 30),
+            "result": {
+                "segments": [
+                    {
+                        "start": 0.0,
+                        "end": 1.0,
+                        "text": "hello",
+                        "words": [{"start": 0.0, "end": 0.5, "word": "hello"}],
+                    }
+                ]
+            },
+        }
+        with patch("lifelog.worker.db") as mock_db:
+            mock_db.get_transcription_jobs = AsyncMock(return_value=[done_first, done])
+            mock_db.update_session_utterances_transcript_by_session = AsyncMock()
+            mock_db.mark_session_processed = AsyncMock()
+            await _finalize_offline_session({"id": 6})
+
+        segments = (
+            mock_db.update_session_utterances_transcript_by_session.await_args.args[1][
+                "segments"
+            ]
+        )
+        assert segments[0]["start"] == 30.0
+        assert segments[0]["words"][0]["start"] == 30.0
+        mock_db.mark_session_processed.assert_awaited_once_with(6)
+
+    @pytest.mark.asyncio
     async def test_reprocess_session_no_utterances(self):
         """Hourly reprocess marks an empty session processed."""
         from lifelog.worker import _reprocess_session
@@ -476,7 +514,7 @@ class TestHourlyReprocessing:
             mock_db.mark_session_processed.assert_awaited_once_with(1)
 
     @pytest.mark.asyncio
-    async def test_process_utterance_queues_quick_job(self):
+    async def test_process_utterance_submits_to_instant_queue(self):
         from lifelog.worker import process_utterance
 
         timestamp = datetime(2025, 1, 1, 10)
@@ -501,43 +539,22 @@ class TestHourlyReprocessing:
             ),
             patch("lifelog.worker.delete_utterance_chunks", new_callable=AsyncMock),
             patch("lifelog.worker.complete_utterance", new_callable=AsyncMock),
+            patch("lifelog.worker._submit_to_session_queue") as mock_submit,
             patch("lifelog.worker.db") as mock_db,
-            patch("lifelog.worker.instant_open_session"),
-            patch("lifelog.worker.instant_uses_fallback"),
-            patch("lifelog.worker.instant_mark_fallback"),
         ):
             mock_db.get_utterance_queue_entry = AsyncMock(
                 return_value={"created_at": timestamp}
             )
             mock_db.get_active_session = AsyncMock(return_value=None)
+            mock_db.get_session_containing_time = AsyncMock(return_value=None)
             mock_db.create_session = AsyncMock(return_value=7)
             mock_db.append_session_utterance = AsyncMock()
             mock_db.get_user_settings = AsyncMock(return_value={"language": "auto"})
             await process_utterance(1, 9)
         mock_db.create_session.assert_awaited_once_with(1, timestamp)
-
-    @pytest.mark.asyncio
-    async def test_apply_quick_transcript_updates_utterance(self):
-        from lifelog.worker import _apply_quick_transcripts
-
-        with patch("lifelog.worker.db") as mock_db:
-            mock_db.get_completed_quick_jobs = AsyncMock(
-                return_value=[
-                    {
-                        "id": 4,
-                        "session_id": 1,
-                        "chunk_index": 9,
-                        "result": {"segments": [{"text": "hello"}]},
-                    }
-                ]
-            )
-            mock_db.update_session_utterance_transcript = AsyncMock()
-            mock_db.mark_quick_job_applied = AsyncMock()
-            await _apply_quick_transcripts()
-        mock_db.update_session_utterance_transcript.assert_awaited_once_with(
-            1, 9, {"segments": [{"text": "hello"}]}
-        )
-        mock_db.mark_quick_job_applied.assert_awaited_once_with(4)
+        mock_submit.assert_called_once()
+        assert mock_submit.call_args.kwargs["session_id"] == 7
+        assert mock_submit.call_args.kwargs["utterance_id"] == 9
 
     @pytest.mark.asyncio
     async def test_finalize_completed_session_persists_encrypted_segments(self):
@@ -882,108 +899,272 @@ class TestPartitionSegments:
         assert _partition_segments([]) == []
 
 
-class TestInactivityTimeout:
-    """Tests for 5-minute inactivity timeout that ends sessions after last transcribed speech."""
+class TestLateArrivalContainment:
+    """Late-arrival containment: attach to a finalized session + debounced re-finalization."""
 
     @pytest.mark.asyncio
-    async def test_apply_quick_transcripts_ends_session_on_inactivity(self):
-        """When last text-bearing utterance is > 5 min ago, session is ended after quick job is applied."""
-        from lifelog.worker import _apply_quick_transcripts
+    async def test_late_utterance_attaches_to_containing_session(self):
+        """When no session is active, an utterance inside a finalized window attaches there."""
+        from lifelog.config import settings
+        from lifelog.worker import process_utterance
 
-        session_id = 7
-        job_id = 42
-        utterance_id = 99
-        # Job with result covering the utterance
-        job = {
-            "id": job_id,
-            "session_id": session_id,
-            "chunk_index": 0,
-            "status": "done",
-            "job_type": "quick",
-            "result": {
-                "session_id": session_id,
-                "utterance_ids": [utterance_id],
-                "segments": [
-                    {
-                        "start": 0.0,
-                        "end": 1.0,
-                        "text": "hello world",
-                        "speaker": "SPEAKER_00",
-                    }
-                ],
-            },
-        }
-        utterances = [
-            {
-                "utterance_id": utterance_id,
-                "created_at": datetime(2025, 6, 1, 10, 29, 0, tzinfo=UTC),
-            }
-        ]
-        with patch("lifelog.worker.db") as mock_db:
-            mock_db.get_completed_quick_jobs = AsyncMock(return_value=[job])
-            mock_db.get_session_all_utterances = AsyncMock(return_value=utterances)
-            mock_db.update_session_utterance_transcript = AsyncMock()
-            # Simulate: last text-bearing utterance is > 5 min ago → check returns True
-            mock_db.check_and_end_inactive_session = AsyncMock(return_value=True)
-            mock_db.mark_quick_job_applied = AsyncMock()
-            await _apply_quick_transcripts()
-
-        # check_and_end_inactive_session was called
-        mock_db.check_and_end_inactive_session.assert_awaited_once_with(session_id)
-        # end_session was called (check returned True), so reprocess was called
-        mock_db.mark_quick_job_applied.assert_awaited_once_with(job_id)
-
-    @pytest.mark.asyncio
-    async def test_apply_quick_transcripts_does_not_end_session_when_active(self):
-        """When last text-bearing utterance is < 5 min ago, session continues normally."""
-        from lifelog.worker import _apply_quick_transcripts
-
-        session_id = 7
-        job_id = 42
-        utterance_id = 99
-        job = {
-            "id": job_id,
-            "session_id": session_id,
-            "chunk_index": 0,
-            "status": "done",
-            "job_type": "quick",
-            "result": {
-                "session_id": session_id,
-                "utterance_ids": [utterance_id],
-                "segments": [
-                    {
-                        "start": 0.0,
-                        "end": 1.0,
-                        "text": "hello world",
-                        "speaker": "SPEAKER_00",
-                    }
-                ],
-            },
-        }
-        utterances = [
-            {
-                "utterance_id": utterance_id,
-                "created_at": datetime(2025, 6, 1, 10, 29, 0, tzinfo=UTC),
-            }
-        ]
+        timestamp = datetime(2025, 1, 1, 10)
         with (
+            patch(
+                "lifelog.worker.claim_utterance",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
+            patch(
+                "lifelog.worker.get_utterance_chunks",
+                new_callable=AsyncMock,
+                return_value=[{"audio_bytes": b"opus"}],
+            ),
+            patch(
+                "lifelog.worker.get_user_secret",
+                new_callable=AsyncMock,
+                return_value={"encryption_secret": "s", "key_salt": b"salt"},
+            ),
+            patch(
+                "lifelog.worker.audio_crypto.encrypt_audio", return_value="audio.enc"
+            ),
+            patch("lifelog.worker.delete_utterance_chunks", new_callable=AsyncMock),
+            patch(
+                "lifelog.worker.complete_utterance", new_callable=AsyncMock
+            ) as mock_complete,
+            patch("lifelog.worker._submit_to_session_queue") as mock_submit,
+            patch("lifelog.worker.db") as mock_db,
+        ):
+            mock_db.get_utterance_queue_entry = AsyncMock(
+                return_value={"created_at": timestamp}
+            )
+            mock_db.get_active_session = AsyncMock(return_value=None)
+            mock_db.get_session_containing_time = AsyncMock(
+                return_value={
+                    "id": 3,
+                    "user_id": 1,
+                    "started_at": timestamp - timedelta(minutes=30),
+                    "ended_at": timestamp,
+                    "status": "processed",
+                }
+            )
+            mock_db.append_session_utterance = AsyncMock()
+            mock_db.schedule_session_refinalize = AsyncMock()
+
+            await process_utterance(1, 9)
+
+        mock_db.create_session.assert_not_called()
+        mock_db.append_session_utterance.assert_awaited_once()
+        args = mock_db.append_session_utterance.await_args.args
+        assert args[0] == 3
+        assert args[1] == 9
+        assert args[2] == "audio.enc"
+        assert args[3] == {}
+        assert (
+            mock_db.append_session_utterance.await_args.kwargs["utterance_timestamp"]
+            == timestamp
+        )
+        # Debounced re-finalization scheduled ~LATE_ARRIVAL_DEBOUNCE_MINUTES out
+        due_args = mock_db.schedule_session_refinalize.await_args.args
+        assert due_args[0] == 3
+        now = datetime.now(UTC).replace(tzinfo=None)
+        expected = now + timedelta(minutes=settings.late_arrival_debounce_minutes)
+        assert abs((due_args[1] - expected).total_seconds()) < 5
+        mock_complete.assert_awaited_once_with(1, 9, None)
+        mock_submit.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_late_utterance_outside_windows_creates_new_session(self):
+        """A genuinely new time range still creates a new session."""
+        from lifelog.worker import process_utterance
+
+        timestamp = datetime(2025, 1, 1, 10)
+        with (
+            patch(
+                "lifelog.worker.claim_utterance",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
+            patch(
+                "lifelog.worker.get_utterance_chunks",
+                new_callable=AsyncMock,
+                return_value=[{"audio_bytes": b"opus"}],
+            ),
+            patch(
+                "lifelog.worker.get_user_secret",
+                new_callable=AsyncMock,
+                return_value={"encryption_secret": "s", "key_salt": b"salt"},
+            ),
+            patch(
+                "lifelog.worker.audio_crypto.encrypt_audio", return_value="audio.enc"
+            ),
+            patch("lifelog.worker.delete_utterance_chunks", new_callable=AsyncMock),
+            patch("lifelog.worker.complete_utterance", new_callable=AsyncMock),
+            patch("lifelog.worker._submit_to_session_queue") as mock_submit,
+            patch("lifelog.worker.db") as mock_db,
+        ):
+            mock_db.get_utterance_queue_entry = AsyncMock(
+                return_value={"created_at": timestamp}
+            )
+            mock_db.get_active_session = AsyncMock(return_value=None)
+            mock_db.get_session_containing_time = AsyncMock(return_value=None)
+            mock_db.create_session = AsyncMock(return_value=7)
+            mock_db.append_session_utterance = AsyncMock()
+            mock_db.schedule_session_refinalize = AsyncMock()
+            mock_db.get_user_settings = AsyncMock(return_value={"language": "auto"})
+
+            await process_utterance(1, 9)
+
+        mock_db.create_session.assert_awaited_once_with(1, timestamp)
+        mock_db.schedule_session_refinalize.assert_not_called()
+        mock_submit.assert_called_once()
+        assert mock_submit.call_args.kwargs["session_id"] == 7
+
+    @pytest.mark.asyncio
+    async def test_gap_close_utterance_attaches_to_earlier_session(self):
+        """A gap-closing utterance inside a finalized window attaches instead of splitting."""
+        from lifelog.worker import process_utterance
+
+        timestamp = datetime(2025, 1, 1, 10)
+        with (
+            patch(
+                "lifelog.worker.claim_utterance",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
+            patch(
+                "lifelog.worker.get_utterance_chunks",
+                new_callable=AsyncMock,
+                return_value=[{"audio_bytes": b"opus"}],
+            ),
+            patch(
+                "lifelog.worker.get_user_secret",
+                new_callable=AsyncMock,
+                return_value={"encryption_secret": "s", "key_salt": b"salt"},
+            ),
+            patch(
+                "lifelog.worker.audio_crypto.encrypt_audio", return_value="audio.enc"
+            ),
+            patch("lifelog.worker.delete_utterance_chunks", new_callable=AsyncMock),
+            patch("lifelog.worker.complete_utterance", new_callable=AsyncMock),
+            patch("lifelog.worker._submit_to_session_queue") as mock_submit,
             patch("lifelog.worker.db") as mock_db,
             patch(
                 "lifelog.worker._reprocess_session", new_callable=AsyncMock
             ) as mock_reprocess,
         ):
-            mock_db.get_completed_quick_jobs = AsyncMock(return_value=[job])
-            mock_db.get_session_all_utterances = AsyncMock(return_value=utterances)
-            mock_db.update_session_utterance_transcript = AsyncMock()
-            # Session is still active (last text was recent)
-            mock_db.check_and_end_inactive_session = AsyncMock(return_value=False)
-            mock_db.mark_quick_job_applied = AsyncMock()
+            mock_db.get_utterance_queue_entry = AsyncMock(
+                return_value={"created_at": timestamp}
+            )
+            mock_db.get_active_session = AsyncMock(
+                return_value={
+                    "id": 9,
+                    "user_id": 1,
+                    "started_at": timestamp - timedelta(minutes=40),
+                    "status": "active",
+                }
+            )
+            mock_db.get_last_utterance_time = AsyncMock(
+                return_value=timestamp - timedelta(minutes=10)
+            )
+            mock_db.get_session_containing_time = AsyncMock(
+                return_value={
+                    "id": 3,
+                    "user_id": 1,
+                    "started_at": timestamp - timedelta(minutes=90),
+                    "ended_at": timestamp - timedelta(minutes=45),
+                    "status": "processed",
+                }
+            )
+            mock_db.append_session_utterance = AsyncMock()
+            mock_db.schedule_session_refinalize = AsyncMock()
 
-            await _apply_quick_transcripts()
+            await process_utterance(1, 9)
 
-        # check_and_end_inactive_session was called but returned False
-        mock_db.check_and_end_inactive_session.assert_awaited_once_with(session_id)
-        # reprocess was NOT called
+        # The active session is left untouched and the utterance goes to session 3
+        mock_db.end_session.assert_not_called()
+        mock_db.create_session.assert_not_called()
         mock_reprocess.assert_not_called()
-        # mark_quick_job_applied was still called
-        mock_db.mark_quick_job_applied.assert_awaited_once_with(job_id)
+        assert mock_db.append_session_utterance.await_args.args[0] == 3
+        assert mock_db.schedule_session_refinalize.await_args.args[0] == 3
+        mock_submit.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_gap_close_outside_windows_ends_active_and_creates_new(self):
+        """A gap-closing utterance that matches no earlier session starts a new one."""
+        from lifelog.worker import process_utterance
+
+        timestamp = datetime(2025, 1, 1, 10)
+        with (
+            patch(
+                "lifelog.worker.claim_utterance",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
+            patch(
+                "lifelog.worker.get_utterance_chunks",
+                new_callable=AsyncMock,
+                return_value=[{"audio_bytes": b"opus"}],
+            ),
+            patch(
+                "lifelog.worker.get_user_secret",
+                new_callable=AsyncMock,
+                return_value={"encryption_secret": "s", "key_salt": b"salt"},
+            ),
+            patch(
+                "lifelog.worker.audio_crypto.encrypt_audio", return_value="audio.enc"
+            ),
+            patch("lifelog.worker.delete_utterance_chunks", new_callable=AsyncMock),
+            patch("lifelog.worker.complete_utterance", new_callable=AsyncMock),
+            patch("lifelog.worker._submit_to_session_queue") as mock_submit,
+            patch("lifelog.worker.db") as mock_db,
+            patch(
+                "lifelog.worker._reprocess_session", new_callable=AsyncMock
+            ) as mock_reprocess,
+        ):
+            mock_db.get_utterance_queue_entry = AsyncMock(
+                return_value={"created_at": timestamp}
+            )
+            mock_db.get_active_session = AsyncMock(
+                return_value={
+                    "id": 9,
+                    "user_id": 1,
+                    "started_at": timestamp - timedelta(minutes=40),
+                    "status": "active",
+                }
+            )
+            mock_db.get_last_utterance_time = AsyncMock(
+                return_value=timestamp - timedelta(minutes=10)
+            )
+            mock_db.get_session_containing_time = AsyncMock(return_value=None)
+            mock_db.end_session = AsyncMock()
+            mock_db.create_session = AsyncMock(return_value=11)
+            mock_db.append_session_utterance = AsyncMock()
+            mock_db.schedule_session_refinalize = AsyncMock()
+            mock_db.get_user_settings = AsyncMock(return_value={"language": "auto"})
+
+            await process_utterance(1, 9)
+
+        mock_db.end_session.assert_awaited_once_with(9)
+        mock_reprocess.assert_awaited_once()
+        mock_db.create_session.assert_awaited_once_with(1, timestamp)
+        assert mock_submit.call_args.kwargs["session_id"] == 11
+        mock_db.schedule_session_refinalize.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_refinalize_due_resets_session_for_reprocessing(self):
+        """The hourly loop resets sessions whose refinalize debounce has expired."""
+        from lifelog.worker import _reprocess_due_sessions
+
+        with patch("lifelog.worker.db") as mock_db:
+            mock_db.get_sessions_for_reprocessing = AsyncMock(return_value=[])
+            mock_db.get_sessions_due_for_refinalize = AsyncMock(
+                return_value=[
+                    {"id": 7, "user_id": 1, "started_at": datetime(2025, 1, 1, 10)}
+                ]
+            )
+            mock_db.reset_session_for_reprocessing = AsyncMock()
+
+            await _reprocess_due_sessions()
+
+        mock_db.reset_session_for_reprocessing.assert_awaited_once_with(7)

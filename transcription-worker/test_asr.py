@@ -1,0 +1,118 @@
+"""Parakeet call shape, timestamp extraction, and the segment fallback."""
+
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import numpy as np
+import pytest
+
+import asr as asr_mod
+from asr import transcribe_words
+
+
+@pytest.fixture(autouse=True)
+def _fake_chunking(monkeypatch):
+    """Stand in for NeMo's ChunkingConfig — NeMo itself is never imported."""
+    monkeypatch.setattr(
+        asr_mod,
+        "_chunking_config",
+        lambda: SimpleNamespace(
+            chunk_size=asr_mod.CHUNK_SIZE_S, context_size=asr_mod.CONTEXT_SIZE_S
+        ),
+    )
+
+
+class _FakeHypothesis(SimpleNamespace):
+    pass
+
+
+def _fake_asr(timestamp):
+    model = MagicMock()
+    model.transcribe.return_value = [
+        _FakeHypothesis(timestamp=timestamp, text="hello world")
+    ]
+    return model
+
+
+def test_transcribe_uses_planned_chunking_and_single_pass():
+    model = _fake_asr({"word": [], "segment": []})
+    transcribe_words(model, np.zeros(16, dtype=np.float32))
+    kwargs = model.transcribe.call_args.kwargs
+    audio_list = model.transcribe.call_args.args[0]
+    assert isinstance(audio_list, list) and len(audio_list) == 1
+    assert kwargs["batch_size"] == 1
+    assert kwargs["timestamps"] is True
+    chunking = kwargs["chunking"]
+    assert chunking.chunk_size == 30.0
+    assert chunking.context_size == 2.0
+
+
+def test_word_and_segment_extraction_absolute_seconds():
+    """Words/segments come back in seconds from the start of the audio array
+    (NeMo applies chunk offsets itself — see asr.py docstring)."""
+    model = _fake_asr(
+        {
+            "word": [
+                {"word": "hello", "start": 0.02, "end": 0.4},
+                {"word": "world", "start": 0.5, "end": 0.9},
+            ],
+            "segment": [
+                {"segment": "hello world", "start": 0.02, "end": 0.9},
+            ],
+        }
+    )
+    result = transcribe_words(model, [0.0] * 16)
+    assert result["words"] == [
+        {"word": "hello", "start": 0.02, "end": 0.4},
+        {"word": "world", "start": 0.5, "end": 0.9},
+    ]
+    assert result["segments"] == [
+        {"start": 0.02, "end": 0.9, "text": "hello world"},
+    ]
+    assert result["language"] == "auto"
+
+
+def test_language_recorded_not_forced():
+    """``language`` is recorded for parity with the job payload but never
+    passed to the model: Parakeet v3 auto-detects and cannot be forced."""
+    model = _fake_asr({"word": [], "segment": []})
+    result = transcribe_words(model, [0.0] * 16, language="en")
+    assert result["language"] == "en"
+    assert "language" not in model.transcribe.call_args.kwargs
+
+
+def test_segment_fallback_spans_all_words():
+    model = _fake_asr(
+        {
+            "word": [
+                {"word": "hi", "start": 0.0, "end": 0.3},
+                {"word": "there", "start": 0.4, "end": 0.8},
+            ],
+            "segment": [],
+        }
+    )
+    result = transcribe_words(model, [0.0] * 16)
+    assert result["segments"] == [
+        {"start": 0.0, "end": 0.8, "text": "hi there"},
+    ]
+
+
+def test_empty_hypothesis_yields_empty_words_and_segments():
+    model = _fake_asr({"word": [], "segment": []})
+    result = transcribe_words(model, [0.0] * 16)
+    assert result["words"] == []
+    assert result["segments"] == []
+
+
+def test_normalizes_strips_words_and_skips_empty():
+    model = _fake_asr(
+        {
+            "word": [
+                {"word": "  hi  ", "start": 0.0, "end": 0.3},
+                {"word": "   ", "start": 0.3, "end": 0.4},
+            ],
+            "segment": [],
+        }
+    )
+    result = transcribe_words(model, [0.0] * 16)
+    assert result["words"] == [{"word": "hi", "start": 0.0, "end": 0.3}]
