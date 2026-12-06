@@ -988,14 +988,20 @@ async def _reidentify_recording(user: dict, recording: dict) -> None:
         return min(non_overlap, MIN_ENROLLMENT_AUDIO_SECONDS)
 
     def _enroll_eligible(audio_items: list[dict]) -> bool:
-        """Enrollment needs at least one long-enough non-overlap segment."""
-        return any(
-            not item.get("overlap_with")
-            and (
+        """Enrollment needs >=30s of pooled non-overlap speech per channel.
+
+        Device VAD fragments speech into short utterances; the quality bar is
+        the *pooled* non-overlap duration of the diarization channel across the
+        conversation, not a single contiguous segment (maintainer decision,
+        #166 follow-up: diarization channel identity is the accumulation key).
+        """
+        return (
+            sum(
                 float(item.get("end", 0)) - float(item.get("start", 0))
-                >= MIN_ENROLLMENT_AUDIO_SECONDS
+                for item in audio_items
+                if not item.get("overlap_with")
             )
-            for item in audio_items
+            >= MIN_ENROLLMENT_AUDIO_SECONDS
         )
 
     async def _resolve_group(
@@ -1006,23 +1012,26 @@ async def _reidentify_recording(user: dict, recording: dict) -> None:
     ) -> bool:
         """Resolve one group against the voiceprint store (#162 contract).
 
-        Eligible groups (a >=30s non-overlap segment) send ONLY that audio
-        with enroll_eligible=True — match, absorb, and enroll all operate on
-        enrollment-quality audio. Non-eligible groups send the full group with
-        enroll_eligible=False: they can match, but never enter the VP
+        Eligible groups (>=30s pooled non-overlap speech on the channel) send
+        ALL their non-overlap audio with enroll_eligible=True — the service
+        embeds each chunk and averages them, so the enrolled/absorbed centroid
+        pools the whole conversation's clean speech for that diarization
+        channel. Non-eligible groups send the full group (overlap included)
+        with enroll_eligible=False: they can match, but never enter the VP
         (maintainer policy — clips below the minimums don't touch the
         centroid).
         """
-        eligible = [
-            item
-            for item in audio_items
-            if not item.get("overlap_with")
-            and (
-                float(item.get("end", 0)) - float(item.get("start", 0))
-                >= MIN_ENROLLMENT_AUDIO_SECONDS
-            )
-        ]
-        send_items = eligible if eligible else audio_items
+        non_overlap = [item for item in audio_items if not item.get("overlap_with")]
+        pooled = sum(
+            float(item.get("end", 0)) - float(item.get("start", 0))
+            for item in non_overlap
+        )
+        if pooled >= MIN_ENROLLMENT_AUDIO_SECONDS:
+            send_items = non_overlap
+            enroll_eligible = True
+        else:
+            send_items = audio_items
+            enroll_eligible = False
         audios = _decrypt_group(send_items, user)
         if not audios:
             return False
@@ -1031,7 +1040,7 @@ async def _reidentify_recording(user: dict, recording: dict) -> None:
                 user_id=user["id"],
                 audio_b64=[base64.b64encode(a).decode("ascii") for a in audios],
                 weight=_group_weight(send_items),
-                enroll_eligible=bool(eligible),
+                enroll_eligible=enroll_eligible,
             )
             if result.get("matched") or result.get("created"):
                 labels[key] = {
@@ -1045,7 +1054,7 @@ async def _reidentify_recording(user: dict, recording: dict) -> None:
                     audio_count=len(audios),
                     matched=result["matched"],
                     created=result["created"],
-                    eligible=bool(eligible),
+                    eligible=enroll_eligible,
                     speaker_id=result["speaker_id"],
                     speaker_name=result["name"],
                     similarity=result.get("similarity"),

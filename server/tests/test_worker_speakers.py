@@ -292,3 +292,93 @@ def test_persist_partition_segments_drops_short_segments():
     assert len(persisted) == 1
     assert persisted[0]["end"] == 8.5
     assert persisted[0]["speaker"] == "SPEAKER_01"
+
+
+def _seg(spk, start, end, overlap=False, fname="seg.enc"):
+    item = {
+        "speaker": spk,
+        "start": start,
+        "end": end,
+        "text": "speech",
+        "audio_filename": fname,
+    }
+    if overlap:
+        item["overlap_with"] = ["SPEAKER_01"]
+    return item
+
+
+@pytest.mark.asyncio
+async def test_enrollment_pools_short_vad_segments():
+    """VAD-fragmented speech pools per channel: 15x2s non-overlap segments on one
+    diarization channel are enrollment-eligible (#166 pooled-bar decision)."""
+    from lifelog.worker import _reidentify_recording
+
+    recording = {
+        "id": 10,
+        "speaker_segments": [
+            _seg("SPEAKER_00", start=i * 4, end=i * 4 + 2.0) for i in range(15)
+        ],
+    }
+    result = {
+        "matched": False,
+        "created": True,
+        "speaker_id": 42,
+        "name": "Sam Stone",
+        "similarity": None,
+    }
+
+    with (
+        patch("lifelog.worker.db") as mock_db,
+        patch("lifelog.worker.audio_crypto.decrypt_audio", return_value=b"audio"),
+        patch(
+            "lifelog.pipeline.speaker_client.resolve_speaker", new_callable=AsyncMock
+        ) as mock_resolve,
+    ):
+        mock_db.update_recording_speaker_data = AsyncMock()
+        mock_resolve.return_value = result
+        await _reidentify_recording(USER, recording)
+
+    mock_resolve.assert_awaited_once()
+    request = mock_resolve.await_args.kwargs
+    assert request["enroll_eligible"] is True
+    assert request["weight"] == 30.0  # pooled 30s, capped
+    assert len(request["audio_b64"]) == 15  # ALL non-overlap segments sent
+    (updated,) = mock_db.update_recording_speaker_data.call_args.args[1:2]
+    assert updated[0]["speaker_id"] == 42
+
+
+@pytest.mark.asyncio
+async def test_enrollment_bar_stays_at_30s_pooled():
+    """Short segments pooling below 30s stay non-eligible: full group, match-only."""
+    from lifelog.worker import _reidentify_recording
+
+    recording = {
+        "id": 10,
+        "speaker_segments": [
+            _seg("SPEAKER_00", start=i * 4, end=i * 4 + 2.0) for i in range(10)
+        ],  # pooled 20s < 30s
+    }
+    result = {
+        "matched": True,
+        "created": False,
+        "speaker_id": 7,
+        "name": "Alice Ashford",
+        "similarity": 0.9,
+    }
+
+    with (
+        patch("lifelog.worker.db") as mock_db,
+        patch("lifelog.worker.audio_crypto.decrypt_audio", return_value=b"audio"),
+        patch(
+            "lifelog.pipeline.speaker_client.resolve_speaker", new_callable=AsyncMock
+        ) as mock_resolve,
+    ):
+        mock_db.update_recording_speaker_data = AsyncMock()
+        mock_resolve.return_value = result
+        await _reidentify_recording(USER, recording)
+
+    mock_resolve.assert_awaited_once()
+    request = mock_resolve.await_args.kwargs
+    assert request["enroll_eligible"] is False
+    assert request["weight"] == 20.0  # pooled weight, uncapped (below the bar)
+    assert len(request["audio_b64"]) == 10
