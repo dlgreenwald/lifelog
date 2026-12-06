@@ -139,16 +139,18 @@ async def resolve_speaker(data: dict):
         result = {"matched": False, "created": False}
 
     duration = time.monotonic() - start
+    # stdlib logging: kwargs belong to structlog (server-side) — use %-args here
     logger.info(
-        "resolve_complete",
-        user_id=user_id,
-        embedding_chunks=len(encoded_audios),
-        weight=weight,
-        matched=result["matched"],
-        created=result["created"],
-        speaker_id=result.get("speaker_id"),
-        similarity=result.get("similarity"),
-        duration=round(duration, 3),
+        "resolve_complete user_id=%s chunks=%s weight=%s matched=%s created=%s "
+        "speaker_id=%s similarity=%s duration=%.3f",
+        user_id,
+        len(encoded_audios),
+        weight,
+        result["matched"],
+        result["created"],
+        result.get("speaker_id"),
+        result.get("similarity"),
+        duration,
     )
     return result
 
