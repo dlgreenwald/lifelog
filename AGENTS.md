@@ -523,6 +523,10 @@ Every code change MUST be followed by running the relevant test suite before yie
 - **Dashboard**: `cd dashboard && npx vitest run`
 - **Firmware-OTA**: `cd firmware-ota && pio test -e test`
 
+**Bug fixes ship with a reproducing test** (adopted 2026-12-06 from PR #171): write the test that reproduces the found bug and verify it FAILS before the fix and PASSES after — before pushing. Watch for level-gated logging paths (pytest's default WARNING level hides bugs that only fire at INFO).
+
+**Pre-merge smoke test of the built artifact** (adopted 2026-12-06): for changes whose behavior the test suite cannot fully cover (service contracts, runtime-only paths), smoke-test the built container via `docker compose exec` before declaring a PR merge-ready — not after it deploys. The #170 resolve_complete kwargs bug shipped because the smoke test ran post-merge.
+
 ### Pre-commit checklist (code complete)
 
 Before merging any change:
