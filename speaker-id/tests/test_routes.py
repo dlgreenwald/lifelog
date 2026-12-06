@@ -508,6 +508,7 @@ def test_resolve_succeeds_after_resolve_complete_log(caplog):
     caplog.at_level(INFO) is required: pytest's default WARNING level gates the
     buggy logger.info call *before* kwargs validation, hiding the bug."""
     import logging
+
     with (
         caplog.at_level(logging.INFO, logger="speaker_id.routes"),
         patch(
