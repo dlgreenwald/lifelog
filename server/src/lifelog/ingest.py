@@ -37,17 +37,17 @@ def _parse_timestamp(value) -> str:
 
 
 def _speaker_names_from_recording(recording: dict) -> list[str]:
-    """Extract distinct speaker names from a recording's speakers JSONB list."""
-    speakers = recording.get("speakers") or []
-    if isinstance(speakers, str):
+    """Extract distinct speaker names from a recording's speaker_segments JSONB list (#121)."""
+    segments = recording.get("speaker_segments") or []
+    if isinstance(segments, str):
         try:
-            speakers = json.loads(speakers)
+            segments = json.loads(segments)
         except (json.JSONDecodeError, ValueError):
             return []
     names = []
-    for s in speakers:
+    for s in segments:
         if isinstance(s, dict):
-            name = s.get("name") or ""
+            name = s.get("speaker") or s.get("name") or ""
         else:
             name = str(s) if s else ""
         if name and name not in names:

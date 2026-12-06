@@ -110,33 +110,6 @@ async def create_user(
 
 
 # Recording operations
-async def save_recording(
-    user_id: int,
-    transcript: dict,
-    named_segments: list,
-    result: dict,
-    audio_filename: str,
-) -> int:
-    async with pool.acquire() as conn:
-        row = await conn.fetchrow(
-            """
-            INSERT INTO recordings (user_id, timestamp, transcript, speakers,
-                summary, todos, calendar, notes, conversation_changes, audio_filename)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-            RETURNING id
-        """,
-            user_id,
-            datetime.now(UTC).replace(tzinfo=None),
-            transcript,
-            named_segments,
-            result["summary"],
-            result["todos"],
-            result["calendar"],
-            result["notes"],
-            result.get("conversation_changes", []),
-            audio_filename,
-        )
-        return row["id"]
 
 
 async def save_offline_recording(
@@ -202,15 +175,20 @@ async def get_recordings_by_date(
     date_obj = _date.fromisoformat(date)
     async with pool.acquire() as conn:
         if category is not None:
+            # "not_meaningful" acts as the catch-all "Other" filter: anything
+            # outside the meaningful categories (work/personal), so the filter
+            # agrees with the DayView orange styling by construction (#88).
             rows = await conn.fetch(
                 """
                 SELECT id, timestamp, summary, title, long_summary, todos, calendar, notes,
-                       speakers, category, session_id, partition_index,
+                       speaker_segments, category, session_id, partition_index,
                        audio_range_start, audio_range_end
                 FROM recordings
                 WHERE user_id = $1
                   AND DATE(timestamp AT TIME ZONE 'UTC' AT TIME ZONE $3) = $2
-                  AND category = $4
+                  AND (($4 = 'not_meaningful'
+                        AND (category IS NULL OR category NOT IN ('work', 'personal')))
+                   OR ($4 <> 'not_meaningful' AND category = $4))
                 ORDER BY timestamp DESC
             """,
                 user_id,
@@ -222,7 +200,7 @@ async def get_recordings_by_date(
             rows = await conn.fetch(
                 """
                 SELECT id, timestamp, summary, title, long_summary, todos, calendar, notes,
-                       speakers, category, session_id, partition_index,
+                       speaker_segments, category, session_id, partition_index,
                        audio_range_start, audio_range_end
                 FROM recordings
                 WHERE user_id = $1
@@ -427,14 +405,10 @@ async def get_unknown_speakers(user_id: int) -> list[dict]:
     async with pool.acquire() as conn:
         rows = await conn.fetch(
             """
-            SELECT id, timestamp, speakers, audio_filename, speaker_segments
+            SELECT id, timestamp, audio_filename, speaker_segments
             FROM recordings
             WHERE user_id = $1 AND (
                 EXISTS (SELECT 1 FROM jsonb_array_elements(
-                    CASE WHEN jsonb_typeof(speakers) = 'array'
-                         THEN speakers ELSE '[]'::jsonb END) e
-                    WHERE e->>'name' = 'Unknown' OR e->>'name' LIKE 'SPEAKER_%')
-                OR EXISTS (SELECT 1 FROM jsonb_array_elements(
                     CASE WHEN jsonb_typeof(speaker_segments::jsonb) = 'array'
                          THEN speaker_segments::jsonb ELSE '[]'::jsonb END) e
                     WHERE e->>'speaker' = 'Unknown'
@@ -446,10 +420,10 @@ async def get_unknown_speakers(user_id: int) -> list[dict]:
 
 
 async def get_all_recordings_with_speakers(user_id: int) -> list[dict]:
-    """Get all recordings with their speakers column for a user."""
+    """Get all recordings with their speaker segments for a user (#121: speaker_segments is canonical)."""
     async with pool.acquire() as conn:
         rows = await conn.fetch(
-            "SELECT id, speakers FROM recordings WHERE user_id = $1",
+            "SELECT id, speaker_segments FROM recordings WHERE user_id = $1",
             user_id,
         )
         return [dict(row) for row in rows]
@@ -527,11 +501,6 @@ async def rename_speaker(user_id: int, speaker_id: int, new_name: str) -> bool:
         await conn.execute(
             """
                 UPDATE recordings SET
-                  speakers = (SELECT COALESCE(jsonb_agg(
-                      CASE WHEN elem->>'name' = $2 THEN jsonb_set(elem, '{name}', $3::jsonb)
-                           ELSE elem END), '[]'::jsonb)
-                    FROM jsonb_array_elements(CASE WHEN jsonb_typeof(speakers) = 'array'
-                         THEN speakers ELSE '[]'::jsonb END) elem),
                   speaker_segments = (SELECT COALESCE(jsonb_agg(
                       CASE WHEN elem->>'speaker' = $2 THEN jsonb_set(elem, '{speaker}', $3::jsonb)
                            ELSE elem END), '[]'::jsonb)
@@ -579,13 +548,6 @@ async def merge_speakers(user_id: int, source_id: int, target_id: int) -> bool:
         await conn.execute(
             """
                 UPDATE recordings SET
-                  speakers = (SELECT COALESCE(jsonb_agg(
-                      CASE WHEN elem->>'name' = $2 THEN jsonb_set(
-                           jsonb_set(elem, '{name}', $3::jsonb),
-                           '{speaker_id}', $4::text::jsonb)
-                           ELSE elem END), '[]'::jsonb)
-                    FROM jsonb_array_elements(CASE WHEN jsonb_typeof(speakers) = 'array'
-                         THEN speakers ELSE '[]'::jsonb END) elem),
                   speaker_segments = (SELECT COALESCE(jsonb_agg(
                       CASE WHEN elem->>'speaker' = $2 THEN jsonb_set(
                            jsonb_set(elem, '{speaker}', $3::jsonb),
@@ -632,13 +594,6 @@ async def delete_speaker(user_id: int, speaker_id: int) -> bool:
         await conn.execute(
             """
                 UPDATE recordings SET
-                  speakers = (SELECT COALESCE(jsonb_agg(
-                      CASE WHEN elem->>'name' = $2 THEN jsonb_set(
-                           elem, '{name}',
-                           to_jsonb(COALESCE(nullif(elem->>'raw_speaker', ''), elem->>'name'))) - 'speaker_id'
-                           ELSE elem END), '[]'::jsonb)
-                    FROM jsonb_array_elements(CASE WHEN jsonb_typeof(speakers) = 'array'
-                         THEN speakers ELSE '[]'::jsonb END) elem),
                   speaker_segments = (SELECT COALESCE(jsonb_agg(
                       CASE WHEN elem->>'speaker' = $2 THEN jsonb_set(
                            elem, '{speaker}',
@@ -970,18 +925,17 @@ async def delete_utterance_chunks(user_id: int, utterance_id: int):
 
 
 async def update_recording_speaker_data(
-    recording_id: int, speakers: list, speaker_segments: list
+    recording_id: int, speaker_segments: list
 ) -> None:
-    """Update speaker labels and encrypted segment metadata together."""
+    """Update speaker labels and encrypted segment metadata (#121: speaker_segments is the single source of truth)."""
     async with pool.acquire() as conn:
         await conn.execute(
             """
             UPDATE recordings
-            SET speakers = $2, speaker_segments = $3::jsonb
+            SET speaker_segments = $2::jsonb
             WHERE id = $1
             """,
             recording_id,
-            speakers,
             speaker_segments,
         )
 
@@ -1193,6 +1147,31 @@ async def get_offline_sessions_for_finalization() -> list[dict]:
         return [dict(row) for row in rows]
 
 
+async def get_orphaned_offline_sessions() -> list[dict]:
+    """Offline sessions marked processed but with zero transcription jobs.
+
+    Recovery for the loss window in #64: ``mark_offline_session_processed``
+    commits before the session-processing task is spawned, so a server
+    restart in between leaves a processed session with no jobs — it would
+    otherwise never be finalized (finalize requires full jobs; the hourly
+    loop only selects status='ended').
+    """
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT id, user_id, started_at, ended_at, retry_count
+            FROM sessions s
+            WHERE status = 'processed' AND offline = true
+              AND processed_at IS NOT NULL AND session_processed_at IS NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM transcription_jobs j WHERE j.session_id = s.id
+              )
+            ORDER BY processed_at
+            """
+        )
+        return [dict(row) for row in rows]
+
+
 async def check_and_end_inactive_session(session_id: int) -> bool:
     """End session if last utterance with text is older than session_gap_minutes. Returns True if ended."""
     last_time = await get_last_utterance_with_text_time(session_id)
@@ -1302,11 +1281,27 @@ async def mark_session_processed(session_id: int):
         await conn.execute(
             """
             UPDATE sessions
-            SET status = 'processed', session_processed_at = NOW()
+            SET status = 'processed', session_processed_at = NOW(),
+                finalize_error_count = 0
             WHERE id = $1
             """,
             session_id,
         )
+
+
+async def increment_session_finalize_error(session_id: int) -> int:
+    """Count a finalize-time failure for the #64 backstop; return the new total."""
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """
+            UPDATE sessions
+            SET finalize_error_count = finalize_error_count + 1
+            WHERE id = $1
+            RETURNING finalize_error_count
+            """,
+            session_id,
+        )
+        return row["finalize_error_count"] if row else 0
 
 
 async def reset_session_for_reprocessing(session_id: int) -> bool:
@@ -1583,8 +1578,19 @@ async def get_transcription_jobs(session_id: int) -> list[dict]:
         return [dict(row) for row in rows]
 
 
-async def claim_transcription_job() -> dict | None:
-    """Atomically claim one pending transcription job."""
+async def claim_transcription_job(
+    stale_processing_minutes: int = 30,
+) -> dict | None:
+    """Atomically claim one claimable transcription job.
+
+    Claimable = ``pending``, or ``processing`` whose lease has expired
+    (``started_at`` older than ``stale_processing_minutes``). The lease
+    recovers rows orphaned by worker death between claim and completion
+    (crash, OOM, deploy recreate, lost complete/fail response) — issue #64.
+    Each lease reclaim counts as one failure attempt so a row that keeps
+    getting orphaned still reaches the terminal-failure path instead of
+    looping forever.
+    """
     async with pool.acquire() as conn, conn.transaction():
         row = await conn.fetchrow(
             """
@@ -1593,17 +1599,31 @@ async def claim_transcription_job() -> dict | None:
                    created_at, started_at, completed_at
             FROM transcription_jobs
             WHERE status = 'pending'
+               OR (status = 'processing'
+                   AND started_at < NOW() - make_interval(mins => $1))
             ORDER BY created_at, id
             FOR UPDATE SKIP LOCKED
             LIMIT 1
-            """
+            """,
+            stale_processing_minutes,
         )
         if not row:
             return None
-        await conn.execute(
-            "UPDATE transcription_jobs SET status = 'processing', started_at = NOW() WHERE id = $1",
-            row["id"],
-        )
+        if row["status"] == "processing":
+            await conn.execute(
+                """
+                UPDATE transcription_jobs
+                SET status = 'processing', started_at = NOW(),
+                    failed_count = failed_count + 1
+                WHERE id = $1
+                """,
+                row["id"],
+            )
+        else:
+            await conn.execute(
+                "UPDATE transcription_jobs SET status = 'processing', started_at = NOW() WHERE id = $1",
+                row["id"],
+            )
         claimed = dict(row)
         claimed["status"] = "processing"
         return claimed
@@ -1634,24 +1654,34 @@ async def update_job_stage(job_id: int, stage: str) -> None:
         )
 
 
-async def complete_transcription_job(job_id: int, result: dict) -> None:
-    """Persist a completed transcription result."""
+async def complete_transcription_job(job_id: int, result: dict) -> bool:
+    """Persist a completed transcription result.
+
+    Only transitions a ``processing`` job; returns False when the job is in
+    any other state so the route can decide idempotency (#64 Option B).
+    """
     async with pool.acquire() as conn:
-        await conn.execute(
+        status = await conn.execute(
             """
             UPDATE transcription_jobs
             SET result = $2::jsonb, status = 'done', stage = 'done', completed_at = NOW()
-            WHERE id = $1
+            WHERE id = $1 AND status = 'processing'
             """,
             job_id,
             result,
         )
+        return status.endswith("1")
 
 
-async def fail_transcription_job(job_id: int, error: str) -> None:
-    """Retry a failed job at most twice; leave the third failure terminal."""
+async def fail_transcription_job(job_id: int, error: str) -> bool:
+    """Retry a failed job at most twice; leave the third failure terminal.
+
+    Only valid from ``processing`` — a late duplicate fail for an already-done
+    job must not resurrect it (#64 Option B). Returns False when the job is
+    not in the processing state.
+    """
     async with pool.acquire() as conn:
-        await conn.execute(
+        status = await conn.execute(
             """
             UPDATE transcription_jobs
             SET failed_count = failed_count + 1,
@@ -1659,11 +1689,12 @@ async def fail_transcription_job(job_id: int, error: str) -> None:
                 status = CASE WHEN failed_count + 1 >= 3 THEN 'failed' ELSE 'pending' END,
                 stage = CASE WHEN failed_count + 1 >= 3 THEN 'failed' ELSE 'queued' END,
                 completed_at = CASE WHEN failed_count + 1 >= 3 THEN NOW() ELSE NULL END
-            WHERE id = $1
+            WHERE id = $1 AND status = 'processing'
             """,
             job_id,
             error,
         )
+        return status.endswith("1")
 
 
 async def update_session_utterances_transcript_by_session(
@@ -1702,7 +1733,6 @@ async def save_session_recording(
     user_id: int,
     session_id: int,
     transcript: dict,
-    speakers: list,
     result: dict,
     audio_filename: str,
     session_timestamp: datetime | None = None,
@@ -1756,16 +1786,15 @@ async def save_session_recording(
                 await conn.execute(
                     """
                     UPDATE recordings
-                    SET transcript = $1, speakers = $2, summary = $3, todos = $4::json,
-                        calendar = $5::json, notes = $6, conversation_changes = $7::json,
-                        audio_filename = $8, speaker_segments = $9::json, timestamp = $10,
-                        category = $11, partition_index = $18,
-                        audio_range_start = $13, audio_range_end = $14,
-                        created_at = $15, title = $16, long_summary = $17
-                    WHERE id = $12 AND partition_index = $18
+                    SET transcript = $1, summary = $2, todos = $3::json,
+                        calendar = $4::json, notes = $5, conversation_changes = $6::json,
+                        audio_filename = $7, speaker_segments = $8::json, timestamp = $9,
+                        category = $10, partition_index = $17,
+                        audio_range_start = $11, audio_range_end = $12,
+                        created_at = $13, title = $14, long_summary = $15
+                    WHERE id = $16 AND partition_index = $17
                     """,
                     transcript,
-                    speakers,
                     result.get("summary", ""),
                     result.get("todos", []),
                     result.get("calendar", []),
@@ -1790,16 +1819,15 @@ async def save_session_recording(
                 await conn.execute(
                     """
                     UPDATE recordings
-                    SET transcript = $1, speakers = $2, summary = $3, todos = $4::json,
-                        calendar = $5::json, notes = $6, conversation_changes = $7::json,
-                        audio_filename = $8, speaker_segments = $9::json,
-                        timestamp = NOW(), category = $10, partition_index = $17,
-                        audio_range_start = $12, audio_range_end = $13,
-                        created_at = $14, title = $15, long_summary = $16
-                    WHERE id = $11 AND partition_index = $17
+                    SET transcript = $1, summary = $2, todos = $3::json,
+                        calendar = $4::json, notes = $5, conversation_changes = $6::json,
+                        audio_filename = $7, speaker_segments = $8::json,
+                        timestamp = NOW(), category = $9, partition_index = $16,
+                        audio_range_start = $10, audio_range_end = $11,
+                        created_at = $12, title = $13, long_summary = $14
+                    WHERE id = $15 AND partition_index = $16
                     """,
                     transcript,
-                    speakers,
                     result.get("summary", ""),
                     result.get("todos", []),
                     result.get("calendar", []),
@@ -1824,12 +1852,12 @@ async def save_session_recording(
                 row = await conn.fetchrow(
                     """
                     INSERT INTO recordings
-                        (user_id, session_id, partition_index, timestamp, transcript, speakers,
+                        (user_id, session_id, partition_index, timestamp, transcript,
                          summary, todos, calendar, notes, conversation_changes,
                          audio_filename, speaker_segments, category,
                          audio_range_start, audio_range_end, created_at,
                          title, long_summary)
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::json, $14, $15, $16, $17, $18, $19)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::json, $13, $14, $15, $16, $17, $18)
                     RETURNING id
                     """,
                     user_id,
@@ -1837,7 +1865,6 @@ async def save_session_recording(
                     partition_index,
                     ts,
                     transcript,
-                    speakers,
                     result.get("summary", ""),
                     result.get("todos", []),
                     result.get("calendar", []),
@@ -1858,19 +1885,18 @@ async def save_session_recording(
                 row = await conn.fetchrow(
                     """
                     INSERT INTO recordings
-                        (user_id, session_id, partition_index, timestamp, transcript, speakers,
+                        (user_id, session_id, partition_index, timestamp, transcript,
                          summary, todos, calendar, notes, conversation_changes,
                          audio_filename, speaker_segments, category,
                          audio_range_start, audio_range_end, created_at,
                          title, long_summary)
-                    VALUES ($1, $2, $3, NOW(), $4, $5, $6, $7, $8, $9, $10, $11, $12::json, $13, $14, $15, $16, $17, $18)
+                    VALUES ($1, $2, $3, NOW(), $4, $5, $6, $7, $8, $9, $10, $11::json, $12, $13, $14, $15, $16, $17)
                     RETURNING id
                     """,
                     user_id,
                     session_id,
                     partition_index,
                     transcript,
-                    speakers,
                     result.get("summary", ""),
                     result.get("todos", []),
                     result.get("calendar", []),
@@ -1895,7 +1921,6 @@ async def save_partition_recording(
     session_id: int,
     partition_index: int,
     transcript: dict,
-    speakers: list,
     result: dict,
     audio_filename: str,
     stored_segments: list,
@@ -1917,18 +1942,17 @@ async def save_partition_recording(
         row = await conn.fetchrow(
             """
             INSERT INTO recordings
-                (user_id, session_id, partition_index, timestamp, transcript, speakers,
+                (user_id, session_id, partition_index, timestamp, transcript,
                  summary, todos, calendar, notes, conversation_changes,
                  audio_filename, speaker_segments, category,
                  audio_range_start, audio_range_end, title, long_summary)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::json, $14,
-                    $15, $16, $17, $18)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::json, $13,
+                    $14, $15, $16, $17)
             ON CONFLICT (session_id, partition_index)
                 WHERE session_id IS NOT NULL AND partition_index IS NOT NULL
                 DO UPDATE SET
                     timestamp = EXCLUDED.timestamp,
                     transcript = EXCLUDED.transcript,
-                    speakers = EXCLUDED.speakers,
                     summary = EXCLUDED.summary,
                     todos = EXCLUDED.todos,
                     calendar = EXCLUDED.calendar,
@@ -1948,7 +1972,6 @@ async def save_partition_recording(
             partition_index,
             partition_start,
             transcript,
-            speakers,
             result.get("summary", ""),
             result.get("todos", []),
             result.get("calendar", []),
@@ -1973,7 +1996,8 @@ async def get_sessions_for_reprocessing(user_id: int | None = None) -> list[dict
         if user_id is not None:
             rows = await conn.fetch(
                 """
-                SELECT s.id, s.user_id, s.started_at, s.ended_at, s.retry_count
+                SELECT s.id, s.user_id, s.started_at, s.ended_at, s.retry_count,
+                       s.finalize_error_count
                 FROM sessions s
                 WHERE s.status = 'ended'
                   AND s.user_id = $1
@@ -1992,7 +2016,8 @@ async def get_sessions_for_reprocessing(user_id: int | None = None) -> list[dict
         else:
             rows = await conn.fetch(
                 """
-                SELECT s.id, s.user_id, s.started_at, s.ended_at, s.retry_count
+                SELECT s.id, s.user_id, s.started_at, s.ended_at, s.retry_count,
+                       s.finalize_error_count
                 FROM sessions s
                 WHERE s.status = 'ended'
                   AND (

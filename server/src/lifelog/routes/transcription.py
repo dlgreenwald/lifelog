@@ -146,6 +146,15 @@ async def update_stage(job_id: int, body: StageUpdate):
 
 @router.post("/complete/{job_id}")
 async def complete_job(job_id: int, body: JobResult):
+    job = await db.get_transcription_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job.get("status") == "done":
+        # Idempotent re-complete (#64 Option B): a lost response after a
+        # committed complete is retried by the worker — treat as success.
+        return {"status": "ok", "idempotent": True}
+    if job.get("status") != "processing":
+        raise HTTPException(status_code=409, detail="Job is not processing")
     await db.complete_transcription_job(
         job_id,
         {
@@ -161,6 +170,12 @@ async def complete_job(job_id: int, body: JobResult):
 
 @router.post("/fail/{job_id}")
 async def fail_job(job_id: int, body: JobError):
+    job = await db.get_transcription_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job.get("status") != "processing":
+        # A stale fail for a done/failed job must not resurrect it (#64).
+        raise HTTPException(status_code=409, detail="Job is not processing")
     await db.fail_transcription_job(job_id, body.error)
     return {"status": "ok"}
 

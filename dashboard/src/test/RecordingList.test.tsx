@@ -11,9 +11,9 @@ const mockRecordings: Recording[] = [
     summary: 'Morning standup',
     title: null,
     long_summary: null,
-    speakers: [
-      { id: 0, name: 'Alice', start: 0, end: 5, text: 'Hi' },
-      { id: 1, name: 'Bob', start: 5, end: 10, text: 'Hello' },
+    speaker_segments: [
+      { speaker: 'Alice', start: 0, end: 5, text: 'Hi' },
+      { speaker: 'Bob', start: 5, end: 10, text: 'Hello' },
     ],
     todos: null,
     calendar: null,
@@ -28,7 +28,6 @@ const mockRecordings: Recording[] = [
     summary: null,
     title: null,
     long_summary: null,
-    speakers: null,
     todos: null,
     calendar: null,
     notes: null,
@@ -54,13 +53,13 @@ describe('RecordingList', () => {
     expect(screen.getByText('No summary')).toBeInTheDocument();
   });
 
-  it('shows speaker count when speakers exist', () => {
+  it('shows speaker count when speaker segments exist', () => {
     renderList();
 
     expect(screen.getByText('2 speaker(s)')).toBeInTheDocument();
   });
 
-  it('does not show speaker count for recordings without speakers', () => {
+  it('does not show speaker count for recordings without speaker segments', () => {
     renderList();
 
     const speakerCounts = screen.getAllByText(/speaker\(s\)/);

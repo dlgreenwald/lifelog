@@ -49,11 +49,10 @@ async def test_reidentify_matched_label_appends_voiceprint():
     mock_db.add_voiceprint.assert_awaited_once()
     speaker_id = mock_db.add_voiceprint.call_args.args[0]
     assert speaker_id == 7
-    speakers, updated = mock_db.update_recording_speaker_data.call_args.args[1:3]
-    assert speakers[0]["name"] == "Alice Ashford"
-    assert speakers[0]["speaker_id"] == 7
-    assert updated[0]["raw_speaker"] == "SPEAKER_00"
+    (updated,) = mock_db.update_recording_speaker_data.call_args.args[1:2]
     assert updated[0]["speaker"] == "Alice Ashford"
+    assert updated[0]["speaker_id"] == 7
+    assert updated[0]["raw_speaker"] == "SPEAKER_00"
 
 
 @pytest.mark.asyncio
@@ -95,9 +94,9 @@ async def test_reidentify_unmatched_label_creates_speaker():
     first, last = name.split(" ")
     assert first[0] == last[0]
     assert mock_db.add_voiceprint.call_args.args[0] == 42
-    speakers, updated = mock_db.update_recording_speaker_data.call_args.args[1:3]
-    assert speakers[0]["name"] == name
-    assert speakers[0]["speaker_id"] == 42
+    (updated,) = mock_db.update_recording_speaker_data.call_args.args[1:2]
+    assert updated[0]["speaker"] == name
+    assert updated[0]["speaker_id"] == 42
     assert updated[0]["raw_speaker"] == "SPEAKER_01"
 
 
@@ -129,8 +128,7 @@ async def test_reidentify_label_without_audio_left_raw():
         await _reidentify_recording(USER, recording)
 
     mock_resolve.assert_not_awaited()
-    speakers, updated = mock_db.update_recording_speaker_data.call_args.args[1:3]
-    assert speakers[0]["name"] == "SPEAKER_00"
+    (updated,) = mock_db.update_recording_speaker_data.call_args.args[1:2]
     assert updated[0]["speaker"] == "SPEAKER_00"
     assert updated[0]["raw_speaker"] == "SPEAKER_00"
 
@@ -176,7 +174,7 @@ async def test_reidentify_overlap_segment_skipped_for_enrollment():
     # Matched → voiceprint accumulated, no new speaker enrolled
     mock_db.add_voiceprint.assert_called_once()
     # Segment gets the matched speaker's name
-    _speakers, updated = mock_db.update_recording_speaker_data.call_args.args[1:3]
+    (updated,) = mock_db.update_recording_speaker_data.call_args.args[1:2]
     assert updated[0]["raw_speaker"] == "SPEAKER_00"
     assert updated[0]["speaker"] == "Alice Ashford"
     assert updated[0]["speaker_id"] == 7

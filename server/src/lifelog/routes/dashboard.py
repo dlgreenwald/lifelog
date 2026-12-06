@@ -575,8 +575,8 @@ async def get_all_speakers_route(user: dict = Depends(validate_oidc_token)):
         speaker["recording_id"] = None
         for rec in recordings:
             if any(
-                seg.get("name") == speaker["name"]
-                for seg in rec.get("speakers") or []
+                (seg.get("speaker") or seg.get("name")) == speaker["name"]
+                for seg in rec.get("speaker_segments") or []
                 if isinstance(seg, dict)
             ):
                 speaker["recording_id"] = rec["id"]
