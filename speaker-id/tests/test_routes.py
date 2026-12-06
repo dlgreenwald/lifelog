@@ -497,3 +497,37 @@ def test_resolve_non_oom_runtime_error_skips_without_retry():
         )
     assert response.status_code == 400
     assert embed.call_count == 1
+
+
+def test_resolve_succeeds_after_resolve_complete_log(caplog):
+    """Regression (#171): the resolve_complete log used structlog-style kwargs
+    with stdlib logging — every successful resolve 500'd at the final log line,
+    AFTER the store transaction committed, so the worker saw a 500 and dropped
+    every resolved label. Asserts the response is 200 end-to-end.
+
+    caplog.at_level(INFO) is required: pytest's default WARNING level gates the
+    buggy logger.info call *before* kwargs validation, hiding the bug."""
+    import logging
+
+    with (
+        caplog.at_level(logging.INFO, logger="speaker_id.routes"),
+        patch(
+            "speaker_id.routes.encoder.extract_embedding",
+            return_value=np.array([1.0, 0.0]),
+        ),
+        patch("speaker_id.routes.opus_to_wav", return_value=b"wav"),
+        _patch_route_store(
+            matched={"speaker_id": 7, "name": "Alice", "similarity": 0.95}
+        ),
+    ):
+        response = _resolve_client().post(
+            "/resolve",
+            json={
+                "user_id": 1,
+                "audio_b64": [base64.b64encode(b"fake-opus").decode()],
+                "weight": 30.0,
+                "enroll_eligible": True,
+            },
+        )
+    assert response.status_code == 200
+    assert response.json()["matched"] is True
