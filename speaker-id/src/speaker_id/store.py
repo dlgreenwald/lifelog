@@ -260,9 +260,6 @@ class VoiceprintStore:
 store = VoiceprintStore()
 
 
-store = VoiceprintStore()
-
-
 def _cosine(a: list[float], b: list[float]) -> float:
     dot = sum(x * y for x, y in zip(a, b))
     na = math.sqrt(sum(x * x for x in a))
