@@ -6,12 +6,19 @@ GET  /api/v1/search/facets   — distinct facet values for filter dropdowns
 POST /api/v1/search/reindex  — trigger a full re-index for the authenticated user
 """
 
+import re
+
 import structlog
 from fastapi import APIRouter, Depends, Query
 
 from lifelog import ingest
 from lifelog import search as search_module
 from lifelog.auth import validate_oidc_token
+
+# Raw Meilisearch hits fetched per query before conversation dedup + slicing.
+# Effectively the whole corpus for a personal life-log (observed: real queries
+# return ~24 hits); deeper results would be rank-100+ noise anyway.
+SEARCH_FETCH_WINDOW = 100
 
 logger = structlog.get_logger()
 
@@ -36,11 +43,33 @@ async def search_route(
 
     Results are deduplicated by conversation_id — multiple hits from the same
     recording (e.g. transcript + summary both match) are merged into a single
-    result with all _matchesPosition combined. Ranking reflects total match
-    count across all kinds.
+    result with all _matchesPosition combined.
 
-    Typo tolerance is always active (minWordSizeForTypos: default=4, prefix=2).
+    Ordering: conversations rank by their best Meilisearch hit position
+    (words → typo → proximity → attribute → exactness), tie-broken on
+    content-term match counts; conversations containing the full query as a
+    contiguous phrase float above the rest. `_totalMatches` is a display
+    badge only.
+
+    Pagination: a fixed window of raw hits is fetched from Meilisearch,
+    deduplicated, and sliced — `offset`/`limit` address the deduplicated
+    conversation list, so a conversation never repeats across pages. A query
+    consisting entirely of stop words returns zero hits (`allStopWords` flag
+    set) rather than dumping the corpus.
     """
+    if not search_module.content_terms(q):
+        # Every term is a stop word — an empty Meili query means "browse all",
+        # which is not a search result. Return nothing + flag for the UI.
+        return {
+            "hits": [],
+            "total": 0,
+            "limit": limit,
+            "offset": offset,
+            "processingTimeMs": 0,
+            "query": q,
+            "allStopWords": True,
+        }
+
     result = search_module.search(
         q=q,
         user_id=user["id"],
@@ -50,19 +79,23 @@ async def search_route(
         date_from=date_from,
         date_to=date_to,
         participants=participants,
-        # Fetch more so consolidation doesn't leave holes in paginated results
-        limit=min(limit * 4, 400),
-        offset=offset,
+        # Fixed fetch window: deduplicated on the full head of the result set,
+        # then sliced for pagination (issue #158).
+        limit=SEARCH_FETCH_WINDOW,
+        offset=0,
     )
 
-    hits = _consolidate_by_conversation(result["hits"])
+    hits = _consolidate_by_conversation(
+        result["hits"], phrase=q.strip().strip('"').strip("'")
+    )
     return {
-        "hits": hits,
-        "total": result.get("estimatedTotalHits", 0),
+        "hits": hits[offset : offset + limit],
+        "total": len(hits),
         "limit": limit,
         "offset": offset,
         "processingTimeMs": result["processingTimeMs"],
         "query": q,
+        "allStopWords": False,
     }
 
 
@@ -71,6 +104,60 @@ def _count_matches(matches: dict | None) -> int:
     if not matches:
         return 0
     return sum(len(v) for v in matches.values())
+
+
+# Field of each doc kind that the phrase check runs against.
+_PHRASE_FIELD = {
+    "transcript": "text",
+    "summary": "summary",
+    "notes": "notes",
+    "decision": "decision",
+    "todo": "todo",
+}
+
+
+def _phrase_spans(value: str, phrase: str) -> list[tuple[int, int]]:
+    """Match spans of `phrase` in `value`: case-insensitive, whitespace-
+    flexible (any run of whitespace between words), plain substring
+    semantics. Empty when the phrase doesn't occur."""
+    words = phrase.split()
+    if not words:
+        return []
+    pattern = r"\s+".join(re.escape(w) for w in words)
+    return [(m.start(), m.end()) for m in re.finditer(pattern, value, re.IGNORECASE)]
+
+
+def _contains_phrase(hit: dict, phrase: str | None) -> bool:
+    """Does the hit's own raw field contain the phrase? (Definitionally
+    aligned with _inject_phrase_spans — same spans, bonus == highlight.)"""
+    if not phrase:
+        return False
+    field = _PHRASE_FIELD.get(hit.get("kind", ""), "text")
+    value = str(hit.get(field) or "")
+    return bool(_phrase_spans(value, phrase))
+
+
+def _inject_phrase_spans(docs: list[dict], phrase: str | None) -> None:
+    """Add the phrase's character spans to each doc's `_matchesPosition`.
+
+    Meilisearch does not emit match positions for phrase queries (and
+    highlights unquoted phrases only word-by-word, stop words removed), so
+    we compute the contiguous span ourselves. The frontend merges these
+    ranges with Meili's per-word ranges into a single contiguous highlight.
+    """
+    if not phrase:
+        return
+    for doc in docs:
+        field = _PHRASE_FIELD.get(doc.get("kind", ""), "text")
+        value = str(doc.get(field) or "")
+        spans = _phrase_spans(value, phrase)
+        if not spans:
+            continue
+        positions = doc.setdefault("_matchesPosition", {}).setdefault(field, [])
+        existing = {(p["start"], p["length"]) for p in positions}
+        for start, end in spans:
+            if (start, end - start) not in existing:
+                positions.append({"start": start, "length": end - start})
 
 
 def _merge_matches(all: list[dict]) -> dict:
@@ -92,40 +179,59 @@ def _merge_matches(all: list[dict]) -> dict:
     return merged
 
 
-def _consolidate_by_conversation(hits: list[dict]) -> list[dict]:
+def _consolidate_by_conversation(
+    hits: list[dict], phrase: str | None = None
+) -> list[dict]:
     """
     Merge hits sharing the same conversation_id into a single result.
 
-    The primary hit is the one with the most total _matchesPosition matches.
-    All _matchesPosition from all kinds are merged into one dict so that
-    every match in the recording is highlighted.
+    Ordering (issue #158): conversations are ranked by the **best Meilisearch
+    rank** among their docs (position in the raw hit list) — Meili's ordering
+    already encodes words/typo/proximity/exactness. Ties break on summed
+    content-term match counts, and conversations containing the query as a
+    contiguous phrase float above the rest. `_totalMatches` is a display
+    badge only and never influences ordering.
+
+    The primary hit is the one with the best rank.
     """
-    by_cid: dict[int, list[dict]] = {}
-    for hit in hits:
+    by_cid: dict[int, dict] = {}
+    for rank, hit in enumerate(hits):
         cid = hit.get("conversation_id")
         if cid is None:
             continue
-        by_cid.setdefault(cid, []).append(hit)
+        group = by_cid.setdefault(cid, {"rank": rank, "docs": []})
+        group["docs"].append((rank, hit))
 
     consolidated = []
     for cid, group in by_cid.items():
-        if len(group) == 1:
-            hit = group[0]
+        ranked_docs = group["docs"]
+        best_rank = group["rank"]  # first-seen = best (hits arrive rank-ordered)
+        primary = min(ranked_docs, key=lambda pair: pair[0])[1]
+
+        has_phrase = any(_contains_phrase(h, phrase) for _, h in ranked_docs)
+        if has_phrase:
+            _inject_phrase_spans([h for _, h in ranked_docs], phrase)
+
+        if len(ranked_docs) == 1:
+            hit = ranked_docs[0][1]
             # Add _totalMatches even for single-hit results so the frontend is consistent
             total = _count_matches(hit.get("_matchesPosition"))
             hit = {**hit, "_totalMatches": total}
-            consolidated.append(hit)
+            consolidated.append(
+                {**hit, "_best_rank": best_rank, "_has_phrase": has_phrase}
+            )
             continue
 
-        # Primary hit = most matches
-        primary = max(group, key=lambda h: _count_matches(h.get("_matchesPosition")))
-        all_matches = _merge_matches([h.get("_matchesPosition", {}) for h in group])
+        docs = [h for _, h in ranked_docs]
+        all_matches = _merge_matches([h.get("_matchesPosition", {}) for h in docs])
         total = _count_matches(all_matches)
 
         consolidated_hit = {
             **primary,
             "_matchesPosition": all_matches,
             "_totalMatches": total,
+            "_best_rank": best_rank,
+            "_has_phrase": has_phrase,
         }
 
         # If the primary hit's _formatted doesn't have 'text' but some other hit
@@ -133,7 +239,7 @@ def _consolidate_by_conversation(hits: list[dict]) -> list[dict]:
         # _formatted.text so the frontend can highlight transcript segments.
         primary_fmt = consolidated_hit.get("_formatted") or {}
         if "text" not in primary_fmt:
-            for h in group:
+            for h in docs:
                 h_fmt = h.get("_formatted") or {}
                 if h_fmt.get("text"):
                     # Found a hit with _formatted.text (e.g. transcript doc)
@@ -144,8 +250,17 @@ def _consolidate_by_conversation(hits: list[dict]) -> list[dict]:
                     break
         consolidated.append(consolidated_hit)
 
-    # Re-sort by total match count (most matches first)
-    consolidated.sort(key=lambda h: -_count_matches(h.get("_matchesPosition")))
+    consolidated.sort(
+        key=lambda h: (
+            0 if h.get("_has_phrase") else 1,
+            h["_best_rank"],
+            -_count_matches(h.get("_matchesPosition")),
+        )
+    )
+    for hit in consolidated:
+        # Internal ordering fields — strip before returning.
+        hit.pop("_best_rank", None)
+        hit.pop("_has_phrase", None)
     return consolidated
 
 
