@@ -192,7 +192,8 @@ services:
     build: ./speaker-id
     # Internal-network only (#162): the service holds user speaker data now.
     environment:
-      - SPEAKER_ID_DATABASE_URL=postgresql://lifelog:${POSTGRES_PASSWORD}@postgres:5432/lifelog
+      # pydantic Settings maps database_url -> DATABASE_URL (env-name mismatch fixed)
+      - DATABASE_URL=postgresql://lifelog:${POSTGRES_PASSWORD}@postgres:5432/lifelog
       - HF_TOKEN=${HF_TOKEN}
       # Keep the ECAPA allocator from fragmenting when the shared card
       # is squeezed by the transcription worker's full-session peak.

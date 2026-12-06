@@ -1,3 +1,4 @@
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -5,6 +6,10 @@ from fastapi import FastAPI
 from speaker_id.embeddings import encoder
 from speaker_id.routes import router
 from speaker_id.store import store
+
+# Route/store INFO logs (resolve_complete with payload metrics) otherwise
+# vanish — stdlib logging defaults to WARNING without configuration.
+logging.basicConfig(level=logging.INFO)
 
 
 @asynccontextmanager
