@@ -27,21 +27,34 @@ def _service_error(exc: httpx.HTTPStatusError) -> HTTPException:
     return HTTPException(status_code=502, detail="speaker-id service error")
 
 
+def _service_unavailable(exc: Exception) -> HTTPException:
+    """Connection-level failures to the internal service surface as 502."""
+    logger.error("speaker_id_service_unreachable", error=str(exc))
+    return HTTPException(status_code=502, detail="speaker-id service error")
+
+
 @router.post("/rename")
 async def rename_speaker_route(
     body: SpeakerRename, user: dict = Depends(validate_oidc_token)
 ):
-    """Rename a speaker: service owns the speakers row, server owns domain refs."""
+    """Rename a speaker: server domain refs first, then the service row (#162 order).
+
+    Domain halves read pre-mutation speakers rows (old name), so they must run
+    before the service renames the row. On a service failure the domain refs
+    are already applied; retrying with the same name converges (domain no-ops,
+    service rename re-fires).
+    """
+    if not await rename_speaker(user["id"], body.speaker_id, body.name):
+        raise HTTPException(status_code=404, detail="Speaker not found")
     try:
         renamed = await speaker_client.service_rename_speaker(
             user["id"], body.speaker_id, body.name
         )
     except httpx.HTTPStatusError as exc:
         raise _service_error(exc) from exc
+    except httpx.RequestError as exc:
+        raise _service_unavailable(exc) from exc
     if not renamed:
-        raise HTTPException(status_code=404, detail="Speaker not found")
-    # Server domain half: recordings display names + todos/decisions text
-    if not await rename_speaker(user["id"], body.speaker_id, body.name):
         raise HTTPException(status_code=404, detail="Speaker not found")
     logger.info(
         "speaker_renamed",
@@ -56,21 +69,24 @@ async def rename_speaker_route(
 async def merge_speakers_route(
     body: SpeakerMerge, user: dict = Depends(validate_oidc_token)
 ):
-    """Merge one speaker into another."""
+    """Merge one speaker into another (domain refs first — FK-safe order)."""
     if body.source_id == body.target_id:
         raise HTTPException(
             status_code=400, detail="Cannot merge a speaker into itself"
         )
+    # Server domain half first: reassign todos/decisions refs so the service
+    # can delete the source speaker without tripping its FKs.
+    if not await merge_speakers(user["id"], body.source_id, body.target_id):
+        raise HTTPException(status_code=404, detail="Speaker not found")
     try:
         merged = await speaker_client.service_merge_speakers(
             user["id"], body.source_id, body.target_id
         )
     except httpx.HTTPStatusError as exc:
         raise _service_error(exc) from exc
+    except httpx.RequestError as exc:
+        raise _service_unavailable(exc) from exc
     if not merged:
-        raise HTTPException(status_code=404, detail="Speaker not found")
-    # Server domain half: recording labels, todos, decisions
-    if not await merge_speakers(user["id"], body.source_id, body.target_id):
         raise HTTPException(status_code=404, detail="Speaker not found")
     logger.info(
         "speakers_merged",
@@ -88,6 +104,8 @@ async def mark_self_route(speaker_id: int, user: dict = Depends(validate_oidc_to
         updated = await speaker_client.service_mark_self(user["id"], speaker_id, True)
     except httpx.HTTPStatusError as exc:
         raise _service_error(exc) from exc
+    except httpx.RequestError as exc:
+        raise _service_unavailable(exc) from exc
     if not updated:
         raise HTTPException(status_code=404, detail="Speaker not found")
     logger.info("speaker_marked_self", user_id=user["id"], speaker_id=speaker_id)
@@ -101,6 +119,8 @@ async def unmark_self_route(speaker_id: int, user: dict = Depends(validate_oidc_
         updated = await speaker_client.service_mark_self(user["id"], speaker_id, False)
     except httpx.HTTPStatusError as exc:
         raise _service_error(exc) from exc
+    except httpx.RequestError as exc:
+        raise _service_unavailable(exc) from exc
     if not updated:
         raise HTTPException(status_code=404, detail="Speaker not found")
     logger.info("speaker_unmarked_self", user_id=user["id"], speaker_id=speaker_id)
@@ -111,14 +131,18 @@ async def unmark_self_route(speaker_id: int, user: dict = Depends(validate_oidc_
 async def delete_speaker_route(
     speaker_id: int, user: dict = Depends(validate_oidc_token)
 ):
-    """Delete an enrolled speaker; recordings revert to raw labels."""
+    """Delete an enrolled speaker; recordings revert to raw labels (domain first)."""
+    # Server domain half first: revert recording labels (reads the speakers
+    # name, which must exist before the service deletes the row).
+    if not await delete_speaker(user["id"], speaker_id):
+        raise HTTPException(status_code=404, detail="Speaker not found")
     try:
         deleted = await speaker_client.service_delete_speaker(user["id"], speaker_id)
     except httpx.HTTPStatusError as exc:
         raise _service_error(exc) from exc
+    except httpx.RequestError as exc:
+        raise _service_unavailable(exc) from exc
     if not deleted:
         raise HTTPException(status_code=404, detail="Speaker not found")
-    # Server domain half: recordings revert to raw labels
-    await delete_speaker(user["id"], speaker_id)
     logger.info("speaker_deleted", user_id=user["id"], speaker_id=speaker_id)
     return {"ok": True}

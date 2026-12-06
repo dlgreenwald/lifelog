@@ -168,10 +168,14 @@ async def test_match_and_absorb_high_confidence_updates_centroid():
         ]
         result = await store.match_and_absorb(1, [1.0, 0.0])
     assert result["speaker_id"] == 7
-    # The centroid absorb must have run: blended UPDATE with bumped weight
-    update_sql = next(args[0] for kind, args, _ in conn.calls if kind == "execute")
-    assert "weight = weight + 1.0" in update_sql
+    # The centroid absorb must have run: blended UPDATE with the sample's
+    # duration weight as the 4th bind parameter (#162 duration-weighted mean)
+    update_sql, update_args = next(
+        (args[0], args) for kind, args, _ in conn.calls if kind == "execute"
+    )
+    assert "weight = weight + $4" in update_sql
     assert "sample_count = sample_count + 1" in update_sql
+    assert update_args[3] == 1.0
     assert "FOR UPDATE" in next(
         args[0] for kind, args, _ in conn.calls if kind == "fetchrow"
     )

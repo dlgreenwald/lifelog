@@ -1006,8 +1006,10 @@ async def _reidentify_recording(user: dict, recording: dict) -> None:
     ) -> bool:
         """Resolve one group against the voiceprint store (#162 contract).
 
-        The service matches, absorbs high-confidence centroids, and enrolls
-        when eligible — the worker only maps the outcome onto labels.
+        Call 1 matches on the full group. On no-match with eligible audio,
+        call 2 enrolls from non-overlap, long-enough segments only — matching
+        the pre-#162 semantics where the enrollment print never embedded
+        overlap audio.
         """
         audios = _decrypt_group(audio_items, user)
         if not audios:
@@ -1017,9 +1019,9 @@ async def _reidentify_recording(user: dict, recording: dict) -> None:
                 user_id=user["id"],
                 audio_b64=[base64.b64encode(a).decode("ascii") for a in audios],
                 weight=_group_weight(audio_items),
-                enroll_eligible=_enroll_eligible(audio_items),
+                enroll_eligible=False,
             )
-            if result.get("matched") or result.get("created"):
+            if result.get("matched"):
                 labels[key] = {
                     "speaker_id": result["speaker_id"],
                     "name": result["name"],
@@ -1029,14 +1031,49 @@ async def _reidentify_recording(user: dict, recording: dict) -> None:
                     chunk_idx=key[0],
                     raw=key[1],
                     audio_count=len(audios),
-                    matched=result["matched"],
-                    created=result["created"],
+                    matched=True,
                     speaker_id=result["speaker_id"],
                     speaker_name=result["name"],
                     similarity=result.get("similarity"),
                 )
                 return True
-            # No match and not eligible — pass 2 may pool more audio
+            # No match — enroll from non-overlap, long-enough segments only
+            eligible = [
+                item
+                for item in audio_items
+                if not item.get("overlap_with")
+                and (
+                    float(item.get("end", 0)) - float(item.get("start", 0))
+                    >= MIN_ENROLLMENT_AUDIO_SECONDS
+                )
+            ]
+            if not eligible:
+                # Too short to enroll — skip for now (pass 2 may pool more)
+                return False
+            enroll_audios = _decrypt_group(eligible, user)
+            if not enroll_audios:
+                return False
+            result = await resolve_speaker(
+                user_id=user["id"],
+                audio_b64=[base64.b64encode(a).decode("ascii") for a in enroll_audios],
+                weight=_group_weight(eligible),
+                enroll_eligible=True,
+            )
+            if result.get("matched") or result.get("created"):
+                labels[key] = {
+                    "speaker_id": result["speaker_id"],
+                    "name": result["name"],
+                }
+                logger.info(
+                    "speaker_enrolled",
+                    chunk_idx=key[0],
+                    raw=key[1],
+                    audio_count=len(enroll_audios),
+                    created=result["created"],
+                    speaker_id=result["speaker_id"],
+                    speaker_name=result["name"],
+                )
+                return True
             return False
         except Exception:
             logger.exception("speaker_resolve_error", chunk_idx=key[0], raw=key[1])
@@ -1051,14 +1088,42 @@ async def _reidentify_recording(user: dict, recording: dict) -> None:
         if not resolved:
             skipped.append(key)
 
-    # ── Pass 2: retry skipped groups with ALL audio (including short segments) ─
+    # ── Pass 2: retry skipped groups with ALL non-overlap audio (resolve only) ─
     for key in skipped:
         group = groups[key]
-        # Get all non-overlap audio for this group (no duration filter)
+        # Get all non-overlap audio for this group (no duration filter);
+        # pass 2 resolves only — enrollment requires a single ≥30s segment.
         all_audio_items = [item for item in group if not item.get("overlap_with")]
         if not all_audio_items:
             continue
-        await _resolve_group(key, all_audio_items, user, labels)
+        audios = _decrypt_group(all_audio_items, user)
+        if not audios:
+            continue
+        try:
+            result = await resolve_speaker(
+                user_id=user["id"],
+                audio_b64=[base64.b64encode(a).decode("ascii") for a in audios],
+                weight=_group_weight(all_audio_items),
+                enroll_eligible=False,
+            )
+            if result.get("matched"):
+                labels[key] = {
+                    "speaker_id": result["speaker_id"],
+                    "name": result["name"],
+                }
+                logger.info(
+                    "speaker_resolved_pass2",
+                    chunk_idx=key[0],
+                    raw=key[1],
+                    audio_count=len(audios),
+                    speaker_id=result["speaker_id"],
+                    speaker_name=result["name"],
+                    similarity=result.get("similarity"),
+                )
+        except Exception:
+            logger.exception(
+                "speaker_resolve_pass2_error", chunk_idx=key[0], raw=key[1]
+            )
 
     # ── Persist resolved labels onto segments ─────────────────────────────────
     # Drop sub-0.5 s items so a re-identification pass cannot resurrect the

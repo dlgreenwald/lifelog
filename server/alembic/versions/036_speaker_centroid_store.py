@@ -71,14 +71,18 @@ def upgrade() -> None:
         )
     )
     by_speaker: dict[int, dict] = {}
+    undecodable = 0
     for speaker_id, user_id, raw in old:
         vec = _decode_embedding(raw)
         if vec is None:
+            undecodable += 1
             continue
         entry = by_speaker.setdefault(
             speaker_id, {"user_id": user_id, "vectors": []}
         )
         entry["vectors"].append(vec)
+    if undecodable:
+        print(f"WARNING: 036 backfill skipped {undecodable} undecodable prints")
 
     op.execute("ALTER TABLE voiceprints RENAME TO voiceprints_legacy")
 

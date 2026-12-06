@@ -748,7 +748,7 @@ graph TB
         PG[postgres:16-alpine<br/>:5432<br/>SSL on]
         SRV[server<br/>:8444→8443<br/>HTTPS]
         TRANS[transcription-worker<br/>:9001→9000<br/>GPU]
-        SPK[speaker-id<br/>:8445→8443<br/>GPU]
+        SPK[speaker-id<br/>internal-only<br/>GPU + pgvector store]
         DASH[dashboard<br/>:3000→80<br/>nginx]
     end
 
@@ -769,7 +769,7 @@ graph TB
 | postgres | 5432 | 5432 | No | — |
 | server | 8444 | 8443 | No | postgres (healthy), speaker-id |
 | transcription-worker | 9001 | 9000 | Yes | server (healthy) |
-| speaker-id | 8445 | 8443 | Yes | — |
+| speaker-id | (none) | 8443 | No | internal network only |
 | dashboard | 3000 | 80 | No | server |
 
 ### TLS Certificate Generation

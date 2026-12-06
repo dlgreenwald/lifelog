@@ -93,7 +93,8 @@ async def test_rename_speaker_not_found():
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Speaker not found"
-    mock_domain.assert_not_awaited()
+    # Domain-first order: the domain half ran before the service 404'd
+    mock_domain.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -112,7 +113,7 @@ async def test_rename_speaker_duplicate_name():
 
     assert response.status_code == 409
     assert response.json()["detail"] == "Speaker name already exists"
-    mock_domain.assert_not_awaited()
+    mock_domain.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -163,7 +164,7 @@ async def test_merge_speakers_not_found():
         response = client.post("/merge", json={"source_id": 3, "target_id": 999})
 
     assert response.status_code == 404
-    mock_domain.assert_not_awaited()
+    mock_domain.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -196,4 +197,4 @@ async def test_delete_speaker_not_found():
         response = client.delete("/999")
 
     assert response.status_code == 404
-    mock_domain.assert_not_awaited()
+    mock_domain.assert_awaited_once()

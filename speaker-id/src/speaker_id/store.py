@@ -77,13 +77,16 @@ class VoiceprintStore:
     # ── Resolve hot path ────────────────────────────────────────────────────
 
     async def match_and_absorb(
-        self, user_id: int, embedding: list[float]
+        self, user_id: int, embedding: list[float], weight: float = 1.0
     ) -> dict | None:
         """Match against the user's prints; absorb high-confidence matches.
 
         Returns {speaker_id, name, similarity} for a match (absorbed or not),
         or None. Absorption is a duration-weighted incremental mean guarded by
-        SELECT FOR UPDATE so concurrent resolves don't lose updates.
+        SELECT FOR UPDATE so concurrent resolves don't lose updates. ``weight``
+        is the new sample's duration weight (seconds of non-overlap audio,
+        capped by the caller); weight units are seconds for service-written
+        rows and legacy print counts for migration-backfilled rows.
         """
         candidates = await self.fetch_user_speakers(user_id)
         best: dict | None = None
@@ -113,7 +116,8 @@ class VoiceprintStore:
                     w_old = float(row["weight"])
                     blended = _l2_normalize(
                         [
-                            (old_vec[i] * w_old + embedding[i] * 1.0) / (w_old + 1.0)
+                            (old_vec[i] * w_old + embedding[i] * weight)
+                            / (w_old + weight)
                             for i in range(len(old_vec))
                         ]
                     )
@@ -121,7 +125,7 @@ class VoiceprintStore:
                         """
                         UPDATE voiceprints
                         SET embedding = $1::vector,
-                            weight = weight + 1.0,
+                            weight = weight + $4,
                             sample_count = sample_count + 1,
                             updated_at = NOW()
                         WHERE speaker_id = $2 AND user_id = $3
@@ -129,6 +133,7 @@ class VoiceprintStore:
                         _vector_literal(blended),
                         best["speaker_id"],
                         user_id,
+                        float(weight),
                     )
 
         return {
@@ -138,22 +143,36 @@ class VoiceprintStore:
         }
 
     async def enroll(self, user_id: int, embedding: list[float], weight: float) -> dict:
-        """Create a speaker + its first centroid atomically; return the speaker."""
+        """Create a speaker + its first centroid atomically; return the speaker.
+
+        Name generation is raced-protected: a concurrent enroll for the same
+        user can pick the same name (TOCTOU on the taken-set), so the insert
+        retries with a fresh name on the unique violation.
+        """
         async with self.pool.acquire() as conn, conn.transaction():
             existing = await conn.fetch(
                 "SELECT name FROM speakers WHERE user_id = $1", user_id
             )
             taken = {r["name"] for r in existing}
-            name = generate_speaker_name(taken)
-            row = await conn.fetchrow(
-                """
-                INSERT INTO speakers (user_id, name)
-                VALUES ($1, $2)
-                RETURNING id, name
-                """,
-                user_id,
-                name,
-            )
+            row = None
+            for _ in range(3):
+                name = generate_speaker_name(taken)
+                try:
+                    row = await conn.fetchrow(
+                        """
+                        INSERT INTO speakers (user_id, name)
+                        VALUES ($1, $2)
+                        RETURNING id, name
+                        """,
+                        user_id,
+                        name,
+                    )
+                    break
+                except asyncpg.UniqueViolationError:
+                    taken.add(name)
+                    continue
+            if row is None:
+                raise RuntimeError("could not generate a unique speaker name")
             await conn.execute(
                 """
                 INSERT INTO voiceprints (user_id, speaker_id, embedding, sample_count, weight)

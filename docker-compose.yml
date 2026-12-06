@@ -20,7 +20,7 @@ services:
       timeout: 5s
       retries: 5
 
-  # Main orchestrator - ONLY service with direct DB access
+  # Main orchestrator - direct DB access (voiceprint store + speakers data is owned by speaker-id)
   server:
     build: ./server
     ports:
@@ -187,6 +187,7 @@ services:
     restart: unless-stopped
 
   # Speaker identification - No DB access
+  # Speaker identification - Owns the voiceprint store + speakers data (#162)
   speaker-id:
     build: ./speaker-id
     # Internal-network only (#162): the service holds user speaker data now.

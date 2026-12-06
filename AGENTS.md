@@ -315,8 +315,7 @@ for mod in ["torch", "speechbrain"]:
 | `server/src/lifelog/validation.py` | Input validation and prompt injection defense for user-supplied LLM context |
 |`server/src/lifelog/routes/speakers.py`|Speaker rename, merge, and delete endpoints|
 |`server/src/lifelog/routes/photos.py`|Photo upload/list/serve endpoints — `POST /photos` (magic-byte sniff, sha256 dedup), `GET /photos?start=&end=`, `GET /photos/{id}` (ETag + private-cache)|
-| `server/src/lifelog/pipeline/speaker_client.py` | `resolve_speaker()` centroid + match client for `POST /resolve` |
-| `server/src/lifelog/speaker_names.py` | Alliterative generated speaker names (`generate_speaker_name()`) |
+| `server/src/lifelog/pipeline/speaker_client.py` | Thin client for the speaker-id store (`POST /resolve` with audio + eligibility; service helpers for rename/merge/delete/mark-self) |
 | `server/src/lifelog/pipeline/llm.py` | LLM prompt template + `summarize()` |
 | `transcription-worker/audio.py` | ffmpeg decoding and timestamp-aware waveform assembly |
 | `transcription-worker/live.py` | Instant WS service (`WS /ws/instant/{session_id}`): Parakeet single-pass ASR, silence/short-chunk/zero-audio guards, per-session language cache, unload-only idle lifecycle (`LIVE_IDLE_GRACE_SECONDS`), `release_gpu_cache()` per chunk |
@@ -327,7 +326,9 @@ for mod in ["torch", "speechbrain"]:
 | `transcription-worker/models.py` | Lazy NeMo imports (fakes injectable without the toolkit), model load/unload, `release_gpu_cache` |
 | `transcription-worker/lifecycle.py` | Shared `ModelManager`: user accounting, watchdog idle unload, optional self-restart (full service only) |
 | `transcription-worker/Dockerfile.live` / `Dockerfile.full` | CUDA 12.8.1 + Python 3.12 images; full adds Nemotron-3 + ffmpeg and the three-model license NOTICE |
-| `speaker-id/src/speaker_id/routes.py` | `cosine_similarity()`, `compute_centroid()`, `match_centroid()`, and the service's single endpoint `POST /resolve` |
+| `speaker-id/src/speaker_id/routes.py` | `POST /resolve` (match/absorb/enroll) + speakers CRUD endpoints (rename/merge/delete/mark-self) — the service owns speaker data (#162) |
+| `speaker-id/src/speaker_id/store.py` | Voiceprint store: asyncpg + pgvector, one centroid row per speaker, duration-weighted rolling absorb (threshold 0.85), user-scoped queries |
+| `speaker-id/src/speaker_id/speaker_names.py` | Alliterative generated speaker names (`generate_speaker_name()`) |
 | `speaker-id/src/speaker_id/embeddings.py` | ECAPA-TDNN `SpeakerEncoder` class |
 | `dashboard/src/api/client.ts` | API client (all `fetchApi` calls, oidc-client-ts integration) |
 | `dashboard/src/types.ts` | All TypeScript interfaces |
@@ -464,7 +465,7 @@ A failed build produces `conclusion: failure` for that component's job in `ci.ym
 
 ### Test counts
 
-Total: **~581 tests** across 5 components (247 server + 28 speaker-id + 101 transcription-worker + 165 dashboard + 112 firmware-ota).
+Total: **~653 tests** across 5 components (247 server + 28 speaker-id + 101 transcription-worker + 165 dashboard + 112 firmware-ota).
 
 ### Python test framework
 

@@ -40,7 +40,7 @@ async def resolve_speaker(
         weight=weight,
         enroll_eligible=enroll_eligible,
         user_id=user_id,
-        payload_bytes=len(str(payload)),
+        payload_bytes=sum(len(a) for a in audio_b64) + 64,
     )
     async with httpx.AsyncClient(timeout=300) as client:
         response = await client.post(
