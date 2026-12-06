@@ -130,7 +130,6 @@ async def test_reidentify_label_without_audio_left_raw():
             "lifelog.pipeline.speaker_client.resolve_speaker", new_callable=AsyncMock
         ) as mock_resolve,
     ):
-        mock_db.get_all_voiceprints = AsyncMock(return_value=[])
         mock_db.update_recording_speaker_data = AsyncMock()
         await _reidentify_recording(USER, recording)
 
@@ -267,8 +266,6 @@ async def test_reidentify_drops_sub_half_second_segments():
             new_callable=AsyncMock,
         ) as mock_resolve,
     ):
-        mock_db.get_all_voiceprints = AsyncMock(return_value=[])
-        mock_db.add_voiceprint = AsyncMock(return_value=1)
         mock_db.update_recording_speaker_data = AsyncMock()
         mock_resolve.return_value = result
         await _reidentify_recording(USER, recording)
