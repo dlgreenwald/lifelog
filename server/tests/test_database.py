@@ -120,27 +120,6 @@ async def test_create_user(mock_conn):
 
 
 @pytest.mark.asyncio
-async def test_save_recording(mock_conn):
-    from lifelog.database import save_recording
-
-    mock_conn.fetchrow.return_value = {"id": 42}
-    pool = _make_mock_pool(mock_conn)
-
-    with patch("lifelog.database.pool", pool):
-        recording_id = await save_recording(
-            1,
-            {"text": "Hello"},
-            [{"name": "Alice"}],
-            {"summary": "Chat", "todos": [], "calendar": [], "notes": []},
-            "file.enc",
-        )
-
-    assert recording_id == 42
-    sql = mock_conn.fetchrow.call_args.args[0]
-    assert "INSERT INTO recordings" in sql
-
-
-@pytest.mark.asyncio
 async def test_get_recordings_by_date(mock_conn):
     from lifelog.database import get_recordings_by_date
 
@@ -190,7 +169,6 @@ async def test_get_unknown_speakers(mock_conn):
         {
             "id": 5,
             "timestamp": datetime(2024, 1, 15, tzinfo=UTC),
-            "speakers": [{"name": "Unknown"}],
             "audio_filename": "abc.enc",
         },
     ]
@@ -289,8 +267,9 @@ async def test_rename_speaker(mock_conn):
     execute_calls = [call.args[0] for call in mock_conn.execute.call_args_list]
     assert any("UPDATE speakers SET name" in sql for sql in execute_calls)
     rewrite = next(sql for sql in execute_calls if "UPDATE recordings" in sql)
-    assert "elem->>'name' = $2" in rewrite
-    assert "jsonb_set(elem, '{name}', $3::jsonb)" in rewrite
+    assert "elem->>'speaker' = $2" in rewrite
+    assert "jsonb_set(elem, '{speaker}', $3::jsonb)" in rewrite
+    assert "speakers = " not in rewrite  # #121: legacy column dropped
 
 
 @pytest.mark.asyncio
@@ -590,6 +569,86 @@ async def test_claim_transcription_job_updates_processing(mock_conn):
 
 
 @pytest.mark.asyncio
+async def test_claim_reclaims_stale_processing_job(mock_conn):
+    """A processing job past the lease age is claimable again (#64)."""
+    from lifelog.database import claim_transcription_job
+
+    mock_conn.fetchrow.return_value = {
+        "id": 9,
+        "session_id": 2,
+        "window_start": datetime(2025, 1, 1, 10),
+        "window_end": datetime(2025, 1, 1, 10, 10),
+        "chunk_index": 0,
+        "status": "processing",
+        "job_type": "full",
+        "result": {},
+    }
+    with patch("lifelog.database.pool", _make_mock_pool(mock_conn)):
+        result = await claim_transcription_job()
+    assert result["status"] == "processing"
+    sql = mock_conn.fetchrow.call_args.args[0]
+    assert "status = 'processing'" in sql
+    assert "started_at < NOW() - make_interval(mins => $1)" in sql
+    # Lease reclaim counts as a failure attempt
+    update_sql = mock_conn.execute.call_args.args[0]
+    assert "failed_count = failed_count + 1" in update_sql
+
+
+@pytest.mark.asyncio
+async def test_complete_transcription_job_requires_processing(mock_conn):
+    from lifelog.database import complete_transcription_job
+
+    mock_conn.execute.return_value = "UPDATE 0"
+    with patch("lifelog.database.pool", _make_mock_pool(mock_conn)):
+        updated = await complete_transcription_job(8, {"segments": []})
+    assert updated is False
+    assert "AND status = 'processing'" in mock_conn.execute.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_fail_transcription_job_requires_processing(mock_conn):
+    from lifelog.database import fail_transcription_job
+
+    mock_conn.execute.return_value = "UPDATE 1"
+    with patch("lifelog.database.pool", _make_mock_pool(mock_conn)):
+        updated = await fail_transcription_job(8, "cuda error")
+    assert updated is True
+    assert "AND status = 'processing'" in mock_conn.execute.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_get_orphaned_offline_sessions(mock_conn):
+    """Sessions marked processed with zero jobs are selected for re-kick (#64)."""
+    from lifelog.database import get_orphaned_offline_sessions
+
+    mock_conn.fetch.return_value = [
+        {"id": 77, "user_id": 1, "started_at": datetime(2025, 1, 1, 10)}
+    ]
+    with patch("lifelog.database.pool", _make_mock_pool(mock_conn)):
+        result = await get_orphaned_offline_sessions()
+    assert len(result) == 1
+    sql = mock_conn.fetch.call_args.args[0]
+    assert "processed_at IS NOT NULL" in sql
+    assert "session_processed_at IS NULL" in sql
+    assert "NOT EXISTS" in sql
+    assert "offline = true" in sql
+
+
+@pytest.mark.asyncio
+async def test_increment_session_finalize_error(mock_conn):
+    from lifelog.database import increment_session_finalize_error
+
+    mock_conn.fetchrow.return_value = {"finalize_error_count": 2}
+    with patch("lifelog.database.pool", _make_mock_pool(mock_conn)):
+        count = await increment_session_finalize_error(5)
+    assert count == 2
+    assert (
+        "finalize_error_count = finalize_error_count + 1"
+        in (mock_conn.fetchrow.call_args.args[0])
+    )
+
+
+@pytest.mark.asyncio
 async def test_transcription_job_failure_is_retried(mock_conn):
     from lifelog.database import fail_transcription_job
 
@@ -611,7 +670,6 @@ async def test_save_partition_recording_inserts_with_partition_index(mock_conn):
             session_id=10,
             partition_index=2,
             transcript={"segments": []},
-            speakers=[{"name": "SPEAKER_00", "start": 0, "end": 5, "text": "hello"}],
             result={"summary": "test", "todos": [], "calendar": [], "notes": []},
             audio_filename="audio.enc",
             stored_segments=[

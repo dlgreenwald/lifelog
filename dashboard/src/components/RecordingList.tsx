@@ -7,9 +7,9 @@ interface RecordingListProps {
 }
 
 function getEndTime(rec: Recording): string | null {
-  const speakers = rec.speakers;
-  if (!speakers || speakers.length === 0) return null;
-  const maxEnd = Math.max(...speakers.map(s => s.end ?? 0));
+  const segments = rec.speaker_segments;
+  if (!segments || segments.length === 0) return null;
+  const maxEnd = Math.max(...segments.map(s => s.end ?? 0));
   if (maxEnd <= 0) return null;
   const start = new Date(rec.timestamp.endsWith('Z') || /[+-]\d{2}:\d{2}$/.test(rec.timestamp)
     ? rec.timestamp : rec.timestamp + 'Z');
@@ -63,9 +63,9 @@ export default function RecordingList({ recordings }: RecordingListProps) {
               <div className="recording-summary">
                 {recording.summary || 'No summary'}
               </div>
-              {recording.speakers && recording.speakers.length > 0 && (
+              {recording.speaker_segments && recording.speaker_segments.length > 0 && (
                 <div className="recording-speakers">
-                  {new Set(recording.speakers.map(s => s.name)).size} speaker(s)
+                  {new Set(recording.speaker_segments.map(s => s.speaker)).size} speaker(s)
                 </div>
               )}
             </Link>

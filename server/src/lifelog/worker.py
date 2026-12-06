@@ -35,6 +35,11 @@ _NAIVE_MIN = datetime(1900, 1, 1)
 POLL_INTERVAL = 60.0
 CLEANUP_INTERVAL = 3600.0
 MAX_RETRY_COUNT = 3
+# Cap on consecutive finalize-time failures per session (#64/#113 backstop):
+# finalize exceptions leave the job status 'done', so the job retry machinery
+# never engages and the session would otherwise re-fire its LLM calls every
+# poll cycle forever.
+MAX_FINALIZE_ERRORS = 5
 
 # Out-of-order utterance tracking: session_id -> highest processed utterance_id
 _session_high_water: dict[int, int] = {}
@@ -780,6 +785,30 @@ def _offset_to_datetime(offset_seconds: float, base: datetime) -> datetime:
     return base + timedelta(seconds=offset_seconds)
 
 
+_CATEGORY_ENUM = frozenset(
+    {"work", "personal", "not_meaningful", "transcription_failed"}
+)
+
+
+def _normalize_category(value: object) -> str:
+    """Coerce an LLM-provided category to the canonical enum (#88).
+
+    The LLM occasionally misspells the enum (58 rows of 'not_meanful' were
+    stored verbatim before this existed). Coerce non-strings, lowercase,
+    strip, and map anything unknown to 'not_meaningful'.
+    """
+    if value is None:
+        return "not_meaningful"
+    if not isinstance(value, str):
+        value = (
+            "\n".join(str(item) for item in value)
+            if isinstance(value, list)
+            else str(value)
+        )
+    category = value.strip().lower()
+    return category if category in _CATEGORY_ENUM else "not_meaningful"
+
+
 def _normalise_summary(result: dict) -> dict:
     result = dict(result)
     summary = result.get("summary", "")
@@ -789,16 +818,7 @@ def _normalise_summary(result: dict) -> dict:
         result["summary"] = "\n".join(str(item) for item in summary)
     else:
         result["summary"] = str(summary)
-    category = result.get("category", "not_meaningful")
-    if category is None:
-        category = "not_meaningful"
-    elif not isinstance(category, str):
-        category = (
-            "\n".join(str(item) for item in category)
-            if isinstance(category, list)
-            else str(category)
-        )
-    result["category"] = category
+    result["category"] = _normalize_category(result.get("category"))
     for key in ("todos", "calendar", "notes", "conversation_changes"):
         result.setdefault(key, [])
     return result
@@ -1078,19 +1098,7 @@ async def _reidentify_recording(user: dict, recording: dict) -> None:
             item["speaker"] = resolved["name"]
             item["speaker_id"] = resolved["speaker_id"]
         updated.append(item)
-    speakers = [
-        {
-            "id": index,
-            "name": item["speaker"],
-            "raw_speaker": raw,
-            "start": item.get("start", 0),
-            "end": item.get("end", 0),
-            "text": item.get("text", ""),
-            "speaker_id": item.get("speaker_id"),
-        }
-        for index, item in enumerate(updated)
-    ]
-    await db.update_recording_speaker_data(recording["id"], speakers, updated)
+    await db.update_recording_speaker_data(recording["id"], updated)
 
 
 async def _finalize_completed_sessions() -> None:
@@ -1105,6 +1113,18 @@ async def _finalize_completed_sessions() -> None:
     """
     sessions = await db.get_sessions_for_reprocessing()
     for session in sessions:
+        # Finalize-error backstop (#64/#113): finalize-time exceptions leave the
+        # job status 'done' (the job retry machinery never engages), so a
+        # persistently failing session would re-fire its LLM calls every poll.
+        # Cap the attempts; mark_session_processed resets the counter on success.
+        if (session.get("finalize_error_count") or 0) >= MAX_FINALIZE_ERRORS:
+            logger.error(
+                "session_finalize_error_limit_reached",
+                session_id=session["id"],
+                finalize_error_count=session["finalize_error_count"],
+                hint="Manual intervention or a refinalize reset required",
+            )
+            continue
         # Check 5-min inactivity timeout before finalizing
         ended = await db.check_and_end_inactive_session(session["id"])
         if ended:
@@ -1188,7 +1208,6 @@ async def _finalize_completed_sessions() -> None:
                     session["user_id"],
                     session["id"],
                     {"segments": []},
-                    [],
                     {
                         "summary": "Transcription failed — see notes.",
                         "todos": [],
@@ -1347,7 +1366,7 @@ async def _finalize_completed_sessions() -> None:
                 named_part = _named_from_persisted(persisted_part)
 
                 llm_result = summarize_partition(named_part, llm_context=llm_context)
-                category = llm_result.get("category") or "not_meaningful"
+                category = _normalize_category(llm_result.get("category"))
 
                 # Filter transcript segments to only include those within this partition's
                 # time range, so each partition recording gets only the relevant transcript.
@@ -1365,7 +1384,6 @@ async def _finalize_completed_sessions() -> None:
                         session["user_id"],
                         session["id"],
                         {"segments": part_transcript},
-                        named_part,
                         llm_result,
                         audio_files[0] if audio_files else "",
                         speaker_segments=persisted_part,
@@ -1424,7 +1442,6 @@ async def _finalize_completed_sessions() -> None:
                         session["id"],
                         part_idx,
                         {"segments": rebased_transcript},
-                        named_part,
                         llm_result,
                         audio_files[0] if audio_files else "",
                         rebased_diar,
@@ -1480,6 +1497,16 @@ async def _finalize_completed_sessions() -> None:
 
         except Exception:
             logger.exception("session_finalize_error", session_id=session["id"])
+            try:
+                errors = await db.increment_session_finalize_error(session["id"])
+                logger.warning(
+                    "session_finalize_error_counted",
+                    session_id=session["id"],
+                    finalize_error_count=errors,
+                    max=MAX_FINALIZE_ERRORS,
+                )
+            except Exception:
+                logger.exception("session_finalize_error_count_error")
 
 
 async def _cleanup_raw_audio(session_id: int) -> None:
@@ -1607,6 +1634,13 @@ async def worker_loop():
             # Offline sessions with transcription done but not yet finalized
             for session in await db.get_offline_sessions_for_finalization():
                 asyncio.create_task(_finalize_offline_session(session))
+            # Offline sessions marked processed but left with zero jobs — the
+            # mark-processed-then-spawn loss window (#64). Re-kick processing.
+            for session in await db.get_orphaned_offline_sessions():
+                logger.warning(
+                    "offline_session_orphaned_rekick", session_id=session["id"]
+                )
+                asyncio.create_task(_process_offline_session(session))
             try:
                 await _finalize_completed_sessions()
             except Exception:

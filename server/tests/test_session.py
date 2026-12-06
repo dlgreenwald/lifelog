@@ -159,7 +159,6 @@ class TestSessionCRUD:
                 user_id=1,
                 session_id=5,
                 transcript={"segments": []},
-                speakers=[],
                 result={
                     "summary": "Test summary",
                     "todos": [],
@@ -184,7 +183,6 @@ class TestSessionCRUD:
                 user_id=1,
                 session_id=5,
                 transcript={"segments": []},
-                speakers=[],
                 result={
                     "summary": "Updated summary",
                     "todos": [],

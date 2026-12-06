@@ -19,7 +19,7 @@ export interface Recording {
   title: string | null;
   long_summary: string | null;
   transcript?: { segments?: TranscriptSegment[] };
-  speakers: Speaker[] | null;
+  speaker_segments?: SpeakerSegment[];
   todos: Todo[] | null;
   is_live?: boolean;
   pending_reprocessing?: boolean;
@@ -28,7 +28,6 @@ export interface Recording {
   notes: string | null;
   conversation_changes: ConversationChange[] | null;
   audio_filename: string | null;
-  speaker_segments?: SpeakerSegment[];
   category?: string;
   session_id?: number | null;
   partition_index?: number;

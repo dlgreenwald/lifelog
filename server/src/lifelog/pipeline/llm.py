@@ -454,7 +454,7 @@ def _format_transcript(segments: list[dict]) -> str:
     lines: list[str] = []
     for seg in segments:
         timestamp = f"[{seg.get('start', '?'):.1f}s]" if "start" in seg else ""
-        lines.append(f"{timestamp} {seg['name']}: {seg['text']}")
+        lines.append(f"{timestamp} {seg.get('name', '')}: {seg.get('text', '')}")
     return "\n".join(lines)
 
 

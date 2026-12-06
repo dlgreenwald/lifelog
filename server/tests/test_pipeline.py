@@ -136,3 +136,40 @@ def test_summarize_with_context():
     assert llm_context in user_msg
     assert "Alice" in user_msg
     assert "[0.0s]" in user_msg
+
+
+def test_format_transcript_missing_keys():
+    """Malformed segments don't raise KeyError (#113)."""
+    from lifelog.pipeline.llm import _format_transcript
+
+    out = _format_transcript(
+        [
+            {"text": "hello", "start": 0.0},
+            {"name": "Alice", "start": 1.0},
+            {},
+        ]
+    )
+    assert "hello" in out
+    assert "Alice" in out
+
+
+def test_normalize_category_coerces_enum_drift():
+    """LLM category output is whitelisted; typos map to not_meaningful (#88)."""
+    from lifelog.worker import _normalize_category
+
+    assert _normalize_category("Work") == "work"
+    assert _normalize_category(" personal ") == "personal"
+    assert _normalize_category("not_meaningful") == "not_meaningful"
+    assert _normalize_category("transcription_failed") == "transcription_failed"
+    # The historical pollution: LLM typo stored verbatim before validation
+    assert _normalize_category("not_meanful") == "not_meaningful"
+    assert _normalize_category("OffLine") == "not_meaningful"
+    assert _normalize_category(None) == "not_meaningful"
+    assert _normalize_category(["work"]) == "work"
+
+
+def test_normalise_summary_validates_category():
+    from lifelog.worker import _normalise_summary
+
+    result = _normalise_summary({"summary": "s", "category": "not_meanful"})
+    assert result["category"] == "not_meaningful"

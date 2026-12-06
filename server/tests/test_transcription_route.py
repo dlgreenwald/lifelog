@@ -51,10 +51,17 @@ def test_stage_rejects_unknown_stage():
 
 
 def test_completion_persists_all_result_fields():
-    with patch(
-        "lifelog.routes.transcription.db.complete_transcription_job",
-        new_callable=AsyncMock,
-    ) as complete:
+    with (
+        patch(
+            "lifelog.routes.transcription.db.get_transcription_job",
+            new_callable=AsyncMock,
+        ) as get_job,
+        patch(
+            "lifelog.routes.transcription.db.complete_transcription_job",
+            new_callable=AsyncMock,
+        ) as complete,
+    ):
+        get_job.return_value = {"id": 4, "status": "processing"}
         response = _client().post(
             "/internal/transcription/complete/4",
             json={
@@ -65,6 +72,7 @@ def test_completion_persists_all_result_fields():
             },
         )
     assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
     assert complete.await_args.args == (
         4,
         {
@@ -85,3 +93,51 @@ def test_audio_rejects_non_processing_job():
     ):
         response = _client().get("/internal/transcription/audio/4")
     assert response.status_code == 409
+
+
+def test_complete_is_idempotent_for_done_job():
+    """A retried complete for an already-done job is a no-op success (#64)."""
+    with (
+        patch(
+            "lifelog.routes.transcription.db.get_transcription_job",
+            new_callable=AsyncMock,
+        ) as get_job,
+        patch(
+            "lifelog.routes.transcription.db.complete_transcription_job",
+            new_callable=AsyncMock,
+        ) as complete,
+    ):
+        get_job.return_value = {"id": 4, "status": "done"}
+        response = _client().post(
+            "/internal/transcription/complete/4",
+            json={
+                "segments": [],
+                "full_transcript": {"segments": []},
+                "speaker_map": {},
+                "speaker_segments": [],
+            },
+        )
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "idempotent": True}
+    complete.assert_not_awaited()
+
+
+def test_fail_rejects_done_job():
+    """A stale fail must not resurrect a done job (#64)."""
+    with (
+        patch(
+            "lifelog.routes.transcription.db.get_transcription_job",
+            new_callable=AsyncMock,
+        ) as get_job,
+        patch(
+            "lifelog.routes.transcription.db.fail_transcription_job",
+            new_callable=AsyncMock,
+        ) as fail,
+    ):
+        get_job.return_value = {"id": 4, "status": "done"}
+        response = _client().post(
+            "/internal/transcription/fail/4",
+            json={"error": "late duplicate"},
+        )
+    assert response.status_code == 409
+    fail.assert_not_awaited()

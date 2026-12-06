@@ -401,6 +401,7 @@ Schema changes are managed by [Alembic](https://alembic.sqlalchemy.org/) in `ser
 - `032_recording_notes.py` — Adds `notes TEXT NULL` column to recordings
 - `033_photos.py` — Adds photos table for device photo uploads (deduped on (user_id, sha256); no recording FK — association is by `captured_at` time window at read time)
 - `034_refinalize_after.py` — Adds `refinalize_after` to sessions: late-arriving utterances attached to a finalized session schedule a debounced re-finalization (full jobs re-queue when due)
+- `035_category_and_speaker_consolidation.py` — #88 normalizes drifted categories (`not_meanful` typo, historical `offline` backfill, legacy NULL) to `not_meaningful`; #121 backfills `speaker_segments` from the legacy `recordings.speakers` JSON for pre-016 rows and **drops the `speakers` column** (`speaker_segments` is the single source of truth); #64 adds `sessions.finalize_error_count` (bounded finalize-error backstop)
 
 **Running migrations:**
 
@@ -462,7 +463,7 @@ A failed build produces `conclusion: failure` for that component's job in `ci.ym
 
 ### Test counts
 
-Total: **~593 tests** across 5 components (222 server + 19 speaker-id + 101 transcription-worker + 139 dashboard + 112 firmware-ota).
+Total: **~586 tests** across 5 components (250 server + 19 speaker-id + 101 transcription-worker + 165 dashboard + 112 firmware-ota).
 
 ### Python test framework
 
@@ -557,9 +558,9 @@ Each component has a `build.sh` that runs its full verification pipeline. The to
 | Script | Steps |
 |--------|-------|
 | `build.sh` | Runs all component builds, reports pass/fail |
-| `server/build.sh` | venv bootstrap (uv) → ruff lint → pytest (222 tests) |
+| `server/build.sh` | venv bootstrap (uv) → ruff lint → pytest (250 tests) |
 | `speaker-id/build.sh` | venv bootstrap (uv) → ruff lint → pytest (19 tests) |
-| `dashboard/build.sh` | tsc type check → vite build → vitest (119 tests) → bundle size |
+| `dashboard/build.sh` | tsc type check → vite build → vitest (165 tests) → bundle size |
 | `transcription-worker/build.sh` | venv bootstrap (uv) → py_compile → ruff lint → format check → pip-audit → pytest (101 tests) |
 
 **Run everything:**
