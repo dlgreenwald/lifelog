@@ -820,3 +820,15 @@ class TestCheckAndEndInactiveSession:
             result = await check_and_end_inactive_session(session_id=3)
         assert result is False
         mock_conn.execute.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_get_unknown_speakers_ignores_permanent_short_labels(mock_conn):
+    """Sub-0.5 s raw labels are never re-picked (#161): they can never resolve."""
+    from lifelog.database import get_unknown_speakers
+
+    mock_conn.fetch.return_value = []
+    with patch("lifelog.database.pool", _make_mock_pool(mock_conn)):
+        await get_unknown_speakers(1)
+    sql = mock_conn.fetch.call_args.args[0]
+    assert ">= 0.5" in sql
