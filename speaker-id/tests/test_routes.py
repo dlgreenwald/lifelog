@@ -205,6 +205,29 @@ async def test_match_and_absorb_below_absorb_threshold_skips_update():
 
 
 @pytest.mark.asyncio
+async def test_match_without_weight_never_absorbs():
+    """No weight (non-eligible group) → match-only: clips below the enrollment
+    minimums may resolve a label but never enter the VP (#162 policy)."""
+    conn = _MockConn()
+    store = _store_with(conn)
+    with patch.object(store, "fetch_user_speakers", new_callable=AsyncMock) as fetch:
+        fetch.return_value = [
+            {
+                "speaker_id": 7,
+                "name": "Alice",
+                "is_self": False,
+                "embedding": "[1.0, 0.0]",
+                "sample_count": 2,
+                "weight": 2.0,
+            },
+        ]
+        result = await store.match_and_absorb(1, [1.0, 0.0], weight=None)
+    assert result["speaker_id"] == 7
+    assert result["similarity"] == 1.0
+    assert not any(kind == "execute" for kind, _, _ in conn.calls)
+
+
+@pytest.mark.asyncio
 async def test_enroll_creates_speaker_and_print():
     from speaker_id.store import VoiceprintStore
 
@@ -263,7 +286,7 @@ def test_resolve_matched():
         patch("speaker_id.routes.opus_to_wav", return_value=b"wav"),
         _patch_route_store(
             matched={"speaker_id": 7, "name": "Alice", "similarity": 0.95}
-        ),
+        ) as store_mock,
     ):
         response = _resolve_client().post(
             "/resolve",
@@ -280,6 +303,8 @@ def test_resolve_matched():
     assert data["created"] is False
     assert data["speaker_id"] == 7
     assert data["name"] == "Alice"
+    # Non-eligible group: absorb disabled (weight=None → match-only)
+    store_mock.match_and_absorb.assert_awaited_once_with(1, ANY, None)
 
 
 def test_resolve_enrolls_when_eligible_and_no_match():
