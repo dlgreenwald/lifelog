@@ -25,6 +25,24 @@ def _transcript_is_latin(transcript: str) -> bool:
     return not _NON_LATIN_SCRIPT_RE.search(transcript or "")
 
 
+def _speech_density_marker(segments: list[dict]) -> str:
+    """Computed speech density injected as real prompt evidence (#159)."""
+    try:
+        starts = [float(s.get("start", 0)) for s in segments]
+        ends = [float(s.get("end", 0)) for s in segments]
+    except (TypeError, ValueError):
+        return ""
+    span = max(ends) - min(starts)
+    if span <= 0:
+        return ""
+    speech = sum(e - s for s, e in zip(starts, ends))
+    pct = round(100 * speech / span)
+    return (
+        f"[speech density: {speech:.0f}s of speech across a {span:.0f}s span "
+        f"({pct}% of the time)]"
+    )
+
+
 def _summary_script_mismatch(text) -> bool:
     if not isinstance(text, str):
         text = json.dumps(text, ensure_ascii=False) if text else ""
@@ -305,12 +323,39 @@ Heuristics:
 - Sparsity rule: if the transcript contains one utterance or only \
   acknowledgments with no back-and-forth, the partition is "not_meaningful" \
   even if the words are intelligible.
+- Speech-density rule: the transcript is preceded by a computed marker like \
+  "[speech density: 26s of speech across a 542s span (5% of the time)]". When \
+  only a small fraction of the span contains speech — scattered single lines \
+  with multi-minute gaps — the microphone picked up drifting fragments of \
+  conversation happening elsewhere; classify "not_meaningful" even when \
+  individual lines are intelligible.
 - Time-of-day matters: standard work hours (roughly 09:00–17:00 on weekdays) \
   tilt toward "work"; late-night / early-morning hours tilt toward \
   "not_meaningful".
 - Longer recordings and multi-speaker conversations tend to be more important \
   and are more likely "personal" or "work".
 - A single speaker with brief or fragmented utterances is rarely important.
+
+=== CONVERSATIONAL FLOW ===
+
+Weigh whether the speech forms a real conversation or overheard fragments:
+
+Real conversation — stays "personal" or "work", however short:
+- someone asks and another speaker answers;
+- a speaker picks up or uses information another speaker just gave \
+  ("Did you take the trash out?" — "Yeah, this morning.");
+- corrections, follow-ups, or references to what the other speaker just said;
+- shared threads: the same people, objects, or plans recur across turns.
+
+Overheard/drifting pickup — classify "not_meaningful":
+- lines that never reference each other and share no thread;
+- questions left hanging with no response;
+- a speaker addressing no one, or fragments of other people's talk;
+- content that jumps between unrelated topics with every turn.
+
+Short but responsive exchanges are still a conversation. Long but unresponsive \
+text is not.
+
 
 === SUMMARY STYLE ===
 
@@ -644,7 +689,13 @@ def summarize_partition(segments: list[dict], llm_context: str = "") -> dict:
         }
 
     start = time.monotonic()
+    marker = _speech_density_marker(segments)
     formatted = _format_transcript(segments)
+    if marker:
+        # Real computed evidence injected above the transcript — the prompt's
+        # Speech-density rule references it (#159; unlike the split prompt's
+        # historical phantom markers, this one exists).
+        formatted = f"{marker}\n{formatted}"
     logger.info(
         "Summarizing partition (%d segments, %d chars) with model %s",
         len(segments),

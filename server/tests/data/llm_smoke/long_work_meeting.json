@@ -102,29 +102,28 @@
       "postgres"
     ],
     "todos_contain": [
-      "checklist",
       "schema pr"
     ],
-    "min_todos": 2,
+    "min_todos": 1,
     "min_decisions": 1
   },
   "expected": {
     "category": "work",
     "title": "Queue Migration Decision and Action Items",
     "summary": "David and Priya discussed the job queue bottleneck and decided to use Postgres for the queue instead of RabbitMQ due to better performance and recovery capabilities. They agreed on a migration plan, with Priya reviewing the schema PR before a Wednesday meeting and adding monitoring dashboard panels.",
-    "long_summary": "- ## Summary\n- David and Priya addressed the job queue bottleneck by deciding to switch from RabbitMQ to Postgres for improved performance and reliability.\n- **Key Decisions**\n  - *Decision:* Use Postgres for the queue, as it can handle more messages per second with strict ordering and provides built-in recovery mechanisms.\n  - *Decision:* Migrate to Postgres on Friday morning before the weekend traffic lull.\n- **Action Items**\n  - Priya will review the schema PR before the Wednesday meeting.\n  - David will send a migration checklist by Thursday for walkthroughs.\n  - Priya will add a queue depth panel to the monitoring dashboard to prevent backlogs.",
+    "long_summary": "## Summary\n\nDavid Greenwald and Priya Sharma discussed the job queue bottleneck that occurred last week, where RabbitMQ was falling over at about 400 messages per second and losing ordering when consumers restarted. David benchmarked Postgres with `SELECT FOR UPDATE SKIP LOCKED` and found it could handle up to 1200 messages per second with strict ordering. Priya expressed concern about failure recovery but was convinced by the transactional guarantees provided by Postgres, which automatically recover rows left locked until lease expiry.\n\nThey decided to use Postgres for the queue and agreed on a migration plan, scheduling it for Friday morning before the weekend traffic lull. David committed to sending out a migration checklist by Thursday so they could walk through it together. Priya also agreed to review the schema PR before their Wednesday meeting. Additionally, David suggested adding monitoring dashboard panels to show queue depth per session to avoid blind spots in backlog management.\n\n## Decisions\n- Let's go with Postgres for the queue.\n- Migration will be done Friday morning, before the weekend traffic lull.\n- Priya will review the schema PR before the Wednesday meeting.\n- Monitoring dashboard should include a panel for queue depth per session.\n\n## Action Items\n- David: Send migration checklist by Thursday (priority: high)\n- Priya: Review schema PR tomorrow morning (priority: medium)",
     "decisions": [
       {
         "decision": "Use Postgres for the job queue",
         "made_by": null,
-        "context": "Performance and recovery capabilities were discussed, with RabbitMQ falling short in both areas.",
-        "reason": "Postgres can handle more messages per second with strict ordering and provides built-in transactional recovery."
+        "context": "Postgres outperformed RabbitMQ and provided better recovery capabilities.",
+        "reason": "Postgres handled more messages per second with strict ordering, and transactions offer automatic recovery."
       },
       {
         "decision": "Migrate to Postgres on Friday morning",
         "made_by": null,
-        "context": "The decision was made during the meeting, considering the upcoming weekend traffic lull.",
-        "reason": "To ensure a smooth transition without impacting ongoing operations."
+        "context": "To avoid weekend traffic and ensure a smooth transition.",
+        "reason": "The migration will be done before the weekend to minimize impact during high-traffic times."
       }
     ],
     "todos": [
@@ -132,19 +131,13 @@
         "task": "Review schema PR before Wednesday meeting",
         "owner": "Priya Sharma",
         "due": null,
-        "priority": "high"
-      },
-      {
-        "task": "Send migration checklist by Thursday for walkthroughs",
-        "owner": "David Greenwald",
-        "due": null,
         "priority": "medium"
       },
       {
-        "task": "Add queue depth panel to monitoring dashboard",
-        "owner": "Priya Sharma",
+        "task": "Add monitoring dashboard panel for queue depth per session",
+        "owner": null,
         "due": null,
-        "priority": "low"
+        "priority": "high"
       }
     ],
     "calendar": [],

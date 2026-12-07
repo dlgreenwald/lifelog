@@ -128,6 +128,51 @@ def test_summarize():
     assert "Alice" in user_msg
 
 
+def test_summarize_injects_speech_density_marker():
+    """The partition prompt carries real computed density evidence above the
+    transcript (#159) — the Speech-density rule references it."""
+    from lifelog.pipeline.llm import summarize
+
+    mock_client = MagicMock()
+    mock_client.chat.completions.create.return_value = MagicMock(
+        choices=[
+            MagicMock(
+                message=MagicMock(
+                    content=json.dumps(
+                        {
+                            "category": "personal",
+                            "summary": "s",
+                            "long_summary": "",
+                            "decisions": [],
+                            "todos": [],
+                            "calendar": [],
+                            "notes": [],
+                            "conversation_changes": [],
+                        }
+                    )
+                )
+            )
+        ]
+    )
+    # 10s of speech spread across a 400s span → 2.5%
+    segments = [
+        {"name": "A", "start": 0.0, "end": 5.0, "text": "hello"},
+        {"name": "A", "start": 395.0, "end": 400.0, "text": "bye"},
+    ]
+
+    with patch("lifelog.pipeline.llm.client", mock_client):
+        summarize(segments)
+
+    user_msg = mock_client.chat.completions.create.call_args.kwargs["messages"][1][
+        "content"
+    ]
+    assert (
+        "[speech density: 10s of speech across a 400s span (2% of the time)]"
+        in user_msg
+    )
+    assert user_msg.index("[speech density") < user_msg.index("hello")
+
+
 def test_summarize_with_context():
     """summarize() includes llm_context in the prompt sent to the LLM."""
     from lifelog.pipeline.llm import summarize

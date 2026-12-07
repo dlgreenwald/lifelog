@@ -58,7 +58,7 @@
   },
   "expected": {
     "category": "not_meaningful",
-    "title": "Short Acknowledgments and Noise",
+    "title": "",
     "summary": "",
     "long_summary": "",
     "decisions": [],

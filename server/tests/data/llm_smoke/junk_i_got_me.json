@@ -21,9 +21,9 @@
   },
   "expected": {
     "category": "not_meaningful",
-    "title": "Acknowledgment",
-    "summary": "Speaker acknowledged a statement.",
-    "long_summary": "- Speaker made an acknowledgment.\n\nThis brief utterance does not provide any substantive content or context for further analysis, making it non-meaningful in the broader conversation.",
+    "title": "",
+    "summary": "",
+    "long_summary": "",
     "decisions": [],
     "todos": [],
     "calendar": [],

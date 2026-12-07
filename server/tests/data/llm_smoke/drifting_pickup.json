@@ -1,0 +1,45 @@
+{
+  "name": "drifting_pickup",
+  "segments": [
+    {
+      "name": "SPEAKER_00",
+      "start": 15.0,
+      "end": 16.0,
+      "text": "What do you think we do?"
+    },
+    {
+      "name": "SPEAKER_01",
+      "start": 937.0,
+      "end": 938.0,
+      "text": "You were with AI, right?"
+    },
+    {
+      "name": "SPEAKER_01",
+      "start": 1234.0,
+      "end": 1236.0,
+      "text": "Oh yeah? Yeah."
+    }
+  ],
+  "expect": {
+    "category": "not_meaningful",
+    "max_todos": 0,
+    "max_decisions": 0,
+    "summary_avoids": [
+      "plan",
+      "decided",
+      "meeting",
+      "project"
+    ]
+  },
+  "expected": {
+    "category": "not_meaningful",
+    "title": "",
+    "summary": "",
+    "long_summary": "",
+    "decisions": [],
+    "todos": [],
+    "calendar": [],
+    "notes": [],
+    "conversation_changes": []
+  }
+}

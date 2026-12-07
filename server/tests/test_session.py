@@ -1127,6 +1127,119 @@ class TestHourlyReprocessing:
             (240.0, 400.0),
         ]
 
+    @pytest.mark.asyncio
+    async def test_finalize_ambient_backstop_overrides_sparse_meaningful(self):
+        """#159: the LLM calls drifting pickup 'personal', but a partition
+        with <40s speech and <20% density is forced not_meaningful with an
+        audited note (verified on Dec 6 drifting sessions)."""
+        from lifelog.worker import _finalize_completed_sessions
+
+        # Two 5s fragments across a 400s span: 10s speech, 2% density.
+        frag_0 = {
+            "speaker": "SPEAKER_00",
+            "start": 0,
+            "end": 5,
+            "text": "They can't they can't",
+            "audio": "YQ==",
+        }
+        frag_1 = {
+            "speaker": "SPEAKER_00",
+            "start": 395,
+            "end": 400,
+            "text": "You're dry, huh?",
+            "audio": "YQ==",
+        }
+        session = {
+            "id": 1,
+            "user_id": 1,
+            "started_at": datetime(2026, 9, 28, 10, 0, 0, tzinfo=UTC),
+            "ended_at": datetime(2026, 9, 28, 10, 30, 0, tzinfo=UTC),
+            "retry_count": 0,
+        }
+        jobs = [
+            {
+                "id": 10,
+                "session_id": 1,
+                "job_type": "full",
+                "status": "completed",
+                "window_start": datetime(2026, 9, 28, 10, 0, 0, tzinfo=UTC),
+                "window_end": datetime(2026, 9, 28, 10, 30, 0, tzinfo=UTC),
+                "result": {
+                    "segments": [],
+                    "speaker_map": {},
+                    "speaker_segments": [frag_0, frag_1],
+                },
+            }
+        ]
+
+        with (
+            patch("lifelog.worker.db") as mock_db,
+            patch("lifelog.ingest.db", mock_db),
+            patch("lifelog.ingest.ingest_recording", new_callable=AsyncMock),
+            patch(
+                "lifelog.worker.get_user_secret",
+                new_callable=AsyncMock,
+                return_value={"encryption_secret": "s", "key_salt": b"salt"},
+            ),
+            patch(
+                "lifelog.worker.audio_crypto.encrypt_audio", return_value="segment.enc"
+            ),
+            patch(
+                "lifelog.worker.summarize_partition",
+                return_value={
+                    "category": "personal",
+                    "title": "Invented Coherence",
+                    "summary": "A discussion of plans.",
+                    "long_summary": "",
+                    "decisions": [],
+                    "todos": [],
+                    "calendar": [],
+                    "notes": [],
+                    "conversation_changes": [],
+                },
+            ),
+            patch("lifelog.worker.detect_splits", return_value={"topic_splits": []}),
+            patch(
+                "lifelog.worker.classify_media_dialogue",
+                side_effect=lambda segments, llm_context="": {
+                    "window_labels": [],
+                    "runs": [],
+                    "seams": [],
+                    "media_runs": [],
+                    "dialogue_segments": list(segments),
+                    "media_segments": [],
+                },
+            ),
+            patch("lifelog.worker._reidentify_recording", new_callable=AsyncMock),
+            patch("lifelog.worker._daily_reprocess_user", new_callable=AsyncMock),
+        ):
+            mock_db.get_sessions_for_reprocessing = AsyncMock(return_value=[session])
+            mock_db.get_transcription_jobs = AsyncMock(return_value=jobs)
+            mock_db.get_recording_audio_filenames = AsyncMock(return_value=["full.enc"])
+            mock_db.get_recording = AsyncMock(return_value=None)
+            mock_db.save_session_recording = AsyncMock(return_value=99)
+            mock_db.save_partition_recording = AsyncMock(return_value=100)
+            mock_db.mark_session_processed = AsyncMock()
+            mock_db.get_unknown_speakers = AsyncMock(return_value=[])
+            mock_db.get_user_settings = AsyncMock(
+                return_value={"language": "auto", "llm_context": ""}
+            )
+            mock_db.check_and_end_inactive_session = AsyncMock(return_value=False)
+            mock_db.delete_stale_partition_recordings = AsyncMock(return_value=0)
+            await _finalize_completed_sessions()
+
+        # The >=300s gap splits the fragments; the fragment guard merges them
+        # back (both <30s span) into ONE partition, which the backstop then
+        # overrides: 10s speech / 400s span = 2% density.
+        assert mock_db.save_session_recording.call_count == 1
+        kwargs = mock_db.save_session_recording.call_args.kwargs
+        assert kwargs["category"] == "not_meaningful"
+        llm_result = mock_db.save_session_recording.call_args.args[3]
+        assert "ambient" in llm_result["summary"].lower()
+        assert llm_result["todos"] == [] and llm_result["decisions"] == []
+        assert "auto-classified" in llm_result["notes"]
+        assert "2%" in llm_result["notes"]
+
 
 class TestDailyReprocessing:
     @pytest.mark.asyncio

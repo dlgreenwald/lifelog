@@ -22,11 +22,18 @@
   },
   "expected": {
     "category": "work",
-    "title": "Deploy Auth Fix",
-    "summary": "David requested that Priya deploy an authentication fix to the staging environment, which she completed successfully.",
-    "long_summary": "- David Greenwald asked Priya Sharma to deploy an auth fix to the staging environment.\n- Priya confirmed the deployment was successful by stating it is live and the pipeline ran without errors.\n\n## Decisions Made\n- None explicitly stated in this exchange.\n\n## Action Items\n- None explicitly stated in this exchange.",
+    "title": "Deployment Request and Confirmation",
+    "summary": "David requested that Priya deploy an authentication fix to the staging environment, which she confirmed had been completed successfully.",
+    "long_summary": "- David Greenwald asked Priya Sharma to deploy a new authentication fix to the staging environment.\n- Priya Sharma responded affirmatively, stating that the deployment was successful and the pipeline ran without errors.",
     "decisions": [],
-    "todos": [],
+    "todos": [
+      {
+        "task": "Verify the staging environment for any issues related to the auth fix",
+        "owner": null,
+        "due": null,
+        "priority": "medium"
+      }
+    ],
     "calendar": [],
     "notes": [],
     "conversation_changes": []

@@ -34,8 +34,8 @@
   "expected": {
     "category": "personal",
     "title": "Trash Removal Confirmation",
-    "summary": "David asked if the trash was taken out and received confirmation from Maya that it was done in the morning before her work.",
-    "long_summary": "- David inquired about the status of the trash removal.\n- Maya confirmed she took the trash out this morning before going to work.\n\n## Context\nThe conversation is a brief exchange between a couple, likely discussing household chores and daily activities. The topic revolves around household maintenance tasks that need to be completed regularly.",
+    "summary": "David asked if Maya had taken the trash out, and she confirmed that she did in the morning before going to work.",
+    "long_summary": "- David asked if Maya had taken the trash out.\n- Maya confirmed that she took it out this morning before going to work.",
     "decisions": [],
     "todos": [],
     "calendar": [],

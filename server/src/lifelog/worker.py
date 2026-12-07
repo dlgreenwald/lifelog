@@ -45,6 +45,22 @@ _MEDIA_LLM_RESULT = {
 }
 _MEDIA_BOUNDARY_REASON = "media: classifier MEDIA stretch"
 
+# Ambient-drift backstop (#159): a partition the LLM calls meaningful but whose
+# speech is both tiny and scattered is drifting out-of-room pickup.
+AMBIENT_MIN_SPEECH_SECONDS = 40.0
+AMBIENT_MAX_DENSITY = 0.20
+_AMBIENT_LLM_RESULT = {
+    "category": "not_meaningful",
+    "title": "",
+    "summary": "Overheard or ambient audio fragments; no sustained conversation.",
+    "long_summary": "",
+    "decisions": [],
+    "todos": [],
+    "calendar": [],
+    "notes": "",
+    "conversation_changes": [],
+}
+
 logger = structlog.get_logger()
 # Naive datetime minimum — all postgres TIMESTAMP columns are naive (no tzinfo).
 # Used as sort fallback; comparisons between naive datetimes are well-defined.
@@ -1614,6 +1630,37 @@ async def _finalize_completed_sessions() -> None:
                     # all-media session keeps the preset not_meaningful result
                     llm_result = _MEDIA_LLM_RESULT
                 category = _normalize_category(llm_result.get("category"))
+
+                # Ambient-drift backstop: the LLM's category loses to computed
+                # speech density when the partition is both tiny and scattered.
+                if category in ("personal", "work"):
+                    speech = _partition_speech_seconds(partition)
+                    span = float(partition[-1].get("end", 0)) - float(
+                        partition[0].get("start", 0)
+                    )
+                    density = speech / span if span > 0 else 1.0
+                    if (
+                        speech < AMBIENT_MIN_SPEECH_SECONDS
+                        and density < AMBIENT_MAX_DENSITY
+                    ):
+                        logger.warning(
+                            "ambient_sparse_override",
+                            session_id=session["id"],
+                            partition=part_idx,
+                            llm_category=category,
+                            speech_seconds=round(speech),
+                            span_seconds=round(span),
+                            density=round(density, 2),
+                        )
+                        llm_result = {
+                            **_AMBIENT_LLM_RESULT,
+                            "notes": (
+                                "auto-classified not_meaningful: "
+                                f"{speech:.0f}s of speech across a {span:.0f}s span "
+                                f"({density:.0%} density)"
+                            ),
+                        }
+                        category = "not_meaningful"
 
                 # Filter transcript segments to only include those within this partition's
                 # time range, so each partition recording gets only the relevant transcript.

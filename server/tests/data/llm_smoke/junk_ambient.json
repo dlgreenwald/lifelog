@@ -26,8 +26,8 @@
   },
   "expected": {
     "category": "not_meaningful",
-    "title": "Silence and Acknowledgment",
-    "summary": "The conversation consists of a brief acknowledgment followed by silence.",
+    "title": "",
+    "summary": "",
     "long_summary": "",
     "decisions": [],
     "todos": [],
