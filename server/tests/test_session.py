@@ -302,6 +302,25 @@ class TestSessionCRUD:
         assert "created_at < s.ended_at" not in sql
 
     @pytest.mark.asyncio
+    async def test_get_sessions_for_finalization_requires_jobs(self, mock_conn):
+        """#178 regression: the finalize loop selects ended sessions WITH full
+        jobs (waiting/failed/done); bare-ended ones belong to the sweep."""
+        from lifelog.database import get_sessions_for_finalization
+
+        mock_conn.fetch.return_value = []
+        pool = _make_mock_pool(mock_conn)
+
+        with patch("lifelog.database.pool", pool):
+            await get_sessions_for_finalization()
+
+        sql = mock_conn.fetch.call_args.args[0]
+        assert "s.status = 'ended'" in sql
+        assert (
+            "EXISTS (\n                      SELECT 1 FROM transcription_jobs j" in sql
+        )
+        assert "j.job_type = 'full' OR j.job_type IS NULL" in sql
+
+    @pytest.mark.asyncio
     async def test_get_sessions_by_date_range(self, mock_conn):
         from lifelog.database import get_sessions_by_date_range
 
@@ -715,7 +734,7 @@ class TestHourlyReprocessing:
             patch("lifelog.worker._reidentify_recording", new_callable=AsyncMock),
             patch("lifelog.worker._daily_reprocess_user", new_callable=AsyncMock),
         ):
-            mock_db.get_sessions_for_reprocessing = AsyncMock(return_value=[session])
+            mock_db.get_sessions_for_finalization = AsyncMock(return_value=[session])
             mock_db.get_transcription_jobs = AsyncMock(return_value=jobs)
             mock_db.get_recording_audio_filenames = AsyncMock(return_value=["full.enc"])
             mock_db.get_recording = AsyncMock(return_value=None)
@@ -848,7 +867,7 @@ class TestHourlyReprocessing:
             patch("lifelog.worker._reidentify_recording", new_callable=AsyncMock),
             patch("lifelog.worker._daily_reprocess_user", new_callable=AsyncMock),
         ):
-            mock_db.get_sessions_for_reprocessing = AsyncMock(return_value=[session])
+            mock_db.get_sessions_for_finalization = AsyncMock(return_value=[session])
             mock_db.get_transcription_jobs = AsyncMock(return_value=jobs)
             mock_db.get_recording_audio_filenames = AsyncMock(return_value=["full.enc"])
             mock_db.get_recording = AsyncMock(return_value=None)
@@ -981,7 +1000,7 @@ class TestHourlyReprocessing:
             patch("lifelog.worker._reidentify_recording", new_callable=AsyncMock),
             patch("lifelog.worker._daily_reprocess_user", new_callable=AsyncMock),
         ):
-            mock_db.get_sessions_for_reprocessing = AsyncMock(return_value=[session])
+            mock_db.get_sessions_for_finalization = AsyncMock(return_value=[session])
             mock_db.get_transcription_jobs = AsyncMock(return_value=jobs)
             mock_db.get_recording_audio_filenames = AsyncMock(return_value=["full.enc"])
             mock_db.get_recording = AsyncMock(return_value=None)
@@ -1117,7 +1136,7 @@ class TestHourlyReprocessing:
             patch("lifelog.worker._reidentify_recording", new_callable=AsyncMock),
             patch("lifelog.worker._daily_reprocess_user", new_callable=AsyncMock),
         ):
-            mock_db.get_sessions_for_reprocessing = AsyncMock(return_value=[session])
+            mock_db.get_sessions_for_finalization = AsyncMock(return_value=[session])
             mock_db.get_transcription_jobs = AsyncMock(return_value=jobs)
             mock_db.get_recording_audio_filenames = AsyncMock(return_value=["full.enc"])
             mock_db.get_recording = AsyncMock(return_value=None)
@@ -1236,7 +1255,7 @@ class TestHourlyReprocessing:
             patch("lifelog.worker._reidentify_recording", new_callable=AsyncMock),
             patch("lifelog.worker._daily_reprocess_user", new_callable=AsyncMock),
         ):
-            mock_db.get_sessions_for_reprocessing = AsyncMock(return_value=[session])
+            mock_db.get_sessions_for_finalization = AsyncMock(return_value=[session])
             mock_db.get_transcription_jobs = AsyncMock(return_value=jobs)
             mock_db.get_recording_audio_filenames = AsyncMock(return_value=["full.enc"])
             mock_db.get_recording = AsyncMock(return_value=None)
@@ -1362,7 +1381,7 @@ class TestHourlyReprocessing:
             ) as mock_apply,
             patch("lifelog.worker._daily_reprocess_user", new_callable=AsyncMock),
         ):
-            mock_db.get_sessions_for_reprocessing = AsyncMock(return_value=[session])
+            mock_db.get_sessions_for_finalization = AsyncMock(return_value=[session])
             mock_db.get_transcription_jobs = AsyncMock(return_value=jobs)
             mock_db.get_recording_audio_filenames = AsyncMock(return_value=["full.enc"])
             mock_db.get_recording = AsyncMock(return_value={"id": 99})
