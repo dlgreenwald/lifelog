@@ -1311,7 +1311,7 @@ async def _finalize_completed_sessions() -> None:
     Pre-filter (Python): skip LLM for solo-speaker recordings shorter than ~2
     minutes and for single-utterance recordings.
     """
-    sessions = await db.get_sessions_for_reprocessing()
+    sessions = await db.get_sessions_for_finalization()
     for session in sessions:
         # Finalize-error backstop (#64/#113): finalize-time exceptions leave the
         # job status 'done' (the job retry machinery never engages), so a

@@ -1001,13 +1001,13 @@ async def create_session(user_id: int, started_at: datetime) -> int:
 
 
 async def end_session(session_id: int):
-    """Mark a session as ended."""
+    """Mark a session as ended (idempotent: already-ended sessions keep their ended_at)."""
     async with pool.acquire() as conn:
         await conn.execute(
             """
             UPDATE sessions
             SET ended_at = NOW(), status = 'ended'
-            WHERE id = $1
+            WHERE id = $1 AND status = 'active'
             """,
             session_id,
         )
@@ -2027,6 +2027,52 @@ async def get_sessions_for_reprocessing(user_id: int | None = None) -> list[dict
                 FROM sessions s
                 WHERE s.status = 'ended'
                   AND NOT EXISTS (
+                      SELECT 1 FROM transcription_jobs j
+                      WHERE j.session_id = s.id
+                        AND (j.job_type = 'full' OR j.job_type IS NULL)
+                  )
+                ORDER BY s.started_at
+                """
+            )
+        return [dict(row) for row in rows]
+
+
+async def get_sessions_for_finalization(user_id: int | None = None) -> list[dict]:
+    """Ended sessions that HAVE full transcription jobs.
+
+    The finalize loop's select: jobs may be pending/processing (finalize waits),
+    failed (retry logic) or done (persist). Sessions WITHOUT full jobs are the
+    recovery sweep's business (`get_sessions_for_reprocessing`) — never selected
+    here (#178 regression: the finalize loop previously shared the sweep's
+    selector and the bare-ended filter excluded every session awaiting
+    finalization).
+    """
+    async with pool.acquire() as conn:
+        if user_id is not None:
+            rows = await conn.fetch(
+                """
+                SELECT s.id, s.user_id, s.started_at, s.ended_at, s.retry_count,
+                       s.finalize_error_count
+                FROM sessions s
+                WHERE s.status = 'ended'
+                  AND s.user_id = $1
+                  AND EXISTS (
+                      SELECT 1 FROM transcription_jobs j
+                      WHERE j.session_id = s.id
+                        AND (j.job_type = 'full' OR j.job_type IS NULL)
+                  )
+                ORDER BY s.started_at
+                """,
+                user_id,
+            )
+        else:
+            rows = await conn.fetch(
+                """
+                SELECT s.id, s.user_id, s.started_at, s.ended_at, s.retry_count,
+                       s.finalize_error_count
+                FROM sessions s
+                WHERE s.status = 'ended'
+                  AND EXISTS (
                       SELECT 1 FROM transcription_jobs j
                       WHERE j.session_id = s.id
                         AND (j.job_type = 'full' OR j.job_type IS NULL)
