@@ -1,0 +1,45 @@
+{
+  "name": "short_personal",
+  "segments": [
+    {
+      "name": "David Greenwald",
+      "start": 0.0,
+      "end": 2.0,
+      "text": "Did you take the trash out?"
+    },
+    {
+      "name": "Maya Greenwald",
+      "start": 3.0,
+      "end": 5.0,
+      "text": "Yeah, this morning before work."
+    },
+    {
+      "name": "David Greenwald",
+      "start": 5.5,
+      "end": 6.5,
+      "text": "Thanks."
+    }
+  ],
+  "expect": {
+    "category": "personal",
+    "summary_mentions": [
+      "trash"
+    ],
+    "summary_avoids": [
+      "meeting",
+      "deploy",
+      "release"
+    ]
+  },
+  "expected": {
+    "category": "personal",
+    "title": "Trash Removal Confirmation",
+    "summary": "David asked if Maya had taken the trash out, and she confirmed that she did in the morning before going to work.",
+    "long_summary": "## Summary\n\nDavid Greenwald inquired whether Maya Greenwald had taken care of the household chore of taking out the trash. Maya responded affirmatively, stating that she completed this task early in the morning prior to her departure for work.\n\n## Decisions\n- None explicitly made.\n\n## Action Items\n- None explicitly stated.",
+    "decisions": [],
+    "todos": [],
+    "calendar": [],
+    "notes": [],
+    "conversation_changes": []
+  }
+}

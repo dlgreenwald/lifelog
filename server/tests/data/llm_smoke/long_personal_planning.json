@@ -1,0 +1,141 @@
+{
+  "name": "long_personal_planning",
+  "segments": [
+    {
+      "name": "David Greenwald",
+      "start": 0.0,
+      "end": 6.0,
+      "text": "So what are we doing for Grandma's birthday this weekend?"
+    },
+    {
+      "name": "Maya Greenwald",
+      "start": 7.0,
+      "end": 14.0,
+      "text": "i talked to aunt carol yesterday she wants everyone at her place but sunday is bad for the cousins they have a recital thing so"
+    },
+    {
+      "name": "David Greenwald",
+      "start": 15.0,
+      "end": 22.0,
+      "text": "Then Saturday it is. The kids have swimming in the morning but they're free after noon."
+    },
+    {
+      "name": "Maya Greenwald",
+      "start": 23.0,
+      "end": 30.0,
+      "text": "After noon works. Carol said she'd rather do a late lunch than dinner, around two."
+    },
+    {
+      "name": "David Greenwald",
+      "start": 31.0,
+      "end": 38.0,
+      "text": "two o'clock is fine should we bring anything last time she was upset nobody brought dessert right"
+    },
+    {
+      "name": "Maya Greenwald",
+      "start": 39.0,
+      "end": 47.0,
+      "text": "That's what I heard. I'll pick up the cake from the bakery on Saturday morning — the lemon one she likes."
+    },
+    {
+      "name": "David Greenwald",
+      "start": 48.0,
+      "end": 55.0,
+      "text": "Perfect. I'll grab flowers and a card on the way. What about a gift?"
+    },
+    {
+      "name": "Maya Greenwald",
+      "start": 56.0,
+      "end": 64.0,
+      "text": "Carol said she wants a bird feeder for the garden. Let's go in on that together, maybe thirty each."
+    },
+    {
+      "name": "David Greenwald",
+      "start": 65.0,
+      "end": 72.0,
+      "text": "deal so to recap saturday carol's place two o'clock lemon cake and a bird feeder okay"
+    },
+    {
+      "name": "Maya Greenwald",
+      "start": 73.0,
+      "end": 80.0,
+      "text": "That's it. Oh — should we invite Uncle Ray? He called Carol twice last month."
+    },
+    {
+      "name": "David Greenwald",
+      "start": 81.0,
+      "end": 88.0,
+      "text": "Yes, tell Carol to add him. Family is family."
+    },
+    {
+      "name": "Maya Greenwald",
+      "start": 89.0,
+      "end": 97.0,
+      "text": "Okay, I'll text her tonight. And let's decide now: Sunday dinner at six, just us, to decompress after Saturday."
+    }
+  ],
+  "expect": {
+    "category": "personal",
+    "summary_mentions": [
+      "saturday",
+      "cake"
+    ],
+    "decisions_contain": [
+      "saturday"
+    ],
+    "todos_contain": [
+      "cake"
+    ],
+    "min_todos": 1,
+    "min_decisions": 1
+  },
+  "expected": {
+    "category": "personal",
+    "title": "Grandma’s Birthday Plans",
+    "summary": "The family discussed and finalized plans for Grandma's birthday celebration on Saturday. They agreed to meet at Aunt Carol's place for a late lunch around two o'clock, bringing a lemon cake and a bird feeder as gifts.",
+    "long_summary": "- **Summary**: The family discussed and finalized plans for Grandma's birthday celebration on Saturday. They agreed to meet at Aunt Carol's place for a late lunch around two o'clock, bringing a lemon cake and a bird feeder as gifts.\n\n- **Decisions Made**:\n  - Decided to have the gathering at Aunt Carol’s place on Saturday at 2 PM.\n  - Agreed that Maya will pick up a lemon cake from the bakery for Grandma.\n  - Decided to buy a bird feeder together, with each contributing $30 towards it.\n\n- **Action Items**:\n  - Maya: Pick up the lemon cake from the bakery on Saturday morning.\n  - David: Grab flowers and a card on the way to Aunt Carol's place.\n  - Both: Decide now that Sunday dinner will be at six, just the family, to decompress after Saturday.",
+    "decisions": [
+      {
+        "decision": "Agreed to have the gathering at Aunt Carol’s place on Saturday at 2 PM",
+        "made_by": null,
+        "context": "Discussed availability and preferences of all family members",
+        "reason": "Aunt Carol prefers a late lunch over dinner, and the kids are free after noon."
+      },
+      {
+        "decision": "Agreed that Maya will pick up a lemon cake from the bakery for Grandma",
+        "made_by": null,
+        "context": "Recalled last year's issue with no dessert brought",
+        "reason": "To ensure Grandma has her favorite dessert this time around."
+      },
+      {
+        "decision": "Decided to buy a bird feeder together, with each contributing $30 towards it",
+        "made_by": null,
+        "context": "Aunt Carol requested a bird feeder for the garden",
+        "reason": "To give a thoughtful and practical gift that fits Aunt Carol's interests."
+      }
+    ],
+    "todos": [
+      {
+        "task": "Pick up the lemon cake from the bakery on Saturday morning",
+        "owner": "Maya Greenwald",
+        "due": null,
+        "priority": "high"
+      },
+      {
+        "task": "Grab flowers and a card on the way to Aunt Carol's place",
+        "owner": "David Greenwald",
+        "due": null,
+        "priority": "medium"
+      },
+      {
+        "task": "Decide now that Sunday dinner will be at six, just the family, to decompress after Saturday",
+        "owner": null,
+        "due": null,
+        "priority": "low"
+      }
+    ],
+    "calendar": [],
+    "notes": [],
+    "conversation_changes": []
+  }
+}
