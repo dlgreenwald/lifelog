@@ -26,6 +26,7 @@ from lifelog.instant_client import (
     wait_for_event as instant_wait_for_event,
 )
 from lifelog.pipeline.llm import detect_splits, summarize_partition
+from lifelog.pipeline.meaningfulness import classify_meaningfulness
 from lifelog.pipeline.media import attach_media_runs, classify_media_dialogue
 
 # Fixed Pass-2 result for media partitions: no LLM extraction on
@@ -1623,9 +1624,35 @@ async def _finalize_completed_sessions() -> None:
                     # summary/todo/decision LLM extraction on media content.
                     llm_result = _MEDIA_LLM_RESULT
                 elif not all_media:
-                    llm_result = summarize_partition(
-                        named_part, llm_context=llm_context
-                    )
+                    # Stage M gates Pass 2: drifting pickup never pays for a
+                    # summarization call (#159).
+                    m = classify_meaningfulness(named_part, llm_context=llm_context)
+                    if not m["meaningful"]:
+                        logger.warning(
+                            "meaningfulness_rejected",
+                            session_id=session["id"],
+                            partition=part_idx,
+                            gates=m["gates"],
+                            speech_seconds=round(m["speech_seconds"]),
+                            span_seconds=round(m["span_seconds"]),
+                            density=round(m["density"], 2),
+                            uptake=m["uptake_exchanges"],
+                            bits=m["new_information_bits"],
+                        )
+                        llm_result = {
+                            **_AMBIENT_LLM_RESULT,
+                            "notes": (
+                                "auto-classified not_meaningful: "
+                                f"{m['speech_seconds']:.0f}s of speech across a "
+                                f"{m['span_seconds']:.0f}s span "
+                                f"({m['density']:.0%} density); "
+                                f"gates={m['gates']}"
+                            ),
+                        }
+                    else:
+                        llm_result = summarize_partition(
+                            named_part, llm_context=llm_context
+                        )
                 else:
                     # all-media session keeps the preset not_meaningful result
                     llm_result = _MEDIA_LLM_RESULT
