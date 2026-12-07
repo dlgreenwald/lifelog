@@ -431,6 +431,19 @@ def _summarize_day_once(transcripts: str, llm_context: str = "") -> dict:
     return {"daily_summary": summary}
 
 
+def _daily_digest_text(value) -> str:
+    """Coerce a daily_summary value to text.
+
+    The model sometimes returns the summary as an object ({"Work": …,
+    "Personal": …}) instead of a string; serialize it rather than crash.
+    """
+    if isinstance(value, str):
+        return value.strip()
+    if value is None:
+        return ""
+    return json.dumps(value, ensure_ascii=False)
+
+
 def summarize_day(transcripts: str, llm_context: str = "") -> dict:
     """Summarize a day's transcripts into Work/Personal sections.
 
@@ -446,7 +459,7 @@ def summarize_day(transcripts: str, llm_context: str = "") -> dict:
     for i, chunk in enumerate(chunks, start=1):
         logger.info("Daily summary chunk %d/%d (%d chars)", i, len(chunks), len(chunk))
         out = _summarize_day_once(chunk, llm_context)
-        digest = (out.get("daily_summary") or "").strip()
+        digest = _daily_digest_text(out.get("daily_summary"))
         if digest:
             digests.append(f"Part {i}:\n{digest[:_DAILY_DIGEST_CHAR_CAP]}")
     if not digests:
@@ -454,7 +467,7 @@ def summarize_day(transcripts: str, llm_context: str = "") -> dict:
 
     combined = "\n\n".join(digests)
     final = _summarize_day_once(combined, llm_context)
-    if not (final.get("daily_summary") or "").strip():
+    if not _daily_digest_text(final.get("daily_summary")):
         final = {"daily_summary": combined}
     return final
 

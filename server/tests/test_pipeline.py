@@ -241,6 +241,58 @@ def test_daily_chunks_respects_line_boundaries():
     assert "\n".join(chunks) == transcripts  # lossless
 
 
+def test_summarize_day_tolerates_object_digests():
+    """The model sometimes returns daily_summary as an object ({"Work": …,
+    "Personal": …}); the chunked path must serialize, not crash (#159)."""
+    from lifelog.pipeline.llm import DAILY_CHUNK_CHARS, summarize_day
+
+    mock_client = MagicMock()
+    responses = [
+        json.dumps({"daily_summary": {"Work": "w", "Personal": "p"}}),
+        json.dumps({"daily_summary": "digest 2"}),
+        json.dumps({"daily_summary": "digest 3"}),
+        json.dumps({"daily_summary": "final"}),
+    ]
+    mock_client.chat.completions.create.side_effect = [
+        MagicMock(choices=[MagicMock(message=MagicMock(content=c))]) for c in responses
+    ]
+    lines = [f"[{i}.0s] Alice: line {i} " + "x" * 40 for i in range(1500)]
+    with patch("lifelog.pipeline.llm.client", mock_client):
+        result = summarize_day("\n".join(lines))
+
+    assert result == {"daily_summary": "final"}
+    reduce_msg = mock_client.chat.completions.create.call_args_list[-1].kwargs[
+        "messages"
+    ][1]["content"]
+    assert '"Work": "w"' in reduce_msg and "digest 3" in reduce_msg
+    assert (
+        len(
+            mock_client.chat.completions.create.call_args_list[-1].kwargs["messages"][
+                1
+            ]["content"]
+        )
+        <= DAILY_CHUNK_CHARS
+    )
+
+
+def test_summarize_day_object_daily_summary_single_chunk_passthrough():
+    """A single-chunk day keeps whatever shape the model returned."""
+    from lifelog.pipeline.llm import summarize_day
+
+    mock_client = MagicMock()
+    mock_client.chat.completions.create.return_value = MagicMock(
+        choices=[
+            MagicMock(
+                message=MagicMock(content=json.dumps({"daily_summary": {"Work": "w"}}))
+            )
+        ]
+    )
+    with patch("lifelog.pipeline.llm.client", mock_client):
+        result = summarize_day("[0.0s] Alice: hello")
+
+    assert result == {"daily_summary": {"Work": "w"}}
+
+
 def test_normalize_category_coerces_enum_drift():
     """LLM category output is whitelisted; typos map to not_meaningful (#88)."""
     from lifelog.worker import _normalize_category

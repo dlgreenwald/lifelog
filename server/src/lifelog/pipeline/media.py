@@ -424,7 +424,10 @@ def attach_media_runs(
     partitions at all) returns as a single partition of everything — Pass 2's
     ``not_meaningful`` definition already covers entertainment sources.
     """
-    parts = [list(p) for p in dialogue_partitions]
+    # Drop empty partitions: _apply_topic_splits([], []) returns [[]] for an
+    # all-media session (empty dialogue list, no splits), and an empty element
+    # would crash the part[-1] scan below while blocking the all-media path.
+    parts = [list(p) for p in dialogue_partitions if p]
     for run in media_runs:
         run_segments = run.get("segments") or []
         if not run_segments:

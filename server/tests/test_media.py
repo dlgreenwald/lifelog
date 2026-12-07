@@ -460,6 +460,22 @@ class TestAttachMediaRuns:
         assert len(parts) == 1
         assert parts[0] == run["segments"]
 
+    def test_all_media_via_empty_partition_element(self):
+        """Regression: _apply_topic_splits([], []) returns [[]] for an
+        all-media session — the empty element must be dropped, not scanned
+        (IndexError on part[-1]) nor treated as an existing partition."""
+        run = {"segments": media_segments(3, start=0.0)}
+        parts = media_mod.attach_media_runs([[]], [run])
+        assert len(parts) == 1
+        assert parts[0] == run["segments"]
+
+    def test_empty_partition_element_dropped_with_dialogue(self):
+        p0 = dialogue_segments(1, start=0.0)
+        p1 = dialogue_segments(1, start=300.0)
+        run = {"segments": media_segments(2, start=120.0)}
+        parts = media_mod.attach_media_runs([p0, [], p1], [run])
+        assert parts == [p0 + run["segments"], p1]
+
     def test_all_dialogue_session(self):
         p0 = dialogue_segments(1, start=0.0)
         p1 = dialogue_segments(1, start=300.0)
