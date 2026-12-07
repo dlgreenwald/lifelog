@@ -81,6 +81,24 @@ MAX_FINALIZE_ERRORS = 5
 # blocks finalize inline. Durable #180 design must handle these, not skip.
 DAILY_SUMMARY_MAX_CHARS = 400_000
 
+# Daily summaries regenerate ONCE per (user, date) at end of poll batch (#180):
+# finalize marks dates dirty instead of awaiting the regen inline.
+_dirty_daily_dates: set[tuple[int, object]] = set()
+
+
+def mark_daily_date_dirty(user_id: int, target_date) -> None:
+    """Queue a daily-summary regen for (user, date) at the next batch end (#180).
+
+    Called by finalize for every finalized session and by the dashboard when a
+    recording's category is manually reclassified — the not_meaningful filter
+    includes/excludes that recording's content by category, so a reclassification
+    must regenerate the affected date's summary.
+    """
+    if isinstance(target_date, datetime):
+        target_date = target_date.date()
+    _dirty_daily_dates.add((user_id, target_date))
+
+
 # Minimum speaker-segment duration worth persisting/resolving (#161). Matches
 # the speaker-id service's MIN_EMBEDDING_SECONDS floor: anything shorter gets
 # a guaranteed 400 "no valid audio" and can never resolve or enroll.
@@ -1862,15 +1880,13 @@ async def _finalize_completed_sessions() -> None:
                 )
 
             # ── Daily summary ──
+            # Batched (#180): mark the date dirty; the worker loop regenerates
+            # each dirty (user, date) ONCE at end of poll. Inline per-finalize
+            # regen serialized the loop behind minutes of chunked LLM calls.
             try:
-                session_date = session["started_at"]
-                if isinstance(session_date, datetime):
-                    session_date = session_date.date()
-                await _daily_reprocess_user(
-                    user["id"], session_date, llm_context=llm_context
-                )
+                mark_daily_date_dirty(session["user_id"], session["started_at"])
             except Exception:
-                logger.exception("daily_summary_update_error", session_id=session["id"])
+                logger.exception("daily_summary_dirty_error", session_id=session["id"])
 
         except Exception:
             logger.exception("session_finalize_error", session_id=session["id"])
@@ -2071,6 +2087,10 @@ async def worker_loop():
                 await _finalize_completed_sessions()
             except Exception:
                 logger.exception("completed_sessions_finalize_error")
+            try:
+                await _flush_dirty_daily_summaries()
+            except Exception:
+                logger.exception("daily_summary_flush_error")
             # Periodic audio cleanup (storage limits + age limits)
             global _last_cleanup
             now = time.monotonic()
@@ -2149,6 +2169,33 @@ async def session_recovery_loop():
 # ── Daily reprocessing ─────────────────────────────────────────────
 
 
+async def _flush_dirty_daily_summaries() -> None:
+    """Regenerate daily summaries once per dirty (user, date) at batch end (#180).
+
+    Failures re-dirty the pair so the next poll retries; successes are dropped.
+    """
+    if not _dirty_daily_dates:
+        return
+    pending = sorted(_dirty_daily_dates, key=lambda p: (p[0], str(p[1])))
+    _dirty_daily_dates.clear()
+    llm_contexts: dict[int, str] = {}
+    for user_id, target_date in pending:
+        try:
+            if user_id not in llm_contexts:
+                settings_row = await db.get_user_settings(user_id)
+                llm_contexts[user_id] = settings_row.get("llm_context", "")
+            await _daily_reprocess_user(
+                user_id, target_date, llm_context=llm_contexts[user_id]
+            )
+        except Exception:
+            logger.exception(
+                "daily_summary_batch_error",
+                user_id=user_id,
+                target_date=str(target_date),
+            )
+            _dirty_daily_dates.add((user_id, target_date))
+
+
 async def _daily_reprocess_user(user_id: int, target_date=None, llm_context: str = ""):
     """Generate a daily summary from all session transcripts for a given date.
 
@@ -2179,9 +2226,27 @@ async def _daily_reprocess_user(user_id: int, target_date=None, llm_context: str
         )
         return
 
-    # Collect all utterance transcripts from all sessions for the day
-    all_lines = []
+    # Collect all utterance transcripts from all sessions for the day.
+    # not_meaningful filter (#180): an utterance whose spoken onset falls inside
+    # a finalized `not_meaningful` recording (media/ambient junk — measured
+    # 91 MB of the epoch date's input) is excluded. Utterances that don't map
+    # to any recording (unfinalized sessions, unparsable times) are included,
+    # preserving the pre-filter behavior for live content.
+    session_ranges: dict[int, list[tuple]] = {}
     for session in sessions:
+        ranges = []
+        for rec in await db.get_session_recordings(session["id"]):
+            rec_start = rec.get("audio_range_start")
+            rec_end = rec.get("audio_range_end")
+            if rec_start is not None and rec_end is not None:
+                ranges.append((rec_start, rec_end, rec.get("category") or ""))
+        session_ranges[session["id"]] = ranges
+
+    all_lines = []
+    skipped_not_meaningful = 0
+    for session in sessions:
+        session_started = session.get("started_at")
+        ranges = session_ranges.get(session["id"], [])
         utterances = await db.get_session_all_utterances(session["id"])
         for utt in utterances:
             transcript = utt.get("transcript") or {}
@@ -2190,11 +2255,29 @@ async def _daily_reprocess_user(user_id: int, target_date=None, llm_context: str
 
                 transcript = json.loads(transcript)
             segments = transcript.get("segments", [])
+            if ranges and isinstance(session_started, datetime) and segments:
+                first_start = segments[0].get("start")
+                if isinstance(first_start, (int, float)):
+                    spoken = session_started + timedelta(seconds=float(first_start))
+                    category = next(
+                        (cat for rs, re_, cat in ranges if rs <= spoken < re_), None
+                    )
+                    if category == "not_meaningful":
+                        skipped_not_meaningful += 1
+                        continue
             for seg in segments:
                 text = seg.get("text", "").strip()
                 if text:
                     speaker = seg.get("speaker", "Unknown")
                     all_lines.append(f"[{session['started_at']}] {speaker}: {text}")
+
+    if skipped_not_meaningful:
+        logger.info(
+            "daily_reprocess_filtered_not_meaningful",
+            user_id=user_id,
+            target_date=str(target_date),
+            utterances_skipped=skipped_not_meaningful,
+        )
 
     if not all_lines:
         logger.info(

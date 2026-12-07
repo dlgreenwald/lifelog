@@ -62,8 +62,8 @@ async def validate_upload_auth(
     return await validate_bearer_token(token)
 
 
-# Maximum chunk size: 10 MB
-MAX_CHUNK_SIZE = 10 * 1024 * 1024
+# Maximum chunk size: 20 MB
+MAX_CHUNK_SIZE = 20 * 1024 * 1024
 
 # Utterance tracking TTL: evict entries older than this
 UTTERANCE_TTL = 1800  # 30 minutes

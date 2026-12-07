@@ -282,6 +282,34 @@ async def delete_session_recordings(session_id: int) -> int:
         return int(result.split()[-1])
 
 
+async def get_session_recordings(session_id: int) -> list[dict]:
+    """Recordings for a session, ordered by partition (#180 daily filter)."""
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT id, category, partition_index, audio_range_start, audio_range_end
+            FROM recordings WHERE session_id = $1
+            ORDER BY partition_index
+            """,
+            session_id,
+        )
+    return [dict(row) for row in rows]
+
+
+async def get_recording_session_date(recording_id: int):
+    """date(session.started_at) for a recording, or None (#180 re-dirty)."""
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """
+            SELECT s.started_at
+            FROM recordings r JOIN sessions s ON s.id = r.session_id
+            WHERE r.id = $1
+            """,
+            recording_id,
+        )
+    return row["started_at"].date() if row else None
+
+
 async def delete_stale_partition_recordings(session_id: int) -> int:
     """Delete leftover partition rows (partition_index >= 1) for a session.
 
