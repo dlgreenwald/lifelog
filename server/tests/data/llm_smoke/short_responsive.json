@@ -1,0 +1,51 @@
+{
+  "name": "short_responsive",
+  "segments": [
+    {
+      "name": "David Greenwald",
+      "start": 0.0,
+      "end": 2.0,
+      "text": "Are the car keys on the hook?"
+    },
+    {
+      "name": "Maya Greenwald",
+      "start": 2.5,
+      "end": 4.0,
+      "text": "No, they're in my jacket pocket."
+    },
+    {
+      "name": "David Greenwald",
+      "start": 4.5,
+      "end": 6.0,
+      "text": "Ah, that's where they went."
+    },
+    {
+      "name": "Maya Greenwald",
+      "start": 6.5,
+      "end": 7.0,
+      "text": "Drive safe."
+    }
+  ],
+  "expect": {
+    "category": "personal",
+    "summary_mentions": [
+      "keys"
+    ],
+    "summary_avoids": [
+      "meeting",
+      "deploy",
+      "release"
+    ]
+  },
+  "expected": {
+    "category": "personal",
+    "title": "Car Keys Location Discussion",
+    "summary": "David asked if the car keys were on the hook, and Maya informed him they were in her jacket pocket.",
+    "long_summary": "- David asked about the location of the car keys.\n- Maya responded that the keys were in her jacket pocket.\n- David acknowledged where the keys had gone.",
+    "decisions": [],
+    "todos": [],
+    "calendar": [],
+    "notes": [],
+    "conversation_changes": []
+  }
+}

@@ -58,9 +58,9 @@
   },
   "expected": {
     "category": "not_meaningful",
-    "title": "Short Acknowledgments and Noise",
+    "title": "",
     "summary": "",
-    "long_summary": "- Short acknowledgments and noises were made by a single speaker.\n- The content is brief, consisting of 'There we go.', 'I got me.', 'Okay.', 'Thank you.', 'Shh.', and 'Hmm.'\n- 'No.' was also mentioned.",
+    "long_summary": "",
     "decisions": [],
     "todos": [],
     "calendar": [],

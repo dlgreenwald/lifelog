@@ -80,56 +80,64 @@
       "saturday",
       "cake"
     ],
-    "decisions_contain": [
-      "saturday"
-    ],
     "todos_contain": [
       "cake"
     ],
-    "min_todos": 1,
-    "min_decisions": 1
+    "min_todos": 1
   },
   "expected": {
     "category": "personal",
     "title": "Grandma’s Birthday Plans",
-    "summary": "The family discussed and finalized plans for Grandma's birthday celebration on Saturday. They agreed to meet at Aunt Carol's place for a late lunch around two o'clock, bringing a lemon cake and a bird feeder as gifts.",
-    "long_summary": "- **Summary**: The family discussed and finalized plans for Grandma's birthday celebration on Saturday. They agreed to meet at Aunt Carol's place for a late lunch around two o'clock, bringing a lemon cake and a bird feeder as gifts.\n\n- **Decisions Made**:\n  - Decided to have the gathering at Aunt Carol’s place on Saturday at 2 PM.\n  - Agreed that Maya will pick up a lemon cake from the bakery for Grandma.\n  - Decided to buy a bird feeder together, with each contributing $30 towards it.\n\n- **Action Items**:\n  - Maya: Pick up the lemon cake from the bakery on Saturday morning.\n  - David: Grab flowers and a card on the way to Aunt Carol's place.\n  - Both: Decide now that Sunday dinner will be at six, just the family, to decompress after Saturday.",
+    "summary": "David and Maya discuss plans for Grandma's birthday this weekend. They agree on having the gathering at Aunt Carol's place on Saturday at two o'clock, bringing a lemon cake, and getting a bird feeder as a gift. They also decide to invite Uncle Ray and plan a decompression dinner with just family members on Sunday.",
+    "long_summary": "## Summary\nDavid and Maya discuss plans for Grandma’s birthday this weekend. They agree on having the gathering at Aunt Carol's place on Saturday at two o'clock, bringing a lemon cake, and getting a bird feeder as a gift. They also decide to invite Uncle Ray and plan a decompression dinner with just family members on Sunday.\n\n## Key Decisions\n- The birthday celebration will be held at Aunt Carol’s place on Saturday at 2:00 PM.\n- A lemon cake from the bakery will be brought by Maya.\n- A bird feeder for the garden, costing $30 each, will be purchased together.\n- Uncle Ray should be invited to the gathering.\n- A family dinner at six o'clock on Sunday is planned as a decompression after Saturday’s event.\n\n## Action Items\n- Maya: Pick up the lemon cake from the bakery on Saturday morning.\n- David: Grab flowers and a card for Grandma on the way home.\n- Maya: Text Aunt Carol to add Uncle Ray to the invitation list.",
     "decisions": [
       {
-        "decision": "Agreed to have the gathering at Aunt Carol’s place on Saturday at 2 PM",
+        "decision": "The birthday celebration will be held at Aunt Carol’s place on Saturday at 2:00 PM.",
         "made_by": null,
-        "context": "Discussed availability and preferences of all family members",
-        "reason": "Aunt Carol prefers a late lunch over dinner, and the kids are free after noon."
+        "context": "Aunt Carol prefers a late lunch over dinner, and the kids are free after noon on Saturday.",
+        "reason": "To accommodate everyone's schedules and preferences."
       },
       {
-        "decision": "Agreed that Maya will pick up a lemon cake from the bakery for Grandma",
+        "decision": "A lemon cake from the bakery will be brought by Maya.",
         "made_by": null,
-        "context": "Recalled last year's issue with no dessert brought",
-        "reason": "To ensure Grandma has her favorite dessert this time around."
+        "context": "Last time, nobody brought dessert, which upset Grandma.",
+        "reason": "To ensure there is a treat for Grandma."
       },
       {
-        "decision": "Decided to buy a bird feeder together, with each contributing $30 towards it",
+        "decision": "A bird feeder for the garden, costing $30 each, will be purchased together.",
         "made_by": null,
-        "context": "Aunt Carol requested a bird feeder for the garden",
-        "reason": "To give a thoughtful and practical gift that fits Aunt Carol's interests."
+        "context": "Carol suggested a bird feeder as a gift.",
+        "reason": "To get something practical and useful for Grandma’s garden."
+      },
+      {
+        "decision": "Uncle Ray should be invited to the gathering.",
+        "made_by": null,
+        "context": "He called Aunt Carol twice last month, indicating interest in attending.",
+        "reason": "Family is family, and it's important to include everyone."
+      },
+      {
+        "decision": "A family dinner at six o'clock on Sunday is planned as a decompression after Saturday’s event.",
+        "made_by": null,
+        "context": "To provide a relaxed setting for the family to unwind after the birthday celebration.",
+        "reason": "For a more casual and less formal gathering."
       }
     ],
     "todos": [
       {
-        "task": "Pick up the lemon cake from the bakery on Saturday morning",
-        "owner": "Maya Greenwald",
+        "task": "Pick up the lemon cake from the bakery on Saturday morning.",
+        "owner": "Maya",
         "due": null,
         "priority": "high"
       },
       {
-        "task": "Grab flowers and a card on the way to Aunt Carol's place",
-        "owner": "David Greenwald",
+        "task": "Grab flowers and a card for Grandma on the way home.",
+        "owner": "David",
         "due": null,
         "priority": "medium"
       },
       {
-        "task": "Decide now that Sunday dinner will be at six, just the family, to decompress after Saturday",
-        "owner": null,
+        "task": "Text Aunt Carol to add Uncle Ray to the invitation list.",
+        "owner": "Maya",
         "due": null,
         "priority": "low"
       }

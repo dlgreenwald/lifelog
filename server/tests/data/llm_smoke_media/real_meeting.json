@@ -1,0 +1,107 @@
+{
+  "name": "real_meeting",
+  "segments": [
+    {
+      "name": "David Greenwald",
+      "start": 0.0,
+      "end": 9.0,
+      "text": "Alright, kicking off the ingestion sync. Main topic is the job queue bottleneck we hit last week."
+    },
+    {
+      "name": "Priya Sharma",
+      "start": 9.0,
+      "end": 18.0,
+      "text": "Right. RabbitMQ is falling over at about 400 messages a second, and we lose ordering when consumers restart."
+    },
+    {
+      "name": "David Greenwald",
+      "start": 20.0,
+      "end": 34.0,
+      "text": "I benchmarked Postgres with SELECT FOR UPDATE SKIP LOCKED last night. It held 1200 a second with strict ordering."
+    },
+    {
+      "name": "Priya Sharma",
+      "start": 35.0,
+      "end": 43.0,
+      "text": "That's better than I expected. What about failure recovery?"
+    },
+    {
+      "name": "David Greenwald",
+      "start": 44.0,
+      "end": 58.0,
+      "text": "Transactions give us recovery for free. A crashed worker just leaves the row locked until lease expiry, and the next worker picks it up."
+    },
+    {
+      "name": "Priya Sharma",
+      "start": 60.0,
+      "end": 68.0,
+      "text": "Okay, I'm convinced. RabbitMQ is one more system to operate anyway."
+    },
+    {
+      "name": "David Greenwald",
+      "start": 69.0,
+      "end": 76.0,
+      "text": "Let's go with Postgres for the queue, then."
+    },
+    {
+      "name": "Priya Sharma",
+      "start": 77.0,
+      "end": 84.0,
+      "text": "Agreed, we'll do the migration Friday morning, before the weekend traffic lull."
+    },
+    {
+      "name": "David Greenwald",
+      "start": 86.0,
+      "end": 95.0,
+      "text": "Good. I'll send the migration checklist by Thursday so we can walk through it."
+    },
+    {
+      "name": "Priya Sharma",
+      "start": 96.0,
+      "end": 103.0,
+      "text": "Sounds good. Anything you need from me this week?"
+    },
+    {
+      "name": "David Greenwald",
+      "start": 105.0,
+      "end": 112.0,
+      "text": "Yes — Priya, can you review the schema PR before the meeting on Wednesday?"
+    },
+    {
+      "name": "Priya Sharma",
+      "start": 113.0,
+      "end": 120.0,
+      "text": "Sure, I'll review the schema PR tomorrow morning."
+    },
+    {
+      "name": "David Greenwald",
+      "start": 122.0,
+      "end": 136.0,
+      "text": "One more thing — the monitoring dashboard should show queue depth per session, otherwise we're blind to backlogs again."
+    },
+    {
+      "name": "Priya Sharma",
+      "start": 137.0,
+      "end": 148.0,
+      "text": "I'll add a panel for queue depth. Anything else? The retention policy discussion probably deserves its own hour."
+    },
+    {
+      "name": "David Greenwald",
+      "start": 149.0,
+      "end": 158.0,
+      "text": "Agreed, retention next week. Let's wrap. Thanks everyone."
+    }
+  ],
+  "expect": {
+    "runs": [
+      "DIALOGUE"
+    ]
+  },
+  "expected": {
+    "window_labels": [
+      "DIALOGUE",
+      "DIALOGUE"
+    ],
+    "seams": []
+  }
+}

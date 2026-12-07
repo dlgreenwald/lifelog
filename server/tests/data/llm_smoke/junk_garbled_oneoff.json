@@ -22,9 +22,9 @@
   },
   "expected": {
     "category": "not_meaningful",
-    "title": "Incoherent Statement",
+    "title": "",
     "summary": "",
-    "long_summary": "- Speaker_00 made an incoherent statement that was cut off mid-sentence.\n\n## Context and Analysis\nThe transcript contains only a brief, unclear utterance from one speaker. There is no discernible conversation or meaningful content to extract decisions or action items.",
+    "long_summary": "",
     "decisions": [],
     "todos": [],
     "calendar": [],

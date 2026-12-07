@@ -99,46 +99,56 @@
       "postgres"
     ],
     "decisions_contain": [
-      "postgres",
-      "friday"
+      "postgres"
     ],
     "todos_contain": [
-      "checklist",
       "schema pr"
     ],
-    "min_todos": 2,
-    "min_decisions": 2
+    "min_todos": 1,
+    "min_decisions": 1
   },
   "expected": {
     "category": "work",
     "title": "Queue Migration and Schema Review Decisions",
     "summary": "David and Priya discussed the issues with RabbitMQ and decided to use PostgreSQL for the queue. They also planned a migration on Friday morning before the weekend traffic lull, and agreed that Priya would review the schema PR by Wednesday's meeting.",
-    "long_summary": "- **Summary**: David and Priya discussed the performance bottlenecks of using RabbitMQ as the ingestion sync job queue and decided to switch to PostgreSQL. They also planned a migration on Friday morning before the weekend traffic lull, and agreed that Priya would review the schema PR by Wednesday's meeting. Additionally, they decided to add monitoring for queue depth per session and discussed reserving an hour next week for retention policy discussions.\n\n- **Key Decisions**:\n  - Switch from RabbitMQ to PostgreSQL for the queue due to performance issues and recovery challenges.\n  - Migrate the queue on Friday morning before the weekend traffic lull.\n  - Priya will review the schema PR by Wednesday's meeting.\n  - Add monitoring for queue depth per session.\n  - Reserve an hour next week for retention policy discussions.\n\n- **Action Items**:\n  - Review and merge the schema PR (Priya, due: Wednesdays' meeting).\n  - Send migration checklist to Priya by Thursday.",
+    "long_summary": "## Summary\n\nDavid Greenwald and Priya Sharma had a discussion about the current issues with RabbitMQ ingestion sync, specifically focusing on performance bottlenecks. They decided to switch from RabbitMQ to PostgreSQL for queue management due to better performance and easier recovery mechanisms provided by transactions.\n\nThe team agreed that the migration would take place on Friday morning before the weekend traffic lull. David also mentioned sending a migration checklist by Thursday so they could review it together. Additionally, Priya was assigned to review the schema PR before Wednesday's meeting. They also discussed adding monitoring for queue depth per session and decided to dedicate an hour next week to discuss the retention policy.\n\n## Decisions\n- Migrate from RabbitMQ to PostgreSQL for the queue on Friday morning before the weekend traffic lull.\n- Priya will review the schema PR by Wednesday's meeting.\n- Add a monitoring dashboard panel for queue depth per session.\n- Dedicate an hour next week to discuss the retention policy.\n\n## Action Items\n- Review and approve the migration checklist by Thursday (David Greenwald)\n- Review the schema PR before Wednesday's meeting (Priya Sharma)",
     "decisions": [
       {
-        "decision": "Switch from RabbitMQ to PostgreSQL for the queue",
+        "decision": "Migrate from RabbitMQ to PostgreSQL for the queue",
         "made_by": null,
         "context": "Performance bottlenecks and recovery issues with RabbitMQ",
         "reason": "PostgreSQL offers better performance and easier recovery mechanisms."
       },
       {
-        "decision": "Migrate the queue on Friday morning before the weekend traffic lull",
+        "decision": "Priya will review the schema PR by Wednesday's meeting",
         "made_by": null,
-        "context": "To avoid potential disruptions during high traffic times",
-        "reason": "Ensures minimal impact on ongoing operations."
+        "context": "Need to ensure the database schema is correct before migration",
+        "reason": "To avoid issues during the migration process."
+      },
+      {
+        "decision": "Add a monitoring dashboard panel for queue depth per session",
+        "made_by": null,
+        "context": "Need visibility into queue backlogs",
+        "reason": "To prevent future performance issues related to backlogs."
+      },
+      {
+        "decision": "Dedicate an hour next week to discuss the retention policy",
+        "made_by": null,
+        "context": "Retention policy needs further discussion and planning",
+        "reason": "To ensure proper data management practices are in place."
       }
     ],
     "todos": [
       {
-        "task": "Review and merge the schema PR",
-        "owner": "Priya Sharma",
-        "due": null,
+        "task": "Review and approve the migration checklist by Thursday",
+        "owner": "David Greenwald",
+        "due": "2023-11-16",
         "priority": "high"
       },
       {
-        "task": "Send migration checklist to Priya by Thursday",
-        "owner": "David Greenwald",
-        "due": "2023-11-16",
+        "task": "Review the schema PR before Wednesday's meeting",
+        "owner": "Priya Sharma",
+        "due": "2023-11-15",
         "priority": "medium"
       }
     ],

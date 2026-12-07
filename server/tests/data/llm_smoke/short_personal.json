@@ -35,7 +35,7 @@
     "category": "personal",
     "title": "Trash Removal Confirmation",
     "summary": "David asked if Maya had taken the trash out, and she confirmed that she did in the morning before going to work.",
-    "long_summary": "## Summary\n\nDavid Greenwald inquired whether Maya Greenwald had taken care of the household chore of taking out the trash. Maya responded affirmatively, stating that she completed this task early in the morning prior to her departure for work.\n\n## Decisions\n- None explicitly made.\n\n## Action Items\n- None explicitly stated.",
+    "long_summary": "- David asked if Maya had taken the trash out.\n- Maya confirmed that she took it out this morning before going to work.",
     "decisions": [],
     "todos": [],
     "calendar": [],

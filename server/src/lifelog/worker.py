@@ -26,6 +26,42 @@ from lifelog.instant_client import (
     wait_for_event as instant_wait_for_event,
 )
 from lifelog.pipeline.llm import detect_splits, summarize_partition
+from lifelog.pipeline.meaningfulness import classify_meaningfulness
+from lifelog.pipeline.media import attach_media_runs, classify_media_dialogue
+from lifelog.pipeline.speaker_client import match_stored_speaker
+
+# Fixed Pass-2 result for media partitions: no LLM extraction on
+# entertainment/audiobook/YouTube content (#159).
+_MEDIA_LLM_RESULT = {
+    "category": "not_meaningful",
+    "title": "",
+    "summary": (
+        "Audio from a media or entertainment source; no conversation detected."
+    ),
+    "long_summary": "",
+    "decisions": [],
+    "todos": [],
+    "calendar": [],
+    "notes": [],
+    "conversation_changes": [],
+}
+_MEDIA_BOUNDARY_REASON = "media: classifier MEDIA stretch"
+
+# Ambient-drift backstop (#159): a partition the LLM calls meaningful but whose
+# speech is both tiny and scattered is drifting out-of-room pickup.
+AMBIENT_MIN_SPEECH_SECONDS = 40.0
+AMBIENT_MAX_DENSITY = 0.20
+_AMBIENT_LLM_RESULT = {
+    "category": "not_meaningful",
+    "title": "",
+    "summary": "Overheard or ambient audio fragments; no sustained conversation.",
+    "long_summary": "",
+    "decisions": [],
+    "todos": [],
+    "calendar": [],
+    "notes": "",
+    "conversation_changes": [],
+}
 
 logger = structlog.get_logger()
 # Naive datetime minimum — all postgres TIMESTAMP columns are naive (no tzinfo).
@@ -796,6 +832,25 @@ def _named_from_persisted(persisted: list[dict]) -> list[dict]:
     ]
 
 
+def _named_from_segments(segments: list[dict]) -> list[dict]:
+    """Build named segment list (for LLM) directly from raw speaker segments.
+
+    Applies the same sub-0.5 s drop as ``_persist_partition_segments`` so the
+    LLM sees the same input shape it did before the media pass existed.
+    """
+    return [
+        {
+            "name": seg.get("speaker", "Unknown"),
+            "start": seg.get("start", 0),
+            "end": seg.get("end", 0),
+            "text": seg.get("text", ""),
+        }
+        for seg in segments
+        if float(seg.get("end", 0)) - float(seg.get("start", 0))
+        >= MIN_SEGMENT_DURATION_SECONDS
+    ]
+
+
 def _offset_to_datetime(offset_seconds: float, base: datetime) -> datetime:
     """Convert an audio offset (seconds from session start) to an absolute datetime."""
     from datetime import timedelta
@@ -879,6 +934,92 @@ def _apply_topic_splits(
     return partitions if partitions else [flat_segments]
 
 
+# Partitions shorter than this are fragments of a real conversation (a stray
+# segment or two) rather than a distinct recording; they get merged away.
+MIN_PARTITION_SPAN_SECONDS = 30.0
+
+# Mechanical (>=300s gap) boundaries within this distance of an LLM boundary
+# are dropped in favour of the LLM entry.
+BOUNDARY_DEDUPE_SECONDS = 5.0
+
+_MECHANICAL_GAP_REASON = "mechanical: >=300s gap"
+
+
+def _merge_boundaries(
+    topic_splits: list[dict], gap_partition_starts: list[float]
+) -> list[dict]:
+    """Union of LLM topic splits and mechanical >=300s gap boundaries.
+
+    Mechanical boundary times within BOUNDARY_DEDUPE_SECONDS of an LLM
+    boundary are dropped in favour of the LLM entry, whose reason carries
+    more information. The result is sorted ascending by ``at_seconds``.
+    """
+    merged = [dict(s) for s in topic_splits]
+    for start in sorted(gap_partition_starts):
+        near_llm = any(
+            abs(start - float(s["at_seconds"])) <= BOUNDARY_DEDUPE_SECONDS
+            for s in merged
+        )
+        if not near_llm:
+            merged.append({"at_seconds": start, "reason": _MECHANICAL_GAP_REASON})
+    merged.sort(key=lambda s: float(s["at_seconds"]))
+    return merged
+
+
+def _partition_speech_seconds(partition: list[dict]) -> float:
+    return sum(float(s.get("end", 0)) - float(s.get("start", 0)) for s in partition)
+
+
+def _merge_fragment_partitions(
+    partitions: list[list[dict]],
+) -> list[list[dict]]:
+    """Merge partitions whose speech span is under MIN_PARTITION_SPAN_SECONDS.
+
+    A fragment merges into the adjacent partition with the larger total
+    speech duration (ties merge into the previous). Partitions are already
+    time-ordered and non-overlapping, so concatenation in that direction
+    keeps time order. Repeats until stable.
+    """
+    parts = [list(p) for p in partitions]
+    changed = True
+    while changed and len(parts) >= 2:
+        changed = False
+        for i, part in enumerate(parts):
+            span = float(part[-1].get("end", 0)) - float(part[0].get("start", 0))
+            if span >= MIN_PARTITION_SPAN_SECONDS:
+                continue
+            prev = parts[i - 1] if i > 0 else None
+            nxt = parts[i + 1] if i + 1 < len(parts) else None
+            if prev is not None and (
+                nxt is None
+                or _partition_speech_seconds(prev) >= _partition_speech_seconds(nxt)
+            ):
+                parts[i - 1] = prev + part
+            else:
+                parts[i + 1] = part + nxt
+            del parts[i]
+            changed = True
+            break
+    return parts
+
+
+def _split_reason_before_partition(
+    splits: list[dict], partition: list[dict]
+) -> str | None:
+    """Reason of the merged split that opened ``partition``, or None.
+
+    The boundary time is the partition's first segment start: an exact
+    ``at_seconds`` match wins; otherwise the nearest preceding boundary is
+    the split that actually created this partition.
+    """
+    boundary = float(partition[0].get("start", 0))
+    exact = [s for s in splits if float(s["at_seconds"]) == boundary]
+    candidates = exact or [s for s in splits if float(s["at_seconds"]) < boundary]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda s: float(s["at_seconds"])).get("reason")
+
+
 RAW_LABEL_RE = re.compile(r"^SPEAKER_\d+$")
 # Minimum audio duration for a segment to be eligible for centroid enrollment.
 # Segments shorter than this are skipped. Additionally, any segment flagged
@@ -887,8 +1028,11 @@ RAW_LABEL_RE = re.compile(r"^SPEAKER_\d+$")
 MIN_ENROLLMENT_AUDIO_SECONDS = 30.0
 
 
-async def _reidentify_recording(user: dict, recording: dict) -> None:
+async def _reidentify_recording(user: dict, recording: dict) -> bool:
     """Resolve raw speaker labels to speaker entities and persist the result.
+
+    Returns the set of NEWLY created voiceprint ids (a speaker was created) —
+    the trigger for the retroactive stored-embedding match (#159).
 
     Two-pass per-(chunk_idx, raw_label) resolution:
     - Pass 1: try to resolve or enroll all groups. Enrollment requires >= 30s of
@@ -897,7 +1041,10 @@ async def _reidentify_recording(user: dict, recording: dict) -> None:
       audio (including short segments). This lets newly-enrolled speakers from
       pass 1 resolve short-segment labels that belong to the same real person.
     """
-    from lifelog.pipeline.speaker_client import resolve_speaker
+    from lifelog.pipeline.speaker_client import (  # noqa: F401 - re-export
+        match_stored_speaker,
+        resolve_speaker,
+    )
 
     raw_segments = recording.get("speaker_segments") or []
     # get_recording() strips speaker_segments before returning; fetch directly if missing.
@@ -1009,7 +1156,8 @@ async def _reidentify_recording(user: dict, recording: dict) -> None:
         audio_items: list[dict],
         user: dict,
         labels: dict,
-    ) -> bool:
+        recording_id: int,
+    ) -> tuple[bool, int | None]:
         """Resolve one group against the voiceprint store (#162 contract).
 
         Eligible groups (>=30s pooled non-overlap speech on the channel) send
@@ -1020,6 +1168,11 @@ async def _reidentify_recording(user: dict, recording: dict) -> None:
         with enroll_eligible=False: they can match, but never enter the VP
         (maintainer policy — clips below the minimums don't touch the
         centroid).
+
+        Returns ``(resolved, created_speaker_id)`` — a non-None id flags a NEW
+        voiceprint enrollment, which is what justifies the retroactive
+        stored-embedding match (#159: the unconditional per-finalize sweep
+        re-embedded the entire unmatched corpus on every session).
         """
         non_overlap = [item for item in audio_items if not item.get("overlap_with")]
         pooled = sum(
@@ -1034,13 +1187,16 @@ async def _reidentify_recording(user: dict, recording: dict) -> None:
             enroll_eligible = False
         audios = _decrypt_group(send_items, user)
         if not audios:
-            return False
+            return False, None
         try:
             result = await resolve_speaker(
                 user_id=user["id"],
                 audio_b64=[base64.b64encode(a).decode("ascii") for a in audios],
                 weight=_group_weight(send_items),
                 enroll_eligible=enroll_eligible,
+                recording_id=recording_id,
+                label_key=f"{key[0]}:{key[1]}",
+                duration=pooled,
             )
             if result.get("matched") or result.get("created"):
                 labels[key] = {
@@ -1059,19 +1215,24 @@ async def _reidentify_recording(user: dict, recording: dict) -> None:
                     speaker_name=result["name"],
                     similarity=result.get("similarity"),
                 )
-                return True
+                return True, (result["speaker_id"] if result.get("created") else None)
             # No match and not eligible — pass 2 may pool more audio
-            return False
+            return False, None
         except Exception:
             logger.exception("speaker_resolve_error", chunk_idx=key[0], raw=key[1])
-            return False
+            return False, None
 
     labels: dict[tuple[int, str], dict] = {}
+    created_speaker_ids: set[int] = set()
 
     # ── Pass 1: resolve or enroll all groups that have eligible audio ─────
     skipped: list[tuple[int, str]] = []
     for key, group in groups.items():
-        resolved = await _resolve_group(key, group, user, labels)
+        resolved, created_id = await _resolve_group(
+            key, group, user, labels, recording["id"]
+        )
+        if created_id is not None:
+            created_speaker_ids.add(created_id)
         if not resolved:
             skipped.append(key)
 
@@ -1087,11 +1248,18 @@ async def _reidentify_recording(user: dict, recording: dict) -> None:
         if not audios:
             continue
         try:
+            pooled = sum(
+                float(item.get("end", 0)) - float(item.get("start", 0))
+                for item in all_audio_items
+            )
             result = await resolve_speaker(
                 user_id=user["id"],
                 audio_b64=[base64.b64encode(a).decode("ascii") for a in audios],
                 weight=_group_weight(all_audio_items),
                 enroll_eligible=False,
+                recording_id=recording["id"],
+                label_key=f"{key[0]}:{key[1]}",
+                duration=pooled,
             )
             if result.get("matched"):
                 labels[key] = {
@@ -1130,6 +1298,7 @@ async def _reidentify_recording(user: dict, recording: dict) -> None:
             continue
         updated.append(item)
     await db.update_recording_speaker_data(recording["id"], updated)
+    return created_speaker_ids
 
 
 async def _finalize_completed_sessions() -> None:
@@ -1327,34 +1496,71 @@ async def _finalize_completed_sessions() -> None:
                 await db.mark_session_processed(session["id"])
                 continue
 
-            # ── Pass 1: detect topic splits in the full conversation ──
-            all_persisted = _persist_partition_segments(speaker_segments, user)
-            all_named = _named_from_persisted(all_persisted)
-            splits_result = detect_splits(all_named, llm_context=llm_context)
-            topic_splits = splits_result.get("topic_splits", [])
+            # ── Pass A: windowed MEDIA/DIALOGUE classification (#159 two-pass) ──
+            # Never raises: classifier errors default the whole session to
+            # DIALOGUE (today's behaviour) inside classify_media_dialogue.
+            media_pass = classify_media_dialogue(
+                speaker_segments, llm_context=llm_context
+            )
+            dialogue_segments = media_pass["dialogue_segments"]
             logger.info(
-                "split_detection_complete",
+                "media_stretch_map",
                 session_id=session["id"],
-                splits=len(topic_splits),
+                runs=media_pass["runs"],
+                seams=media_pass["seams"],
             )
 
-            # ── Build final partitions: topic splits → sub-partitions ──
-            if topic_splits:
-                # Apply LLM-detected topic boundaries
-                final_partitions = _apply_topic_splits(speaker_segments, topic_splits)
+            # ── Pass 1 (Pass B): topic splits on dialogue-only stretches ──
+            # Media stretches are excluded so LLM splits and the mechanical
+            # >=300s gap boundaries never fire inside audiobook/podcast/YouTube
+            # content; media runs are merged back into adjacent partitions
+            # afterwards.
+            all_media = not dialogue_segments and bool(media_pass["media_runs"])
+            if all_media:
+                # Entire session is media (audiobook/podcast/YouTube): skip the
+                # LLM entirely and record it as junk — Pass 2 otherwise misreads
+                # narration content as a work/personal conversation.
                 logger.info(
-                    "topic_splits_applied",
+                    "all_media_session_skip_llm",
                     session_id=session["id"],
-                    partition_count=len(final_partitions),
+                    media_runs=len(media_pass["media_runs"]),
+                )
+                topic_splits = []
+                merged_splits = []
+                final_partitions, media_partition_indices = attach_media_runs(
+                    [], media_pass["media_runs"]
                 )
             else:
-                # Fall back to gap-based partitions
-                final_partitions = _partition_segments(speaker_segments)
+                dialogue_named = _named_from_segments(dialogue_segments)
+                splits_result = detect_splits(dialogue_named, llm_context=llm_context)
+                topic_splits = splits_result.get("topic_splits", [])
                 logger.info(
-                    "gap_partitions_used",
+                    "split_detection_complete",
                     session_id=session["id"],
-                    partition_count=len(final_partitions),
+                    splits=len(topic_splits),
                 )
+
+                # ── Build final partitions: union of LLM splits and >=300s gaps ──
+                gap_partitions = _partition_segments(dialogue_segments)
+                mechanical_starts = [p[0]["start"] for p in gap_partitions[1:]]
+                merged_splits = _merge_boundaries(topic_splits, mechanical_starts)
+                dialogue_partitions = _merge_fragment_partitions(
+                    _apply_topic_splits(dialogue_segments, merged_splits)
+                )
+                # Media stretches become their OWN not_meaningful partitions at
+                # every media<->dialogue seam; short runs still merge into the
+                # neighbor (fragment-guard semantics).
+                final_partitions, media_partition_indices = attach_media_runs(
+                    dialogue_partitions, media_pass["media_runs"]
+                )
+            logger.info(
+                "partitions_built",
+                session_id=session["id"],
+                llm_splits=len(topic_splits),
+                mechanical_boundaries=len(merged_splits) - len(topic_splits),
+                media_runs=len(media_pass["media_runs"]),
+                partition_count=len(final_partitions),
+            )
 
             # ── Pass 2: per-partition summarization ──
             async def _save_todos(recording_id: int, uid: int, todos: list) -> None:
@@ -1382,7 +1588,9 @@ async def _finalize_completed_sessions() -> None:
             # If we're splitting, delete any existing recordings for this session first.
             # This replaces the old session-level (partition_index=-1) recording with
             # fresh split recordings rather than leaving a stale partial record.
-            if topic_splits:
+            # A single final partition keeps its stable recording id, but any
+            # leftover partition rows from a previous split must go.
+            if len(final_partitions) > 1:
                 deleted = await db.delete_session_recordings(session["id"])
                 logger.info(
                     "split_recordings_replaced",
@@ -1390,14 +1598,125 @@ async def _finalize_completed_sessions() -> None:
                     deleted_count=deleted,
                     new_partition_count=len(final_partitions),
                 )
+            else:
+                deleted = await db.delete_stale_partition_recordings(session["id"])
+                if deleted:
+                    logger.info(
+                        "stale_partition_recordings_removed",
+                        session_id=session["id"],
+                        deleted_count=deleted,
+                    )
 
             all_recording_ids: list[int] = []
             for part_idx, partition in enumerate(final_partitions):
                 persisted_part = _persist_partition_segments(partition, user)
                 named_part = _named_from_persisted(persisted_part)
 
-                llm_result = summarize_partition(named_part, llm_context=llm_context)
+                is_media = part_idx in media_partition_indices
+                prev_is_media = (
+                    part_idx > 0 and (part_idx - 1) in media_partition_indices
+                )
+                next_is_media = (part_idx + 1) in media_partition_indices
+
+                # Media seams carry their own audit reason; the split-reason
+                # lookup only knows about LLM/mechanical boundaries, which can
+                # be misleading on either side of a media partition.
+                if is_media:
+                    split_reason_before = (
+                        _MEDIA_BOUNDARY_REASON if part_idx > 0 else None
+                    )
+                    split_reason_after = (
+                        _MEDIA_BOUNDARY_REASON
+                        if part_idx + 1 < len(final_partitions)
+                        else None
+                    )
+                else:
+                    if prev_is_media:
+                        split_reason_before = _MEDIA_BOUNDARY_REASON
+                    elif part_idx > 0:
+                        split_reason_before = _split_reason_before_partition(
+                            merged_splits, partition
+                        )
+                    else:
+                        split_reason_before = None
+                    if next_is_media:
+                        split_reason_after = _MEDIA_BOUNDARY_REASON
+                    elif part_idx + 1 < len(final_partitions):
+                        split_reason_after = _split_reason_before_partition(
+                            merged_splits, final_partitions[part_idx + 1]
+                        )
+                    else:
+                        split_reason_after = None
+
+                if is_media:
+                    # Media partition: fixed not_meaningful result — no
+                    # summary/todo/decision LLM extraction on media content.
+                    llm_result = _MEDIA_LLM_RESULT
+                elif not all_media:
+                    # Stage M gates Pass 2: drifting pickup never pays for a
+                    # summarization call (#159).
+                    m = classify_meaningfulness(named_part, llm_context=llm_context)
+                    if not m["meaningful"]:
+                        logger.warning(
+                            "meaningfulness_rejected",
+                            session_id=session["id"],
+                            partition=part_idx,
+                            gates=m["gates"],
+                            speech_seconds=round(m["speech_seconds"]),
+                            span_seconds=round(m["span_seconds"]),
+                            density=round(m["density"], 2),
+                            uptake=m["uptake_exchanges"],
+                            bits=m["new_information_bits"],
+                        )
+                        llm_result = {
+                            **_AMBIENT_LLM_RESULT,
+                            "notes": (
+                                "auto-classified not_meaningful: "
+                                f"{m['speech_seconds']:.0f}s of speech across a "
+                                f"{m['span_seconds']:.0f}s span "
+                                f"({m['density']:.0%} density); "
+                                f"gates={m['gates']}"
+                            ),
+                        }
+                    else:
+                        llm_result = summarize_partition(
+                            named_part, llm_context=llm_context
+                        )
+                else:
+                    # all-media session keeps the preset not_meaningful result
+                    llm_result = _MEDIA_LLM_RESULT
                 category = _normalize_category(llm_result.get("category"))
+
+                # Ambient-drift backstop: the LLM's category loses to computed
+                # speech density when the partition is both tiny and scattered.
+                if category in ("personal", "work"):
+                    speech = _partition_speech_seconds(partition)
+                    span = float(partition[-1].get("end", 0)) - float(
+                        partition[0].get("start", 0)
+                    )
+                    density = speech / span if span > 0 else 1.0
+                    if (
+                        speech < AMBIENT_MIN_SPEECH_SECONDS
+                        and density < AMBIENT_MAX_DENSITY
+                    ):
+                        logger.warning(
+                            "ambient_sparse_override",
+                            session_id=session["id"],
+                            partition=part_idx,
+                            llm_category=category,
+                            speech_seconds=round(speech),
+                            span_seconds=round(span),
+                            density=round(density, 2),
+                        )
+                        llm_result = {
+                            **_AMBIENT_LLM_RESULT,
+                            "notes": (
+                                "auto-classified not_meaningful: "
+                                f"{speech:.0f}s of speech across a {span:.0f}s span "
+                                f"({density:.0%} density)"
+                            ),
+                        }
+                        category = "not_meaningful"
 
                 # Filter transcript segments to only include those within this partition's
                 # time range, so each partition recording gets only the relevant transcript.
@@ -1423,6 +1742,8 @@ async def _finalize_completed_sessions() -> None:
                         created_at=session_start,
                         title=llm_result.get("title"),
                         long_summary=llm_result.get("long_summary"),
+                        split_reason_before=split_reason_before,
+                        split_reason_after=split_reason_after,
                     )
                     await _save_todos(
                         recording_id, session["user_id"], llm_result.get("todos", [])
@@ -1481,6 +1802,8 @@ async def _finalize_completed_sessions() -> None:
                         category=category,
                         title=llm_result.get("title"),
                         long_summary=llm_result.get("long_summary"),
+                        split_reason_before=split_reason_before,
+                        split_reason_after=split_reason_after,
                     )
                     await _save_todos(
                         recording_id, session["user_id"], llm_result.get("todos", [])
@@ -1505,15 +1828,32 @@ async def _finalize_completed_sessions() -> None:
             await _cleanup_raw_audio(session["id"])
 
             # ── Speaker re-identification ──
+            # Re-ID only the current session's recordings. The corpus-wide
+            # unknown-speaker sweep is the O(n²) trap (#159): it used to
+            # re-embed every unmatched recording in the user's history on
+            # EVERY finalize, and since unmatched stays unmatched (the
+            # enrollment bar is rarely met), the backlog only grew. Instead,
+            # when this session enrolled a NEW voiceprint, match the STORED
+            # per-recording embeddings against it — pure vector math, no
+            # audio, no re-embedding.
+            enrolled_speaker_ids: set[int] = set()
             for rid in all_recording_ids:
                 recording = await db.get_recording(user["id"], rid)
                 if recording:
-                    await _reidentify_recording(user, recording)
-            for prior in await db.get_unknown_speakers(user["id"]):
-                if prior.get("id") not in all_recording_ids:
-                    prior["encryption_secret"] = user["encryption_secret"]
-                    prior["key_salt"] = user["key_salt"]
-                    await _reidentify_recording(user, prior)
+                    enrolled_speaker_ids |= await _reidentify_recording(user, recording)
+            if enrolled_speaker_ids:
+                applied = 0
+                for speaker_id in enrolled_speaker_ids:
+                    result = await match_stored_speaker(user["id"], speaker_id)
+                    applied += await _apply_stored_labels(
+                        user, speaker_id, result.get("matches", [])
+                    )
+                logger.info(
+                    "retroactive_stored_match",
+                    session_id=session["id"],
+                    enrolled_speakers=len(enrolled_speaker_ids),
+                    recordings_relabelled=applied,
+                )
 
             # ── Daily summary ──
             try:
@@ -1538,6 +1878,55 @@ async def _finalize_completed_sessions() -> None:
                 )
             except Exception:
                 logger.exception("session_finalize_error_count_error")
+
+
+async def _apply_stored_labels(user: dict, speaker_id: int, matches: list[dict]) -> int:
+    """Relabel recordings from stored-embedding matches (#159).
+
+    Each match carries (recording_id, label_key) where label_key is
+    "chunk_idx:raw_label"; segments with that key adopt the resolved speaker
+    identity. Returns the number of recordings updated.
+    """
+    if not matches:
+        return 0
+    by_recording: dict[int, list[dict]] = {}
+    for match in matches:
+        by_recording.setdefault(int(match["recording_id"]), []).append(match)
+    updated_recordings = 0
+    for recording_id, rec_matches in by_recording.items():
+        recording = await db.get_recording(user["id"], recording_id)
+        segments = (recording or {}).get("speaker_segments")
+        if not segments:
+            async with db.pool.acquire() as conn:
+                row = await conn.fetchrow(
+                    "SELECT speaker_segments FROM recordings WHERE id = $1",
+                    recording_id,
+                )
+            segments = row["speaker_segments"] if row else []
+        if isinstance(segments, str):
+            import json
+
+            segments = json.loads(segments)
+        if not segments:
+            continue
+        changed = False
+        for seg in segments:
+            if not isinstance(seg, dict):
+                continue
+            key = (
+                f"{seg.get('_chunk_idx', -1)}:"
+                f"{seg.get('raw_speaker') or seg.get('speaker') or 'Unknown'}"
+            )
+            for match in rec_matches:
+                if match["label_key"] == key:
+                    seg["speaker"] = match["name"]
+                    seg["speaker_id"] = speaker_id
+                    changed = True
+                    break
+        if changed:
+            await db.update_recording_speaker_data(recording_id, segments)
+            updated_recordings += 1
+    return updated_recordings
 
 
 async def _cleanup_raw_audio(session_id: int) -> None:

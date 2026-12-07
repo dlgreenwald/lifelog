@@ -1,0 +1,101 @@
+{
+  "name": "podcast_monologue",
+  "segments": [
+    {
+      "name": "Host",
+      "start": 0.0,
+      "end": 12.0,
+      "text": "Welcome to the show. I'm your host, and today we're telling the story of the deepest mine in the world."
+    },
+    {
+      "name": "Host",
+      "start": 13.0,
+      "end": 26.0,
+      "text": "When the miners first descended in eighteen sixty, they had nothing but candles and hand drills."
+    },
+    {
+      "name": "Host",
+      "start": 27.0,
+      "end": 41.0,
+      "text": "The rock at that depth stays warm year round, and the air tastes of dust and salt."
+    },
+    {
+      "name": "Host",
+      "start": 42.0,
+      "end": 54.0,
+      "text": "By eighteen ninety the shaft had passed a kilometer, and the heat became the real enemy."
+    },
+    {
+      "name": "Host",
+      "start": 55.0,
+      "end": 68.0,
+      "text": "Engineers tried everything, from ice cellars at the surface to compressed air turbines underground."
+    },
+    {
+      "name": "Host",
+      "start": 69.0,
+      "end": 83.0,
+      "text": "The men worked in shifts of forty five minutes, then surfaced to recover."
+    },
+    {
+      "name": "Host",
+      "start": 84.0,
+      "end": 96.0,
+      "text": "In nineteen hundred the mine produced more gold than any other operation on earth."
+    },
+    {
+      "name": "Host",
+      "start": 97.0,
+      "end": 110.0,
+      "text": "But the cost was measured in lives, and the company's records quietly stopped counting."
+    },
+    {
+      "name": "Host",
+      "start": 111.0,
+      "end": 125.0,
+      "text": "By the nineteen twenties the veins had thinned, and the arithmetic stopped working."
+    },
+    {
+      "name": "Host",
+      "start": 126.0,
+      "end": 138.0,
+      "text": "The headframes came down in nineteen thirty two, and the town emptied within a decade."
+    },
+    {
+      "name": "Host",
+      "start": 139.0,
+      "end": 152.0,
+      "text": "Today the site is a museum, and tours descend to the old four hundred meter level."
+    },
+    {
+      "name": "Host",
+      "start": 153.0,
+      "end": 167.0,
+      "text": "Visitors still leave their hard hats on, a small ritual of respect for the men who never came up."
+    },
+    {
+      "name": "Host",
+      "start": 168.0,
+      "end": 180.0,
+      "text": "That's it for this episode. If the story moved you, the reading list is on the website."
+    },
+    {
+      "name": "Host",
+      "start": 181.0,
+      "end": 194.0,
+      "text": "Next week, the lighthouse keeper who photographed a century of storms."
+    }
+  ],
+  "expect": {
+    "runs": [
+      "MEDIA"
+    ]
+  },
+  "expected": {
+    "window_labels": [
+      "MEDIA",
+      "MEDIA"
+    ],
+    "seams": []
+  }
+}

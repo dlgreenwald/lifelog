@@ -9,6 +9,7 @@ Cross-user isolation: every query is scoped by the explicit ``user_id``
 request field (interim model — zero-trust tokens are deferred; see #162).
 """
 
+import json
 import logging
 import math
 from typing import Any
@@ -276,6 +277,157 @@ class VoiceprintStore:
             is_self,
         )
         return result.endswith("1")
+
+    # ── Per-recording embeddings (persist once, match forever — #159) ──────
+
+    async def save_recording_embedding(
+        self,
+        user_id: int,
+        recording_id: int,
+        label_key: str,
+        embedding: list[float],
+        duration: float,
+        matched_speaker_id: int | None = None,
+        similarity: float | None = None,
+    ) -> None:
+        """Upsert the pooled embedding for one (recording, label group).
+
+        Called on every keyed resolve — matched, enrolled, or unmatched — so
+        the store is the permanent copy and retro matching never needs audio.
+        Attribution always reflects the LATEST resolve outcome: a match/enroll
+        claims the row for that speaker; an unmatched re-resolve clears it.
+        """
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                """
+                INSERT INTO recording_embeddings
+                    (user_id, recording_id, label_key, embedding, duration,
+                     speaker_id, similarity, matched_at)
+                VALUES ($1, $2, $3, $4::vector, $5, $6, $7,
+                        CASE WHEN $6::integer IS NULL THEN NULL ELSE NOW() END)
+                ON CONFLICT (recording_id, label_key) DO UPDATE SET
+                    embedding = EXCLUDED.embedding,
+                    duration = EXCLUDED.duration,
+                    speaker_id = EXCLUDED.speaker_id,
+                    similarity = EXCLUDED.similarity,
+                    matched_at = EXCLUDED.matched_at,
+                    updated_at = NOW()
+                """,
+                user_id,
+                recording_id,
+                label_key,
+                _vector_literal(_l2_normalize(embedding)),
+                duration,
+                matched_speaker_id,
+                similarity,
+            )
+
+    async def match_stored(self, user_id: int, speaker_id: int) -> list[dict[str, Any]]:
+        """Match a speaker's centroid against all stored recording embeddings.
+
+        Pure vector math — no audio, no re-embedding. Matched embeddings are
+        duration-weighted absorbed into the centroid (same policy as resolve),
+        and returned so the caller can relabel the recordings.
+
+        Returns ``[{recording_id, label_key, similarity, speaker_id, name}]``.
+        """
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                centroid_row = await conn.fetchrow(
+                    """
+                    SELECT vp.embedding::text AS embedding, vp.weight,
+                           sp.name
+                    FROM voiceprints vp JOIN speakers sp ON sp.id = vp.speaker_id
+                    WHERE vp.user_id = $1 AND vp.speaker_id = $2
+                    FOR UPDATE
+                    """,
+                    user_id,
+                    speaker_id,
+                )
+                if centroid_row is None:
+                    return []
+                centroid = _parse_vector(centroid_row["embedding"])
+                weight = float(centroid_row["weight"] or 1.0)
+                name = centroid_row["name"]
+                stored = await conn.fetch(
+                    """
+                    SELECT recording_id, label_key,
+                           embedding::text AS embedding, duration
+                    FROM recording_embeddings
+                    WHERE user_id = $1 AND speaker_id IS NULL
+                    """,
+                    user_id,
+                )
+            matches: list[dict[str, Any]] = []
+            absorbed_weight = 0.0
+            absorbed_sum = [0.0] * len(centroid)
+            for row in stored:
+                vec = _parse_vector(row["embedding"])
+                score = _cosine(centroid, vec)
+                if score < settings.similarity_threshold:
+                    continue
+                matches.append(
+                    {
+                        "recording_id": row["recording_id"],
+                        "label_key": row["label_key"],
+                        "similarity": round(score, 4),
+                        "speaker_id": speaker_id,
+                        "name": name,
+                    }
+                )
+                absorbed_weight += float(row["duration"])
+                for i, v in enumerate(vec):
+                    absorbed_sum[i] += v * float(row["duration"])
+        if matches and absorbed_weight > 0:
+            # Absorb the matched history into the centroid (duration-weighted
+            # pooled mean), mirroring resolve-time absorb semantics.
+            merged = [
+                (c * weight + s) / (weight + absorbed_weight)
+                for c, s in zip(centroid, absorbed_sum)
+            ]
+            merged = _l2_normalize(merged)
+            new_weight = weight + absorbed_weight
+            async with self.pool.acquire() as conn:
+                async with conn.transaction():
+                    await conn.execute(
+                        """
+                        UPDATE voiceprints
+                        SET embedding = $1::vector, weight = $2,
+                            sample_count = sample_count + $3, updated_at = NOW()
+                        WHERE user_id = $4 AND speaker_id = $5
+                        """,
+                        _vector_literal(merged),
+                        new_weight,
+                        len(matches),
+                        user_id,
+                        speaker_id,
+                    )
+                    # Claim the absorbed rows so future sweeps never
+                    # re-absorb the same history into the centroid.
+                    await conn.execute(
+                        """
+                        UPDATE recording_embeddings
+                        SET speaker_id = $1, similarity = NULL, matched_at = NOW()
+                        WHERE user_id = $2 AND speaker_id IS NULL
+                          AND (recording_id, label_key) IN (
+                              SELECT (m->>'recording_id')::integer,
+                                     m->>'label_key'
+                              FROM jsonb_array_elements($3::jsonb) m
+                          )
+                        """,
+                        speaker_id,
+                        user_id,
+                        json.dumps(
+                            [
+                                {
+                                    "recording_id": m["recording_id"],
+                                    "label_key": m["label_key"],
+                                }
+                                for m in matches
+                            ]
+                        ),
+                    )
+        return matches
 
 
 store = VoiceprintStore()

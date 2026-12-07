@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 import time
 
 from openai import OpenAI
@@ -12,6 +13,80 @@ client = OpenAI(
     base_url=settings.openai_base_url,
     api_key=settings.openai_api_key,
 )
+
+# Scripts a summary must never drift into when the transcript is Latin
+# (Cyrillic, Arabic, kana, CJK ideographs, Hangul, compatibility forms).
+_NON_LATIN_SCRIPT_RE = re.compile(
+    "[\u0400-\u04ff\u0600-\u06ff\u3000-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff\uff66-\uff9f]"
+)
+
+
+def _transcript_is_latin(transcript: str) -> bool:
+    return not _NON_LATIN_SCRIPT_RE.search(transcript or "")
+
+
+def _speech_density_marker(segments: list[dict]) -> str:
+    """Computed speech density injected as real prompt evidence (#159)."""
+    try:
+        starts = [float(s.get("start", 0)) for s in segments]
+        ends = [float(s.get("end", 0)) for s in segments]
+    except (TypeError, ValueError):
+        return ""
+    span = max(ends) - min(starts)
+    if span <= 0:
+        return ""
+    speech = sum(e - s for s, e in zip(starts, ends))
+    pct = round(100 * speech / span)
+    return (
+        f"[speech density: {speech:.0f}s of speech across a {span:.0f}s span "
+        f"({pct}% of the time)]"
+    )
+
+
+def _summary_script_mismatch(text) -> bool:
+    if not isinstance(text, str):
+        text = json.dumps(text, ensure_ascii=False) if text else ""
+    return bool(text and _NON_LATIN_SCRIPT_RE.search(text))
+
+
+def _regenerate_language_fields(
+    result: dict, keys: list, transcript: str, llm_context: str
+) -> dict:
+    """One corrective LLM call: rewrite the drifted fields entirely in the
+    transcript's language. Accepts whatever the retry returns."""
+    fields = ", ".join(keys)
+    current = {k: result.get(k) for k in keys}
+    user = (
+        "Your previous response drifted into a different language than the "
+        f"conversation. Rewrite ONLY these fields: {fields} — entirely in the "
+        "same language the transcript below is written in, with no words from "
+        "any other language. Keep the meaning; change nothing else.\n\n"
+        f"Current values:\n{json.dumps(current, ensure_ascii=False)}\n\n"
+        "Return the same JSON keys with the corrected text values.\n\n"
+        "---\nTRANSCRIPT:\n"
+        f"{transcript}\n\n---\nUSER CONTEXT:\n{llm_context}"
+    )
+    response = client.chat.completions.create(
+        model=settings.openai_model,
+        messages=[
+            {
+                "role": "system",
+                "content": (
+                    "You are a life journal assistant that writes summaries in "
+                    "exactly the same language as the conversation transcript."
+                ),
+            },
+            {"role": "user", "content": user},
+        ],
+        response_format={"type": "json_object"},
+        temperature=0,
+    )
+    fixed = json.loads(response.choices[0].message.content)
+    for k in keys:
+        if k in fixed:
+            result[k] = fixed[k]
+    return result
+
 
 # ---------------------------------------------------------------------------
 # Pass 1 – topic-split detection
@@ -27,8 +102,7 @@ CONTEXT: The system has already split the recording wherever there was a
 5-minute silence. Your job is to find the remaining boundaries: cases where
 one conversation ENDED and another BEGAN back-to-back, with little or no
 gap — for example, someone wrapping up one conversation and starting
-another within minutes, or a structured conversation beginning right after
-a stretch of ambient noise, or back-to-back meetings changing rooms. When
+another within minutes, or back-to-back meetings changing rooms. When
 audio quality changes at a boundary (new room, new microphone placement),
 the transcription there may be poor. Occasionally a transcript contains
 several such back-to-back conversations in sequence. That is legitimate
@@ -135,9 +209,8 @@ the topic:
 
 A closure WITHOUT an opening (people say goodbye, then keep talking) is
 not a split. An opening WITHOUT a closure (a new person joins an ongoing
-discussion, or someone greets a latecomer) is not a split — EXCEPT where
-an opening sequence follows ambient noise (see DENSITY MARKERS), or a
-cold start follows a completed one-sided call or a clear closure. You
+discussion, or someone greets a latecomer) is not a split — EXCEPT when
+a cold start follows a completed one-sided call or a clear closure. You
 need the sequence: ending → new beginning.
 
 Conversational flow within one conversation is NOT a boundary: people
@@ -150,68 +223,11 @@ different workstream, or several subjects within one sitting are all
 still one conversation — even when the new topic occupies the rest of
 the conversation.
 
-DENSITY MARKERS: The transcript contains computed speech-density markers
-at each significant pause, e.g.:
-[gap: 18 min 29 sec | speech before: sparse — isolated fragments | speech
-after: dense — sustained conversation | elapsed: young conversation]
-
-These describe the computed share of time containing speech in the 5
-minutes on each side of the gap (the gap itself excluded). Use them:
-
-- Sparse on both sides of a gap = ambient noise: overheard fragments, not
-  a conversation. Do not split inside noise, and do not treat noise
-  ending as a conversation boundary.
-- Sparse before, dense after a gap = a structured conversation is
-  BEGINNING (e.g., a meeting starting). This IS a boundary candidate:
-  split at the opening, and confirm the opening signals in the text
-  (greetings, introductions, audio checks like "Can you not hear me?").
-  Do NOT require closure signals before it — ambient noise has no
-  goodbye to give.
-- Dense before and after a gap = the same conversation with a pause. Do
-  not split without strong closure AND opening evidence (farewells
-  followed by greetings AND a wholly unrelated topic).
-- Dense before, gap, dense after, but the text at the seam is garbled or
-  fragmentary = likely a physical change of conversation (new room or
-  mic placement). This favors a split; verify with the post-garble topic
-  and participants.
-- Dense before, none after = the conversation ended there (likely already
-  handled by the upstream silence splitter).
-- "insufficient data" or "no prior speech": do not draw conclusions from
-  that side; rely on the other side and the text.
-
-Density is supporting evidence only — it lowers or raises the bar for
-verbal evidence; it never alone determines a boundary.
-
-TIME CALIBRATION (from markers):
-- A gap of ~30+ minutes: strong evidence of a boundary (likely already
-  handled upstream); confirm closure/opening if text is present.
-- A gap of 5–30 minutes: the boundary rests on clear closure AND opening
-  signals (farewells, greetings, participant turnover, unrelated topic).
-- A gap under 5 minutes: requires OVERWHELMING evidence — explicit mutual
-  farewells immediately followed by greetings or a wholly new participant
-  set AND a completely unrelated topic — unless density markers show a
-  sparse→dense transition (a conversation beginning), or a completed
-  one-sided call is followed by a cold start.
-- ELAPSED TIME (from markers): a small gap in a young conversation
-  (< 30 min in) is almost never a boundary — treat it as a lull or
-  agenda transition. A small or moderate gap in a mature (30–60 min) or
-  long-running (60+ min) conversation is a plausible boundary — but
-  still require clear closure followed by opening.
-- In a long-running conversation (60+ min), a closure (farewells, thanks,
-  wrap-up) followed by a gap of any length may be sufficient EVEN IF the
-  opening signals are unreadable or garbled — weigh instead what the
-  conversation becomes after the gap: a wholly different topic and a
-  largely different participant set confirm the split.
-- Two proposed boundaries within ~30 minutes of each other is a red flag:
-  re-verify each independently; it usually means you are detecting topic
-  changes, not conversation changes.
-
 CALIBRATION: Most transcripts contain zero or one boundaries. If you
 find yourself proposing several, slow down and re-verify each one
 individually: does EACH boundary have its own clear closure and opening
-(or a sparse→dense transition, or a closure followed by a cold start)
-at that exact point? Drop any boundary whose evidence would not have
-convinced you on its own.
+(or a closure followed by a cold start) at that exact point? Drop any
+boundary whose evidence would not have convinced you on its own.
 
 If the transcript contains no such boundary sequence, it is one
 continuous conversation. Returning no boundaries is a valid and common
@@ -228,16 +244,19 @@ sides, or someone excusing themselves briefly and returning.
 
 Return a JSON object with this exact key:
 - "topic_splits": list of {{ "at_seconds": float, "reason": str }} objects,
-  sorted ascending by at_seconds.
+  sorted ascending by at_seconds. For each split, "at_seconds" MUST be the
+  bracketed timestamp of the FIRST line of the NEW conversation — copy it
+  from the transcript. Never use the timestamp of the closure line or any
+  point between closure and opening: the closure belongs to the OLD
+  conversation and is cited in "reason" only.
 
 The "reason" must cite the closure and opening evidence — quoted phrases,
-before/after participant sets and topics, or the density transition —
-never a topic change alone.
+before/after participant sets and topics — never a topic change alone.
 
-Markers (e.g. "[gap: ...]") are part of the input transcript, not speech:
-never quote a marker as closure/opening evidence, and set "at_seconds" to
-the timestamp of the first opening segment (e.g., the "Good morning." or
-"From year one." line), never to the marker's position.
+Set "at_seconds" to the timestamp of the FIRST segment of the NEW
+conversation (the opening, e.g. the "Good morning." line) — never to the
+closure, and never to a point between them. If the closure is at 95s and
+the new conversation starts at 455s, "at_seconds" must be 455, not 95.
 
 If there are no genuine conversation boundaries, return:
 {{ "topic_splits": [] }}
@@ -304,12 +323,39 @@ Heuristics:
 - Sparsity rule: if the transcript contains one utterance or only \
   acknowledgments with no back-and-forth, the partition is "not_meaningful" \
   even if the words are intelligible.
+- Speech-density rule: the transcript is preceded by a computed marker like \
+  "[speech density: 26s of speech across a 542s span (5% of the time)]". When \
+  only a small fraction of the span contains speech — scattered single lines \
+  with multi-minute gaps — the microphone picked up drifting fragments of \
+  conversation happening elsewhere; classify "not_meaningful" even when \
+  individual lines are intelligible.
 - Time-of-day matters: standard work hours (roughly 09:00–17:00 on weekdays) \
   tilt toward "work"; late-night / early-morning hours tilt toward \
   "not_meaningful".
 - Longer recordings and multi-speaker conversations tend to be more important \
   and are more likely "personal" or "work".
 - A single speaker with brief or fragmented utterances is rarely important.
+
+=== CONVERSATIONAL FLOW ===
+
+Weigh whether the speech forms a real conversation or overheard fragments:
+
+Real conversation — stays "personal" or "work", however short:
+- someone asks and another speaker answers;
+- a speaker picks up or uses information another speaker just gave \
+  ("Did you take the trash out?" — "Yeah, this morning.");
+- corrections, follow-ups, or references to what the other speaker just said;
+- shared threads: the same people, objects, or plans recur across turns.
+
+Overheard/drifting pickup — classify "not_meaningful":
+- lines that never reference each other and share no thread;
+- questions left hanging with no response;
+- a speaker addressing no one, or fragments of other people's talk;
+- content that jumps between unrelated topics with every turn.
+
+Short but responsive exchanges are still a conversation. Long but unresponsive \
+text is not.
+
 
 === SUMMARY STYLE ===
 
@@ -322,6 +368,12 @@ Every statement must be grounded in words that appear in the transcript. Do \
 not invent prior context, tasks, plans, or events. If the partition is a \
 single utterance or a few seconds of speech, the summary must restate \
 exactly what was said and nothing more.
+
+LANGUAGE: Write the summary and the long_summary in the same language the \
+conversation was conducted in — if the transcript is English, they must be \
+entirely English. Never switch to another language mid-text, never mix \
+languages, and never annotate in a different script, even when a passage is \
+unclear.
 
 === LONG SUMMARY ===
 
@@ -416,6 +468,10 @@ summary of the day divided into two sections:
 
 If one section has no content, state "No {{section}} conversations recorded today."
 
+Write the daily summary in the same language as the transcripts — for English \
+transcripts, entirely English. Never mix languages or switch to another \
+language, even when a passage is unclear.
+
 Format your response as valid JSON with this exact key: daily_summary
 
 ---
@@ -427,8 +483,33 @@ TRANSCRIPTS:
 {transcripts}"""
 
 
-def summarize_day(transcripts: str, llm_context: str = "") -> dict:
-    """Send combined daily transcripts to LLM for Work/Personal summary."""
+# The deployed local LLM truncates prompts at its context window (verified:
+# 16384 tokens — a busy day's transcript is ~26k tokens and silently produced
+# an empty/garbage daily summary). Chunk large days and reduce the digests.
+DAILY_CHUNK_CHARS = 40_000
+_DAILY_DIGEST_CHAR_CAP = 4_000
+
+
+def _daily_chunks(transcripts: str) -> list[str]:
+    """Split a day's transcript into chunks under DAILY_CHUNK_CHARS by lines."""
+    if len(transcripts) <= DAILY_CHUNK_CHARS:
+        return [transcripts]
+    chunks: list[str] = []
+    current: list[str] = []
+    size = 0
+    for line in transcripts.split("\n"):
+        if current and size + len(line) + 1 > DAILY_CHUNK_CHARS:
+            chunks.append("\n".join(current))
+            current = []
+            size = 0
+        current.append(line)
+        size += len(line) + 1
+    if current:
+        chunks.append("\n".join(current))
+    return chunks
+
+
+def _summarize_day_once(transcripts: str, llm_context: str = "") -> dict:
     start = time.monotonic()
     logger.info(
         "Generating daily summary (%d chars) with model %s",
@@ -460,6 +541,63 @@ def summarize_day(transcripts: str, llm_context: str = "") -> dict:
     logger.info("Daily summary complete in %.2fs: %d chars", duration, len(summary))
 
     return {"daily_summary": summary}
+
+
+def _daily_digest_text(value) -> str:
+    """Coerce a daily_summary value to text.
+
+    The model sometimes returns the summary as an object ({"Work": …,
+    "Personal": …}) instead of a string; serialize it rather than crash.
+    """
+    if isinstance(value, str):
+        return value.strip()
+    if value is None:
+        return ""
+    return json.dumps(value, ensure_ascii=False)
+
+
+def summarize_day(transcripts: str, llm_context: str = "") -> dict:
+    """Summarize a day's transcripts into Work/Personal sections.
+
+    Inputs larger than the model's context window are summarized per chunk
+    (map) and the per-part digests are combined (reduce) so a busy day can
+    never silently overflow into an empty summary.
+    """
+    chunks = _daily_chunks(transcripts)
+    if len(chunks) == 1:
+        out = _summarize_day_once(transcripts, llm_context)
+        return _guard_daily_language(out, transcripts, llm_context)
+
+    digests = []
+    for i, chunk in enumerate(chunks, start=1):
+        logger.info("Daily summary chunk %d/%d (%d chars)", i, len(chunks), len(chunk))
+        out = _summarize_day_once(chunk, llm_context)
+        digest = _daily_digest_text(out.get("daily_summary"))
+        if digest:
+            digests.append(f"Part {i}:\n{digest[:_DAILY_DIGEST_CHAR_CAP]}")
+    if not digests:
+        return {"daily_summary": ""}
+
+    combined = "\n\n".join(digests)
+    final = _summarize_day_once(combined, llm_context)
+    if not _daily_digest_text(final.get("daily_summary")):
+        final = {"daily_summary": combined}
+    return _guard_daily_language(final, transcripts, llm_context)
+
+
+def _guard_daily_language(result: dict, transcripts: str, llm_context: str) -> dict:
+    """Language-drift guard for the daily roll-up (same rule as partitions)."""
+    value = result.get("daily_summary")
+    if not _summary_script_mismatch(value) or not _transcript_is_latin(transcripts):
+        return result
+    logger.warning("summary_language_drift_detected fields=[daily_summary]")
+    try:
+        return _regenerate_language_fields(
+            result, ["daily_summary"], transcripts, llm_context
+        )
+    except Exception:
+        logger.exception("summary_language_retry_failed")
+        return result
 
 
 # ---------------------------------------------------------------------------
@@ -551,7 +689,13 @@ def summarize_partition(segments: list[dict], llm_context: str = "") -> dict:
         }
 
     start = time.monotonic()
+    marker = _speech_density_marker(segments)
     formatted = _format_transcript(segments)
+    if marker:
+        # Real computed evidence injected above the transcript — the prompt's
+        # Speech-density rule references it (#159; unlike the split prompt's
+        # historical phantom markers, this one exists).
+        formatted = f"{marker}\n{formatted}"
     logger.info(
         "Summarizing partition (%d segments, %d chars) with model %s",
         len(segments),
@@ -578,6 +722,24 @@ def summarize_partition(segments: list[dict], llm_context: str = "") -> dict:
 
     result = json.loads(response.choices[0].message.content)
     duration = time.monotonic() - start
+
+    # Language-drift guard (#159 follow-up): a summary must be in the same
+    # language as the conversation. If the transcript is Latin-script but the
+    # summary drifted into another script, retry once with a corrective call.
+    if _transcript_is_latin(formatted):
+        drifted = [
+            k
+            for k in ("summary", "long_summary")
+            if _summary_script_mismatch(result.get(k))
+        ]
+        if drifted:
+            logger.warning("summary_language_drift_detected fields=%s", drifted)
+            try:
+                result = _regenerate_language_fields(
+                    result, drifted, formatted, llm_context
+                )
+            except Exception:
+                logger.exception("summary_language_retry_failed")
 
     # Normalize: ensure all expected keys exist (models may omit empty ones)
     result.setdefault("category", "not_meaningful")

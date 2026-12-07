@@ -1,0 +1,252 @@
+{
+  "name": "youtube_then_dialogue",
+  "segments": [
+    {
+      "name": "Narrator",
+      "start": 0.0,
+      "end": 10.0,
+      "text": "Hey everyone, welcome back to the channel. Today we're looking at the five best budget lenses you can buy right now."
+    },
+    {
+      "name": "Narrator",
+      "start": 10.7,
+      "end": 21.7,
+      "text": "Before we dive in, a huge thanks to everyone who supported last month's gear giveaway."
+    },
+    {
+      "name": "Narrator",
+      "start": 22.4,
+      "end": 34.4,
+      "text": "Number five on the list is the forty five millimeter prime. It's sharp edge to edge, and it focuses fast."
+    },
+    {
+      "name": "Narrator",
+      "start": 35.1,
+      "end": 48.1,
+      "text": "Now, the bokeh on this thing is honestly ridiculous for the price point."
+    },
+    {
+      "name": "Narrator",
+      "start": 48.8,
+      "end": 58.8,
+      "text": "Number four is the wide zoom. It lives on my camera ninety percent of the time."
+    },
+    {
+      "name": "Narrator",
+      "start": 59.5,
+      "end": 70.5,
+      "text": "The distortion is well controlled, and the weather sealing is a step up from last year's version."
+    },
+    {
+      "name": "Narrator",
+      "start": 71.2,
+      "end": 83.2,
+      "text": "If you shoot landscapes or interiors, this is the one to get."
+    },
+    {
+      "name": "Narrator",
+      "start": 83.9,
+      "end": 96.9,
+      "text": "Number three is the macro. One to one magnification without breaking the bank."
+    },
+    {
+      "name": "Narrator",
+      "start": 97.6,
+      "end": 107.6,
+      "text": "I shot an entire product lineup with just this lens last spring, and the client never knew."
+    },
+    {
+      "name": "Narrator",
+      "start": 108.3,
+      "end": 119.3,
+      "text": "Number two is the portrait prime. Gorgeous rendering, silky focus falloff."
+    },
+    {
+      "name": "Narrator",
+      "start": 120.0,
+      "end": 132.0,
+      "text": "It hunts a little in low light, but for the money there is nothing close."
+    },
+    {
+      "name": "Narrator",
+      "start": 132.7,
+      "end": 145.7,
+      "text": "And number one, the sleeper pick, the standard zoom that everyone overlooks."
+    },
+    {
+      "name": "Narrator",
+      "start": 146.4,
+      "end": 156.4,
+      "text": "Stay tuned to the end of the video, because I'll show you the sample gallery side by side."
+    },
+    {
+      "name": "Narrator",
+      "start": 157.1,
+      "end": 168.1,
+      "text": "Also, quick reminder that the full resolution samples are linked in the description below."
+    },
+    {
+      "name": "Narrator",
+      "start": 168.8,
+      "end": 180.8,
+      "text": "Alright, let's get into the sample gallery, starting with the wide shots from the coast trip."
+    },
+    {
+      "name": "Narrator",
+      "start": 181.5,
+      "end": 194.5,
+      "text": "These were all shot handheld, no tripod, straight out of camera with just a profile applied."
+    },
+    {
+      "name": "Narrator",
+      "start": 195.2,
+      "end": 205.2,
+      "text": "Notice how the skies hold their gradient even at the edges of the frame."
+    },
+    {
+      "name": "Narrator",
+      "start": 205.9,
+      "end": 216.9,
+      "text": "And here's the same scene at the long end, where the compression really works in your favor."
+    },
+    {
+      "name": "Narrator",
+      "start": 217.6,
+      "end": 229.6,
+      "text": "If you found this useful, the subscribe button is around here somewhere, and it genuinely helps."
+    },
+    {
+      "name": "Narrator",
+      "start": 230.3,
+      "end": 243.3,
+      "text": "We'll be back next week with the full frame comparison everybody has been asking for."
+    },
+    {
+      "name": "Alex",
+      "start": 305.0,
+      "end": 319.0,
+      "text": "Hey, did you end up watching that documentary last night?"
+    },
+    {
+      "name": "Bailey",
+      "start": 319.8,
+      "end": 331.8,
+      "text": "I watched the first half and fell asleep, no joke."
+    },
+    {
+      "name": "Alex",
+      "start": 332.6,
+      "end": 346.6,
+      "text": "Was it the pacing, or were you just tired?"
+    },
+    {
+      "name": "Bailey",
+      "start": 347.4,
+      "end": 361.4,
+      "text": "Honestly a bit of both. But the first half was genuinely good."
+    },
+    {
+      "name": "Alex",
+      "start": 362.2,
+      "end": 376.2,
+      "text": "We should finish it this weekend, I'll make popcorn."
+    },
+    {
+      "name": "Bailey",
+      "start": 377.0,
+      "end": 389.0,
+      "text": "Deal. Are you still up for the Saturday hike?"
+    },
+    {
+      "name": "Alex",
+      "start": 389.8,
+      "end": 405.8,
+      "text": "Absolutely, as long as we start early. The lot fills up by nine."
+    },
+    {
+      "name": "Bailey",
+      "start": 406.6,
+      "end": 419.6,
+      "text": "Seven thirty then. I'll bring the coffee, you bring the maps."
+    },
+    {
+      "name": "Alex",
+      "start": 420.4,
+      "end": 432.4,
+      "text": "Perfect. Did you hear back about the apartment viewing?"
+    },
+    {
+      "name": "Bailey",
+      "start": 433.2,
+      "end": 448.2,
+      "text": "Yes! Thursday at six. Can you make it?"
+    },
+    {
+      "name": "Alex",
+      "start": 449.0,
+      "end": 463.0,
+      "text": "I can, I'll leave work a little early and meet you there."
+    },
+    {
+      "name": "Bailey",
+      "start": 463.8,
+      "end": 476.8,
+      "text": "Great, I'll text you the address tonight."
+    },
+    {
+      "name": "Alex",
+      "start": 477.6,
+      "end": 493.6,
+      "text": "Sounds good. Oh, and happy birthday for Friday, by the way."
+    },
+    {
+      "name": "Bailey",
+      "start": 494.4,
+      "end": 510.4,
+      "text": "Thank you! We're doing a small dinner thing on Saturday evening if you want in."
+    },
+    {
+      "name": "Alex",
+      "start": 511.2,
+      "end": 525.2,
+      "text": "Count me in. I'll bring dessert."
+    },
+    {
+      "name": "Bailey",
+      "start": 526.0,
+      "end": 539.0,
+      "text": "You're the best. Okay, back to work for both of us."
+    }
+  ],
+  "expect": {
+    "runs": [
+      "MEDIA",
+      "DIALOGUE"
+    ],
+    "seam_within": [
+      {
+        "at_seconds": 305.0,
+        "from": "MEDIA",
+        "to": "DIALOGUE"
+      }
+    ]
+  },
+  "expected": {
+    "window_labels": [
+      "MEDIA",
+      "MEDIA",
+      "MEDIA",
+      "DIALOGUE",
+      "DIALOGUE",
+      "DIALOGUE"
+    ],
+    "seams": [
+      {
+        "from": "MEDIA",
+        "to": "DIALOGUE",
+        "at_seconds": 305.0,
+        "earlier_end": 243.3
+      }
+    ]
+  }
+}

@@ -1,5 +1,6 @@
 """Unit tests for speaker-id store logic and route integration (mocked encoder + store)."""
 
+import asyncio
 import base64
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
@@ -271,6 +272,8 @@ def _patch_route_store(matched=None, created_speaker=None):
         store_mock = MagicMock()
         store_mock.match_and_absorb = AsyncMock(return_value=matched)
         store_mock.enroll = AsyncMock(return_value=created_speaker)
+        store_mock.save_recording_embedding = AsyncMock()
+        store_mock.match_stored = AsyncMock(return_value=[])
         with patch("speaker_id.routes.store", store_mock):
             yield store_mock
 
@@ -531,3 +534,236 @@ def test_resolve_succeeds_after_resolve_complete_log(caplog):
         )
     assert response.status_code == 200
     assert response.json()["matched"] is True
+
+
+# --- VP persistence (#159): keyed resolve persists; /match-stored vector math ---
+
+
+def test_resolve_persists_embedding_when_keyed():
+    with (
+        patch(
+            "speaker_id.routes.encoder.extract_embedding",
+            return_value=np.array([3.0, 0.0]),
+        ),
+        patch("speaker_id.routes.opus_to_wav", return_value=b"wav"),
+        _patch_route_store(
+            matched={"speaker_id": 7, "name": "Alice", "similarity": 0.95}
+        ) as store_mock,
+    ):
+        response = _resolve_client().post(
+            "/resolve",
+            json={
+                "user_id": 1,
+                "audio_b64": [base64.b64encode(b"fake-opus").decode()],
+                "weight": 30.0,
+                "enroll_eligible": True,
+                "recording_id": 99,
+                "label_key": "0:SPEAKER_00",
+                "duration": 45.0,
+            },
+        )
+    assert response.status_code == 200
+    store_mock.save_recording_embedding.assert_awaited_once_with(
+        1,
+        99,
+        "0:SPEAKER_00",
+        store_mock.save_recording_embedding.call_args.args[3],
+        45.0,
+        matched_speaker_id=7,
+        similarity=0.95,
+    )
+
+
+def test_resolve_skips_persist_when_unkeyed():
+    with (
+        patch(
+            "speaker_id.routes.encoder.extract_embedding",
+            return_value=np.array([3.0, 0.0]),
+        ),
+        patch("speaker_id.routes.opus_to_wav", return_value=b"wav"),
+        _patch_route_store() as store_mock,
+    ):
+        response = _resolve_client().post(
+            "/resolve",
+            json={
+                "user_id": 1,
+                "audio_b64": [base64.b64encode(b"fake-opus").decode()],
+            },
+        )
+    assert response.status_code == 200
+    store_mock.save_recording_embedding.assert_not_awaited()
+
+
+def test_resolve_persists_even_when_unmatched():
+    """Unmatched vectors are the raw material retro sweeps match against."""
+    with (
+        patch(
+            "speaker_id.routes.encoder.extract_embedding",
+            return_value=np.array([3.0, 0.0]),
+        ),
+        patch("speaker_id.routes.opus_to_wav", return_value=b"wav"),
+        _patch_route_store(matched=None) as store_mock,
+    ):
+        response = _resolve_client().post(
+            "/resolve",
+            json={
+                "user_id": 1,
+                "audio_b64": [base64.b64encode(b"fake-opus").decode()],
+                "recording_id": 99,
+                "label_key": "0:SPEAKER_00",
+                "duration": 12.0,
+            },
+        )
+    assert response.status_code == 200
+    assert response.json()["matched"] is False
+    store_mock.save_recording_embedding.assert_awaited_once()
+    call = store_mock.save_recording_embedding.await_args
+    assert call.kwargs["matched_speaker_id"] is None  # unmatched stays claimable
+
+
+def test_resolve_persist_failure_does_not_fail_resolve():
+    with (
+        patch(
+            "speaker_id.routes.encoder.extract_embedding",
+            return_value=np.array([3.0, 0.0]),
+        ),
+        patch("speaker_id.routes.opus_to_wav", return_value=b"wav"),
+        _patch_route_store() as store_mock,
+    ):
+        store_mock.save_recording_embedding = AsyncMock(
+            side_effect=RuntimeError("pg down")
+        )
+        response = _resolve_client().post(
+            "/resolve",
+            json={
+                "user_id": 1,
+                "audio_b64": [base64.b64encode(b"fake-opus").decode()],
+                "recording_id": 99,
+                "label_key": "0:SPEAKER_00",
+            },
+        )
+    assert response.status_code == 200
+    assert response.json()["matched"] is False
+
+
+def test_match_stored():
+    with _patch_route_store() as store_mock:
+        store_mock.match_stored = AsyncMock(
+            return_value=[
+                {
+                    "recording_id": 555,
+                    "label_key": "0:SPEAKER_03",
+                    "similarity": 0.91,
+                    "speaker_id": 7,
+                    "name": "Alice",
+                }
+            ]
+        )
+        response = _resolve_client().post(
+            "/match-stored", json={"user_id": 1, "speaker_id": 7}
+        )
+    assert response.status_code == 200
+    assert response.json()["count"] == 1
+    assert response.json()["matches"][0]["recording_id"] == 555
+
+
+def test_match_stored_requires_ids():
+    response = _resolve_client().post("/match-stored", json={})
+    assert response.status_code == 422
+
+
+# --- Store-level tests for the recording_embeddings table (mock conn) ---
+
+
+class TestRecordingEmbeddingStore:
+    def test_save_recording_embedding_upsert(self):
+        from speaker_id.store import VoiceprintStore
+
+        conn = _MockConn()
+        s = VoiceprintStore()
+        pool = MagicMock()
+        pool.acquire.return_value = conn
+        s._pool = pool
+        asyncio.run(s.save_recording_embedding(1, 99, "0:SPEAKER_00", [1.0, 0.0], 45.0))
+        sql = next(c for c in conn.calls if c[0] == "execute")[1][0]
+        assert "INSERT INTO recording_embeddings" in sql
+        assert "ON CONFLICT (recording_id, label_key)" in sql
+        assert "speaker_id = EXCLUDED.speaker_id" in sql  # attribution follows resolve
+
+    def test_match_stored_absorbs_and_returns_matches(self):
+        from speaker_id.store import VoiceprintStore
+
+        conn = _MockConn()
+        s = VoiceprintStore()
+        pool = MagicMock()
+        pool.acquire.return_value = conn
+        s._pool = pool
+
+        centroid = "[" + ",".join("1.0" for _ in range(192)) + "]"
+        same = "[" + ",".join("0.99" for _ in range(192)) + "]"
+        far = "[" + ",".join("-1.0" for _ in range(192)) + "]"
+
+        async def fetchrow(query, *args, **kwargs):
+            assert "voiceprints" in query
+            return {"embedding": centroid, "weight": 10.0, "name": "Alice"}
+
+        async def fetch(query, *args, **kwargs):
+            assert "recording_embeddings" in query
+            assert "speaker_id IS NULL" in query  # only claimable rows
+            return [
+                {
+                    "recording_id": 555,
+                    "label_key": "0:S1",
+                    "embedding": same,
+                    "duration": 30.0,
+                },
+                {
+                    "recording_id": 556,
+                    "label_key": "1:S2",
+                    "embedding": far,
+                    "duration": 30.0,
+                },
+            ]
+
+        conn.fetchrow = fetchrow
+        conn.fetch = fetch
+
+        matches = asyncio.run(s.match_stored(1, 7))
+        assert [m["recording_id"] for m in matches] == [555]
+        assert matches[0]["similarity"] > 0.9
+        assert matches[0]["speaker_id"] == 7
+        executes = [c[1][0] for c in conn.calls if c[0] == "execute"]
+        assert "UPDATE voiceprints" in executes[-2]
+        # matched rows are CLAIMED so future sweeps never re-absorb them
+        assert "UPDATE recording_embeddings" in executes[-1]
+        assert "speaker_id = $1" in executes[-1]
+        assert "speaker_id IS NULL" in executes[-1]
+
+
+def test_match_stored_does_not_absorb_twice():
+    """Second sweep run: previously claimed rows are filtered out server-side,
+    so the store never re-absorbs the same history into the centroid."""
+    from speaker_id.store import VoiceprintStore
+
+    conn = _MockConn()
+    s = VoiceprintStore()
+    pool = MagicMock()
+    pool.acquire.return_value = conn
+    s._pool = pool
+
+    async def fetchrow(query, *args, **kwargs):
+        return {
+            "embedding": "[" + ",".join("1.0" for _ in range(192)) + "]",
+            "weight": 10.0,
+            "name": "Alice",
+        }
+
+    async def fetch(query, *args, **kwargs):
+        # the SQL itself filters claimed rows — nothing comes back twice
+        return []
+
+    conn.fetchrow = fetchrow
+    conn.fetch = fetch
+
+    matches = asyncio.run(s.match_stored(1, 7))
+    assert matches == []

@@ -45,10 +45,12 @@ class AudioEncryption:
 
     def decrypt_audio(self, filename: str, user_secret: str, salt: bytes) -> bytes:
         """Decrypt audio file from disk."""
-        # Prevent path traversal: basename + strict format check
+        # Prevent path traversal: basename + strict format check. The strict
+        # UUID allowlist both rejects traversal AND marks the name as
+        # codeql-safe for the open() below (validated, not tainted).
         safe_name = os.path.basename(filename)
-        if not re.match(r"^[a-f0-9\-]{36}\.enc$", safe_name):
-            raise ValueError(f"Invalid filename: {filename}")
+        if not re.fullmatch(r"[a-f0-9\-]{36}\.enc", safe_name or ""):
+            raise ValueError("Invalid audio filename")
 
         key = self.derive_key(user_secret, salt)
         fernet = Fernet(key)
@@ -60,8 +62,8 @@ class AudioEncryption:
             not real_filepath.startswith(real_storage + os.sep)
             and real_filepath != real_storage
         ):
-            raise ValueError(f"Path traversal attempt: {filename}")
-        # CodeQL [py/path-injection]: filepath is validated by realpath guard above
+            raise ValueError("Path traversal attempt")
+
         with open(filepath, "rb") as f:
             encrypted_data = f.read()
 

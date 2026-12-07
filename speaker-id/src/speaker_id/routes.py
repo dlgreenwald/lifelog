@@ -107,6 +107,9 @@ async def resolve_speaker(data: dict):
     encoded_audios = data.get("audio_b64", [])
     weight = float(data.get("weight", 1.0))
     enroll_eligible = bool(data.get("enroll_eligible", False))
+    recording_id = data.get("recording_id")
+    label_key = data.get("label_key")
+    duration_s = float(data.get("duration", 0.0))
 
     start = time.monotonic()
     centroid = _embed_audios(encoded_audios)
@@ -137,6 +140,33 @@ async def resolve_speaker(data: dict):
         }
     else:
         result = {"matched": False, "created": False}
+
+    # Persist the computed embedding keyed to the recording — in EVERY
+    # outcome (#159): unmatched vectors are the raw material retroactive
+    # sweeps match against, without ever re-decoding audio. Attribution
+    # reflects the latest resolve outcome (match/enroll claims the row).
+    matched_speaker_id = None
+    similarity = None
+    if result.get("matched") or result.get("created"):
+        matched_speaker_id = result.get("speaker_id")
+        similarity = result.get("similarity")
+    if isinstance(recording_id, int) and isinstance(label_key, str) and label_key:
+        try:
+            await store.save_recording_embedding(
+                user_id,
+                recording_id,
+                label_key,
+                vec,
+                duration_s,
+                matched_speaker_id=matched_speaker_id,
+                similarity=similarity,
+            )
+        except Exception:
+            logger.exception(
+                "recording_embedding_persist_failed recording_id=%s label_key_length=%s",
+                recording_id,
+                len(label_key),
+            )
 
     duration = time.monotonic() - start
     # stdlib logging: kwargs belong to structlog (server-side) — use %-args here
@@ -208,3 +238,21 @@ async def mark_self(speaker_id: int, data: dict):
     if not updated:
         raise HTTPException(status_code=404, detail="Speaker not found")
     return {"ok": True}
+
+
+@router.post("/match-stored")
+async def match_stored(data: dict):
+    """Match a speaker's centroid against ALL stored recording embeddings.
+
+    Pure vector math — no audio, no re-embedding (#159). The server relabels
+    the returned (recording_id, label_key) pairs onto its recording segments.
+    """
+    user_id = data.get("user_id")
+    if not isinstance(user_id, int):
+        raise HTTPException(status_code=422, detail="user_id is required")
+    speaker_id = data.get("speaker_id")
+    if not isinstance(speaker_id, int):
+        raise HTTPException(status_code=422, detail="speaker_id is required")
+
+    matches = await store.match_stored(user_id, speaker_id)
+    return {"matches": matches, "count": len(matches)}

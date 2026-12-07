@@ -101,8 +101,8 @@ graph LR
 
 - **Asynchronous transcription**: the server owns encrypted audio, job state, session finalization, and persistence; `transcription-live` owns instant stream ASR (Parakeet), `transcription-full` owns batch ASR (Parakeet), diarization (Nemotron-3), S1-mini cleanup, and finalize payloads
 - **Live/full flows**: live transcript display comes from the instant WS stream written to `session_utterances` (the quick job type was removed); ended sessions queue full jobs for diarization, speaker audio, and finalization; late-arriving utterances whose timestamp falls inside a finalized session window attach there and re-kick full after a debounce
-- **Background worker**: `worker.py` polls uploads, groups utterances into per-session ordered queues feeding the instant WS stream, queues full jobs at session end, and finalizes completed sessions
-- **Stateless GPU services**: Audio is passed in HTTP request bodies. Voiceprints live in a pgvector store in the shared postgres, owned by the speaker-id service (read/match/absorb/enroll + speaker-data writes); the server sends only candidate audio + eligibility metadata and receives identities (#162 — revised 2026-12-06: the original "voiceprints passed in HTTP bodies" decision was reversed when the 1-VP-per-person policy made every match a store write; the 4.2 MB per-resolve payload and write-rate inversion made service-side ownership the right trade)
+- **Background worker**: `worker.py` polls uploads, groups utterances into per-session ordered queues feeding the instant WS stream, queues full jobs at session end, and finalizes completed sessions. Finalize runs a two-pass media/dialogue classifier before boundary detection (#159): media stretches (audiobook/podcast/YouTube) are excluded from LLM splits and the mechanical ≥300s gap splitter, refined to segment-boundary seams, and become their own `not_meaningful` recordings at every media↔dialogue seam (runs under 30s merge into the neighbor; an all-media session is one junk recording per media run, LLM skipped entirely); boundaries are the union of LLM splits and ≥300s gaps with a 30s-span fragment guard, and every split's reason (including media seams) is persisted to `recordings.split_reason_before/after`. **Stage M** (`pipeline/meaningfulness.py`) then gates Pass 2: structured LLM feature counts (exchanges, uptake exchanges, information bits) + mechanical gates (speech <10s, density <15%, uptake/bits floors, LLM verdict) classify drifting ambient pickup as `not_meaningful` BEFORE a summarization call is spent. Speaker re-identification resolves only the current session's recordings and persists every group's embedding to `recording_embeddings`; the retroactive unknown-speaker sweep runs ONLY when a new voiceprint is enrolled, as a stored-vector match (`/match-stored`) — never an audio re-resolve of the corpus (the O(n²) trap). The known-speaker-partition density backstop (<40s speech AND <20% density → `not_meaningful`, audited in `recordings.notes`) is the final floor.
+- **Stateless GPU services**: Audio is passed in HTTP request bodies. Voiceprints live in a pgvector store in the shared postgres, owned by the speaker-id service (read/match/absorb/enroll + speaker-data writes); the server sends only candidate audio + eligibility metadata and receives identities (#162 — revised 2026-12-06: the original "voiceprints passed in HTTP bodies" decision was reversed when the 1-VP-per-person policy made every match a store write; the 4.2 MB per-resolve payload and write-rate inversion made service-side ownership the right trade). #159 addition: every keyed resolve also **persists the per-recording-label embedding** (`recording_embeddings` table, attribution column marks claimed rows) — retroactive sweeps are pure vector queries (`/match-stored`), never audio re-resolves, and survive any future audio retention policy (the 24h purge code is currently unreachable dead code — issue #174)
 - **Per-user encryption**: Audio encrypted with Fernet keys derived via PBKDF2 from user-specific secrets
 - **Independent auth**: Device uploads use OAuth2 device code flow; dashboard uses OIDC JWT. Both map to the same user row
 - **DB isolation**: The orchestrator and the speaker-id service (voiceprint store + speakers data, #162) connect to PostgreSQL. Transcription worker and dashboard have zero DB access. speaker-id is internal-network only (no published port)
@@ -224,7 +224,12 @@ docker-compose logs -f server  # Tail orchestrator logs
 
 ```bash
 # Python services (each in its own venv)
-cd server && .venv/bin/python -m pytest tests/ -q        # 222 tests
+cd server && .venv/bin/python -m pytest tests/ -q        # ~300 tests (LLM smoke suites skip without LLM_SMOKE=1)
+
+# LLM golden smoke suites (live Ollama, temperature 0; skip without the env var):
+cd server && LLM_SMOKE=1 .venv/bin/python -m pytest tests/test_llm_smoke*.py -q
+# Regenerate goldens after a prompt/model change (invariants gate the re-pin):
+cd server && LLM_SMOKE=1 LLM_SMOKE_REGEN=1 .venv/bin/python -m pytest tests/test_llm_smoke*.py -q
 cd speaker-id && .venv/bin/python -m pytest tests/ -q    # 19 tests
 cd transcription-worker && python -m pytest -q           # 101 tests
 
@@ -315,8 +320,13 @@ for mod in ["torch", "speechbrain"]:
 | `server/src/lifelog/validation.py` | Input validation and prompt injection defense for user-supplied LLM context |
 |`server/src/lifelog/routes/speakers.py`|Speaker rename, merge, and delete endpoints|
 |`server/src/lifelog/routes/photos.py`|Photo upload/list/serve endpoints — `POST /photos` (magic-byte sniff, sha256 dedup), `GET /photos?start=&end=`, `GET /photos/{id}` (ETag + private-cache)|
-| `server/src/lifelog/pipeline/speaker_client.py` | Thin client for the speaker-id store (`POST /resolve` with audio + eligibility; service helpers for rename/merge/delete/mark-self) |
-| `server/src/lifelog/pipeline/llm.py` | LLM prompt template + `summarize()` |
+| `server/src/lifelog/pipeline/speaker_client.py` | Thin client for the speaker-id store (`POST /resolve` — keyed with recording_id/label_key so embeddings persist; `POST /match-stored` for retro vector-only matching; rename/merge/delete/mark-self) |
+| `server/src/lifelog/pipeline/meaningfulness.py` | Stage M meaningfulness classifier (#159): structured LLM feature count (exchanges, uptake exchanges, information bits) + mechanical gates (total speech <10s, density <15%, uptake<2 AND bits<2, LLM verdict) — gates Pass 2, fail-open on LLM failure |
+| `server/src/lifelog/pipeline/llm.py` | LLM prompts + calls: SPLIT_PROMPT (evidence-honesty cleaned), PARTITION_PROMPT (sparsity/hallucination guards), DAILY_PROMPT with map-reduce chunking (`DAILY_CHUNK_CHARS`) so busy days never overflow the model's 16k context |
+| `server/src/lifelog/pipeline/media.py` | Pass A media/dialogue classification: 90s windows, per-window LLM label (temp 0, fail-open to DIALOGUE), deterministic seam refinement (text sub-slicing inside long segments, snap-to-segment-boundary on inconsistent slices), media-run attachment |
+| `server/tests/test_llm_smoke.py` | Golden smoke suite for `summarize_partition` — 10 invariant-gated conversation fixtures; runs only with `LLM_SMOKE=1` |
+| `server/tests/test_llm_smoke_splits.py` | Golden smoke suite for `detect_splits` — 5 fixtures (sign-off boundaries, mid-conversation closures that must NOT split) |
+| `server/tests/test_llm_smoke_media.py` | Golden smoke suite for the media classifier — 5 fixtures incl. real session 3763 (seam at 2428s) |
 | `transcription-worker/audio.py` | ffmpeg decoding and timestamp-aware waveform assembly |
 | `transcription-worker/live.py` | Instant WS service (`WS /ws/instant/{session_id}`): Parakeet single-pass ASR, silence/short-chunk/zero-audio guards, per-session language cache, unload-only idle lifecycle (`LIVE_IDLE_GRACE_SECONDS`), `release_gpu_cache()` per chunk |
 | `transcription-worker/full.py` | Full-job poller (claim/audio/stage/complete/fail against the internal API): concatenation → Parakeet `timestamps=True` + `ChunkingConfig(30.0, 2.0)` → Nemotron-3 diarization → word→speaker join → turn assembly → S1-mini per turn → guard → `JobResult` + per-speaker Opus audio extraction; keeps idle unload + self-restart insurance (`IDLE_PROCESS_RESTART_SECONDS`); `/health` reports `models_loaded` and `last_activity` |
@@ -404,6 +414,8 @@ Schema changes are managed by [Alembic](https://alembic.sqlalchemy.org/) in `ser
 - `034_refinalize_after.py` — Adds `refinalize_after` to sessions: late-arriving utterances attached to a finalized session schedule a debounced re-finalization (full jobs re-queue when due)
 - `035_category_and_speaker_consolidation.py` — #88 normalizes drifted categories (`not_meanful` typo, historical `offline` backfill, legacy NULL) to `not_meaningful`; #121 backfills `speaker_segments` from the legacy `recordings.speakers` JSON for pre-016 rows and **drops the `speakers` column** (`speaker_segments` is the single source of truth); #64 adds `sessions.finalize_error_count` (bounded finalize-error backstop)
 - `036_speaker_centroid_store.py` — #162 rebuilds `voiceprints` as **one centroid row per speaker** (`embedding vector(192)`, `sample_count`, `weight`; pgvector extension required — postgres image is `pgvector/pgvector:pg16`). Backfill collapses all prior prints per speaker into a centroid (L2-normalize → mean → renormalize); lossy downgrade. **Deploy requires a fresh-volume dump/restore**: the previous alpine/musl cluster's libc collations differ from the glibc image.
+- `037_recording_embeddings.py` — #159 persists per-recording-label embeddings (`recording_embeddings`: `recording_id + label_key` unique, `embedding vector(192)`, `duration`). Written by every keyed `/resolve` regardless of match outcome; the permanent copy that lets retroactive speaker sweeps match without audio (survives any future audio retention policy — see issue #174).
+- `038_recording_embedding_attribution.py` — #159 adds `speaker_id`/`similarity`/`matched_at` to `recording_embeddings`. NULL = unclaimed (sweepable); a sweep claims rows it absorbs, so repeated sweeps never re-absorb the same history into a centroid.
 
 **Running migrations:**
 
@@ -465,7 +477,11 @@ A failed build produces `conclusion: failure` for that component's job in `ci.ym
 
 ### Test counts
 
-Total: **~653 tests** across 5 components (247 server + 28 speaker-id + 101 transcription-worker + 165 dashboard + 112 firmware-ota).
+Total: **~710 tests** across 5 components (350 server incl. 27 LLM-gated smoke skips + 39 speaker-id + 101 transcription-worker + 165 dashboard + 112 firmware-ota).
+
+### LLM golden smoke suites (server)
+
+`tests/test_llm_smoke*.py` evaluate real LLM behavior against the live Ollama endpoint (temperature 0) and are **skipped unless `LLM_SMOKE=1`**, so CI and offline runs stay green. Methodology (#159): each conversation is authored around planted decisions/todos/boundaries; responses are checked against alignment invariants (category, grounded todo/decision extraction, boundary presence/absence); only an invariant-passing response is pinned as the golden (`LLM_SMOKE_REGEN=1`). Known flakiness: temperature-0 output drifts at the wording level across Ollama model loads (llama.cpp batching) — re-pin goldens after model reloads; `completed_vs_future` has drifted on two separate loads.
 
 ### Python test framework
 
@@ -489,6 +505,8 @@ Total: **~653 tests** across 5 components (247 server + 28 speaker-id + 101 tran
 | Auth (API key + OIDC) | 2 functions | Real RSA key generation for OIDC tests |
 | Crypto (encrypt/decrypt) | 4 methods | Full roundtrip with temp dirs |
 | Pipeline clients | 3 functions | Mock httpx/LLM |
+| LLM prompts & media classifier | 38+ tests | Fake OpenAI clients; partition sparsity/hallucination guards, split-boundary union + fragment guard + reason lookup, media windows/seams/attachment, chunked daily summary |
+| LLM golden smoke suites | 20 tests | Live Ollama (temp 0), invariant-gated goldens; `LLM_SMOKE=1`-gated, skipped in CI |
 | Route endpoints | 10+ routes | FastAPI `TestClient` + `dependency_overrides` |
 | Dashboard components | 7 components | `vi.mock` API client, `render` + `screen` queries |
 | API client | 8 methods | `vi.stubGlobal('fetch')` with mock responses |
@@ -564,8 +582,8 @@ Each component has a `build.sh` that runs its full verification pipeline. The to
 | Script | Steps |
 |--------|-------|
 | `build.sh` | Runs all component builds, reports pass/fail |
-| `server/build.sh` | venv bootstrap (uv) → ruff lint → pytest (247 tests) |
-| `speaker-id/build.sh` | venv bootstrap (uv) → ruff lint → pytest (28 tests) |
+| `server/build.sh` | venv bootstrap (uv) → ruff lint → pytest (~323 tests) |
+| `speaker-id/build.sh` | venv bootstrap (uv) → ruff lint → pytest (39 tests) |
 | `dashboard/build.sh` | tsc type check → vite build → vitest (165 tests) → bundle size |
 | `transcription-worker/build.sh` | venv bootstrap (uv) → py_compile → ruff lint → format check → pip-audit → pytest (101 tests) |
 

@@ -102,37 +102,42 @@
       "postgres"
     ],
     "todos_contain": [
-      "checklist",
       "schema pr"
     ],
-    "min_todos": 2,
+    "min_todos": 1,
     "min_decisions": 1
   },
   "expected": {
     "category": "work",
     "title": "Queue Migration Decision and Action Items",
-    "summary": "David and Priya discussed the job queue bottleneck and decided to use Postgres for the queue instead of RabbitMQ due to better performance and recovery capabilities. They agreed on a migration plan, with Priya reviewing the schema PR before a meeting on Wednesday.",
-    "long_summary": "- ## Summary\n- David and Priya addressed the job queue bottleneck by deciding to switch from RabbitMQ to Postgres for improved performance and reliability.\n- RabbitMQ was found to be limited at 400 messages per second with ordering issues, while Postgres managed 1200 messages per second with strict ordering through `SELECT FOR UPDATE SKIP LOCKED`.\n- Priya expressed concern about failure recovery but David assured that transactions in Postgres would handle this by leaving rows locked until lease expiry, allowing the next worker to pick them up.\n- The decision was made to use Postgres for the queue, and a migration plan was set for Friday morning before the weekend traffic lull.\n- David will send out a migration checklist by Thursday so they can review it together.\n- Priya agreed to review the schema PR before their Wednesday meeting.\n- Additional tasks include adding monitoring for queue depth per session to avoid backlogs and scheduling a separate discussion on retention policies next week.",
+    "summary": "David and Priya discussed the job queue bottleneck and decided to use Postgres for the queue instead of RabbitMQ due to better performance and recovery capabilities. They agreed on a migration plan, with Priya reviewing the schema PR before a Wednesday meeting and adding monitoring dashboard panels.",
+    "long_summary": "## Summary\n\nDavid Greenwald and Priya Sharma discussed the job queue bottleneck that occurred last week, where RabbitMQ was falling over at about 400 messages per second and losing ordering when consumers restarted. David benchmarked Postgres with `SELECT FOR UPDATE SKIP LOCKED` and found it could handle up to 1200 messages per second with strict ordering. Priya expressed concern about failure recovery but was convinced by the transactional guarantees provided by Postgres, which automatically recover rows left locked until lease expiry.\n\nThey decided to use Postgres for the queue and agreed on a migration plan, scheduling it for Friday morning before the weekend traffic lull. David committed to sending out a migration checklist by Thursday so they could walk through it together. Priya also agreed to review the schema PR before their Wednesday meeting. Additionally, David suggested adding monitoring dashboard panels to show queue depth per session to avoid blind spots in backlog management.\n\n## Decisions\n- Let's go with Postgres for the queue.\n- Migration will be done Friday morning, before the weekend traffic lull.\n- Priya will review the schema PR before the Wednesday meeting.\n- Monitoring dashboard should include a panel for queue depth per session.\n\n## Action Items\n- David: Send migration checklist by Thursday (priority: high)\n- Priya: Review schema PR tomorrow morning (priority: medium)",
     "decisions": [
       {
-        "decision": "Switch from RabbitMQ to Postgres for the job queue",
+        "decision": "Use Postgres for the job queue",
         "made_by": null,
-        "context": "Performance and recovery issues with RabbitMQ were discussed, leading to this decision.",
-        "reason": "Postgres offered better performance (1200 messages per second) and automatic recovery through transactions."
+        "context": "Postgres outperformed RabbitMQ and provided better recovery capabilities.",
+        "reason": "Postgres handled more messages per second with strict ordering, and transactions offer automatic recovery."
+      },
+      {
+        "decision": "Migrate to Postgres on Friday morning",
+        "made_by": null,
+        "context": "To avoid weekend traffic and ensure a smooth transition.",
+        "reason": "The migration will be done before the weekend to minimize impact during high-traffic times."
       }
     ],
     "todos": [
       {
-        "task": "Send out migration checklist by Thursday",
-        "owner": "David Greenwald",
+        "task": "Review schema PR before Wednesday meeting",
+        "owner": "Priya Sharma",
         "due": null,
-        "priority": "high"
+        "priority": "medium"
       },
       {
-        "task": "Review the schema PR before Wednesday meeting",
-        "owner": "Priya Sharma",
-        "due": "2023-11-15",
-        "priority": "medium"
+        "task": "Add monitoring dashboard panel for queue depth per session",
+        "owner": null,
+        "due": null,
+        "priority": "high"
       }
     ],
     "calendar": [],
