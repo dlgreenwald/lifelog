@@ -163,9 +163,9 @@ async def resolve_speaker(data: dict):
             )
         except Exception:
             logger.exception(
-                "recording_embedding_persist_failed recording_id=%s label_key=%s",
+                "recording_embedding_persist_failed recording_id=%s label_key_length=%s",
                 recording_id,
-                label_key,
+                len(label_key),
             )
 
     duration = time.monotonic() - start
