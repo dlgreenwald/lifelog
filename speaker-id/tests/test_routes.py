@@ -569,6 +569,8 @@ def test_resolve_persists_embedding_when_keyed():
         "0:SPEAKER_00",
         store_mock.save_recording_embedding.call_args.args[3],
         45.0,
+        matched_speaker_id=7,
+        similarity=0.95,
     )
 
 
@@ -615,6 +617,8 @@ def test_resolve_persists_even_when_unmatched():
     assert response.status_code == 200
     assert response.json()["matched"] is False
     store_mock.save_recording_embedding.assert_awaited_once()
+    call = store_mock.save_recording_embedding.await_args
+    assert call.kwargs["matched_speaker_id"] is None  # unmatched stays claimable
 
 
 def test_resolve_persist_failure_does_not_fail_resolve():
@@ -684,6 +688,7 @@ class TestRecordingEmbeddingStore:
         sql = next(c for c in conn.calls if c[0] == "execute")[1][0]
         assert "INSERT INTO recording_embeddings" in sql
         assert "ON CONFLICT (recording_id, label_key)" in sql
+        assert "speaker_id = EXCLUDED.speaker_id" in sql  # attribution follows resolve
 
     def test_match_stored_absorbs_and_returns_matches(self):
         from speaker_id.store import VoiceprintStore
@@ -704,6 +709,7 @@ class TestRecordingEmbeddingStore:
 
         async def fetch(query, *args, **kwargs):
             assert "recording_embeddings" in query
+            assert "speaker_id IS NULL" in query  # only claimable rows
             return [
                 {
                     "recording_id": 555,
@@ -726,6 +732,38 @@ class TestRecordingEmbeddingStore:
         assert [m["recording_id"] for m in matches] == [555]
         assert matches[0]["similarity"] > 0.9
         assert matches[0]["speaker_id"] == 7
-        # the centroid absorbed the matched vector (weight grew)
-        update_sql = [c[1][0] for c in conn.calls if c[0] == "execute"][-1]
-        assert "UPDATE voiceprints" in update_sql
+        executes = [c[1][0] for c in conn.calls if c[0] == "execute"]
+        assert "UPDATE voiceprints" in executes[-2]
+        # matched rows are CLAIMED so future sweeps never re-absorb them
+        assert "UPDATE recording_embeddings" in executes[-1]
+        assert "speaker_id = $1" in executes[-1]
+        assert "speaker_id IS NULL" in executes[-1]
+
+
+def test_match_stored_does_not_absorb_twice():
+    """Second sweep run: previously claimed rows are filtered out server-side,
+    so the store never re-absorbs the same history into the centroid."""
+    from speaker_id.store import VoiceprintStore
+
+    conn = _MockConn()
+    s = VoiceprintStore()
+    pool = MagicMock()
+    pool.acquire.return_value = conn
+    s._pool = pool
+
+    async def fetchrow(query, *args, **kwargs):
+        return {
+            "embedding": "[" + ",".join("1.0" for _ in range(192)) + "]",
+            "weight": 10.0,
+            "name": "Alice",
+        }
+
+    async def fetch(query, *args, **kwargs):
+        # the SQL itself filters claimed rows — nothing comes back twice
+        return []
+
+    conn.fetchrow = fetchrow
+    conn.fetch = fetch
+
+    matches = asyncio.run(s.match_stored(1, 7))
+    assert matches == []

@@ -143,11 +143,23 @@ async def resolve_speaker(data: dict):
 
     # Persist the computed embedding keyed to the recording — in EVERY
     # outcome (#159): unmatched vectors are the raw material retroactive
-    # sweeps match against, without ever re-decoding audio.
+    # sweeps match against, without ever re-decoding audio. Attribution
+    # reflects the latest resolve outcome (match/enroll claims the row).
+    matched_speaker_id = None
+    similarity = None
+    if result.get("matched") or result.get("created"):
+        matched_speaker_id = result.get("speaker_id")
+        similarity = result.get("similarity")
     if isinstance(recording_id, int) and isinstance(label_key, str) and label_key:
         try:
             await store.save_recording_embedding(
-                user_id, recording_id, label_key, vec, duration_s
+                user_id,
+                recording_id,
+                label_key,
+                vec,
+                duration_s,
+                matched_speaker_id=matched_speaker_id,
+                similarity=similarity,
             )
         except Exception:
             logger.exception(
