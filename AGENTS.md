@@ -536,6 +536,18 @@ Total: **~710 tests** across 5 components (350 server incl. 27 LLM-gated smoke s
 
 Every code change MUST be followed by running the relevant test suite before yielding. If tests fail, fix in the same pass — never deliver with broken tests.
 
+### Defect → regression test rule
+
+**Every defect fix MUST ship with a regression test in the repo suite that fails without the fix and passes with it.** The fix is not done until that test exists and runs green — no patch is accepted on tests alone; the test is what prevents the same defect from being re-introduced by a later refactor.
+
+- **Pin the fixed behavior, not the bug.** Assert the post-fix contract (e.g. "the finalize selector selects ended sessions WITH full jobs"), so the test survives refactors rather than breaking on reworded internals.
+- **Cover the consumer-visible failure path.** If the defect surfaced through a caller (e.g. a `None` return crashing `finalize`), test through the caller, not just the helper.
+- **SQL/config contracts**: where the SQL *is* the behavior, follow the repo's mock-pool convention of asserting the SQL text sent to `conn.fetch` (precedent: `test_database.py` refinalize assertions).
+- **Siblings**: if the defect class is architectural (a shared selector, a missing guard, a bare `return`), also add a test for the sibling code path with the same shape.
+- **No scratch repro scripts in the suite.** The regression lives in the component's test directory, not a harness script.
+
+Motivation: the 2026-12-07 corpus-reprocess incident (#175, #176, #178 regression) — three field defects patched back-to-back; each now has a pinned regression test.
+
 - **Python services**: `cd <service> && .venv/bin/python -m pytest tests/ -q`
 - **Transcription worker**: `cd transcription-worker && python -m pytest -q`
 - **Dashboard**: `cd dashboard && npx vitest run`
