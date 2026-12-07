@@ -264,3 +264,23 @@ async def test_upload_rejects_oversized_chunk():
 
     assert response.status_code == 413
     assert response.json()["detail"] == "Chunk too large"
+
+
+@pytest.mark.asyncio
+async def test_upload_accepts_chunk_at_max_size():
+    """Upload accepts a chunk of exactly MAX_CHUNK_SIZE bytes (boundary)."""
+    from lifelog.routes.upload import MAX_CHUNK_SIZE
+
+    app = _app_with_mocks()
+
+    with patch("lifelog.routes.upload.save_utterance_chunk", new_callable=AsyncMock):
+        client = TestClient(app)
+        at_limit = b"x" * MAX_CHUNK_SIZE
+        response = client.post(
+            "/upload",
+            files={"file": ("chunk.opus", at_limit, "audio/opus")},
+            data={"utterance_id": 5, "chunk_index": 0, "is_final": "false"},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "chunk_stored"
