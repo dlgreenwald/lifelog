@@ -1027,8 +1027,11 @@ RAW_LABEL_RE = re.compile(r"^SPEAKER_\d+$")
 MIN_ENROLLMENT_AUDIO_SECONDS = 30.0
 
 
-async def _reidentify_recording(user: dict, recording: dict) -> None:
+async def _reidentify_recording(user: dict, recording: dict) -> bool:
     """Resolve raw speaker labels to speaker entities and persist the result.
+
+    Returns True when a NEW voiceprint was enrolled (a speaker was created) —
+    the trigger for the retroactive unknown-speaker sweep (#159).
 
     Two-pass per-(chunk_idx, raw_label) resolution:
     - Pass 1: try to resolve or enroll all groups. Enrollment requires >= 30s of
@@ -1149,7 +1152,7 @@ async def _reidentify_recording(user: dict, recording: dict) -> None:
         audio_items: list[dict],
         user: dict,
         labels: dict,
-    ) -> bool:
+    ) -> tuple[bool, bool]:
         """Resolve one group against the voiceprint store (#162 contract).
 
         Eligible groups (>=30s pooled non-overlap speech on the channel) send
@@ -1160,6 +1163,11 @@ async def _reidentify_recording(user: dict, recording: dict) -> None:
         with enroll_eligible=False: they can match, but never enter the VP
         (maintainer policy — clips below the minimums don't touch the
         centroid).
+
+        Returns ``(resolved, created)`` — ``created`` flags a NEW voiceprint
+        enrollment, which is what justifies the retroactive unknown-speaker
+        sweep (#159: the unconditional per-finalize sweep re-embedded the
+        entire unmatched corpus on every session).
         """
         non_overlap = [item for item in audio_items if not item.get("overlap_with")]
         pooled = sum(
@@ -1174,7 +1182,7 @@ async def _reidentify_recording(user: dict, recording: dict) -> None:
             enroll_eligible = False
         audios = _decrypt_group(send_items, user)
         if not audios:
-            return False
+            return False, False
         try:
             result = await resolve_speaker(
                 user_id=user["id"],
@@ -1199,19 +1207,21 @@ async def _reidentify_recording(user: dict, recording: dict) -> None:
                     speaker_name=result["name"],
                     similarity=result.get("similarity"),
                 )
-                return True
+                return True, bool(result.get("created"))
             # No match and not eligible — pass 2 may pool more audio
-            return False
+            return False, False
         except Exception:
             logger.exception("speaker_resolve_error", chunk_idx=key[0], raw=key[1])
-            return False
+            return False, False
 
     labels: dict[tuple[int, str], dict] = {}
+    created_any = False
 
     # ── Pass 1: resolve or enroll all groups that have eligible audio ─────
     skipped: list[tuple[int, str]] = []
     for key, group in groups.items():
-        resolved = await _resolve_group(key, group, user, labels)
+        resolved, created = await _resolve_group(key, group, user, labels)
+        created_any = created_any or created
         if not resolved:
             skipped.append(key)
 
@@ -1270,6 +1280,7 @@ async def _reidentify_recording(user: dict, recording: dict) -> None:
             continue
         updated.append(item)
     await db.update_recording_speaker_data(recording["id"], updated)
+    return created_any
 
 
 async def _finalize_completed_sessions() -> None:
@@ -1799,15 +1810,34 @@ async def _finalize_completed_sessions() -> None:
             await _cleanup_raw_audio(session["id"])
 
             # ── Speaker re-identification ──
+            # Re-ID only the current session's recordings. The corpus-wide
+            # unknown-speaker sweep is the O(n²) trap (#159): it used to
+            # re-embed every unmatched recording in the user's history on
+            # EVERY finalize, and since unmatched stays unmatched (the
+            # enrollment bar is rarely met), the backlog only grew. The sweep
+            # now runs solely when this session actually enrolled a new
+            # voiceprint — the only event that makes re-resolving prior
+            # unknowns meaningful.
+            enrolled_new_speaker = False
             for rid in all_recording_ids:
                 recording = await db.get_recording(user["id"], rid)
                 if recording:
-                    await _reidentify_recording(user, recording)
-            for prior in await db.get_unknown_speakers(user["id"]):
-                if prior.get("id") not in all_recording_ids:
-                    prior["encryption_secret"] = user["encryption_secret"]
-                    prior["key_salt"] = user["key_salt"]
-                    await _reidentify_recording(user, prior)
+                    enrolled_new_speaker = (
+                        await _reidentify_recording(user, recording)
+                        or enrolled_new_speaker
+                    )
+            if enrolled_new_speaker:
+                unknown = await db.get_unknown_speakers(user["id"])
+                logger.info(
+                    "retroactive_reidentify_sweep",
+                    session_id=session["id"],
+                    unknown_count=len(unknown),
+                )
+                for prior in unknown:
+                    if prior.get("id") not in all_recording_ids:
+                        prior["encryption_secret"] = user["encryption_secret"]
+                        prior["key_salt"] = user["key_salt"]
+                        await _reidentify_recording(user, prior)
 
             # ── Daily summary ──
             try:

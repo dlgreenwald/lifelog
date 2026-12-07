@@ -1240,6 +1240,133 @@ class TestHourlyReprocessing:
         assert "auto-classified" in llm_result["notes"]
         assert "2%" in llm_result["notes"]
 
+    @pytest.mark.asyncio
+    async def test_finalize_retroactive_sweep_only_on_enrollment(self):
+        """#159: the corpus-wide unknown-speaker sweep runs ONLY when the
+        session's own re-ID enrolled a NEW voiceprint. An unconditional sweep
+        re-embedded the entire unmatched backlog on every finalize (O(n²))."""
+        from lifelog.worker import _finalize_completed_sessions
+
+        seg = {
+            "speaker": "SPEAKER_00",
+            "start": 0,
+            "end": 80,
+            "text": "talking about the weekend plans",
+            "audio": "YQ==",
+        }
+        seg2 = {
+            "speaker": "SPEAKER_01",
+            "start": 80,
+            "end": 150,
+            "text": "yeah and then the other thing",
+            "audio": "YQ==",
+        }
+        session = {
+            "id": 1,
+            "user_id": 1,
+            "started_at": datetime(2026, 9, 28, 10, 0, 0, tzinfo=UTC),
+            "ended_at": datetime(2026, 9, 28, 10, 30, 0, tzinfo=UTC),
+            "retry_count": 0,
+        }
+        jobs = [
+            {
+                "id": 10,
+                "session_id": 1,
+                "job_type": "full",
+                "status": "completed",
+                "window_start": datetime(2026, 9, 28, 10, 0, 0, tzinfo=UTC),
+                "window_end": datetime(2026, 9, 28, 10, 30, 0, tzinfo=UTC),
+                "result": {
+                    "segments": [],
+                    "speaker_map": {},
+                    "speaker_segments": [seg, seg2],
+                },
+            }
+        ]
+        prior = {"id": 555, "timestamp": session["started_at"]}
+
+        # ── Case 1: no new enrollment → no corpus sweep ──
+        with (
+            patch("lifelog.worker.db") as mock_db,
+            patch("lifelog.ingest.db", mock_db),
+            patch("lifelog.ingest.ingest_recording", new_callable=AsyncMock),
+            patch(
+                "lifelog.worker.get_user_secret",
+                new_callable=AsyncMock,
+                return_value={
+                    "id": 1,
+                    "encryption_secret": "s",
+                    "key_salt": b"salt",
+                },
+            ),
+            patch(
+                "lifelog.worker.audio_crypto.encrypt_audio", return_value="segment.enc"
+            ),
+            patch(
+                "lifelog.worker.summarize_partition",
+                return_value={
+                    "category": "personal",
+                    "title": "T",
+                    "summary": "s",
+                    "long_summary": "",
+                    "decisions": [],
+                    "todos": [],
+                    "calendar": [],
+                    "notes": [],
+                    "conversation_changes": [],
+                },
+            ),
+            patch("lifelog.worker.detect_splits", return_value={"topic_splits": []}),
+            patch(
+                "lifelog.worker.classify_media_dialogue",
+                side_effect=lambda segments, llm_context="": {
+                    "window_labels": [],
+                    "runs": [],
+                    "seams": [],
+                    "media_runs": [],
+                    "dialogue_segments": list(segments),
+                    "media_segments": [],
+                },
+            ),
+            patch(
+                "lifelog.worker._reidentify_recording",
+                new_callable=AsyncMock,
+                return_value=False,
+            ) as mock_reid,
+            patch("lifelog.worker._daily_reprocess_user", new_callable=AsyncMock),
+        ):
+            mock_db.get_sessions_for_reprocessing = AsyncMock(return_value=[session])
+            mock_db.get_transcription_jobs = AsyncMock(return_value=jobs)
+            mock_db.get_recording_audio_filenames = AsyncMock(return_value=["full.enc"])
+            mock_db.get_recording = AsyncMock(return_value={"id": 99})
+            mock_db.save_session_recording = AsyncMock(return_value=99)
+            mock_db.save_partition_recording = AsyncMock(return_value=100)
+            mock_db.mark_session_processed = AsyncMock()
+            mock_db.get_unknown_speakers = AsyncMock(return_value=[prior])
+            mock_db.get_user_settings = AsyncMock(
+                return_value={"language": "auto", "llm_context": ""}
+            )
+            mock_db.check_and_end_inactive_session = AsyncMock(return_value=False)
+            mock_db.delete_stale_partition_recordings = AsyncMock(return_value=0)
+            mock_db.get_session_processed_at = AsyncMock(return_value=None)
+
+            # ── Case 1: no new enrollment → no corpus sweep ──
+            await _finalize_completed_sessions()
+            mock_db.get_unknown_speakers.assert_not_awaited()
+            assert mock_reid.await_count == 1  # only the current recording
+
+            # ── Case 2: enrollment happened → sweep runs over unknowns ──
+            mock_reid.reset_mock()
+            mock_reid.return_value = True
+            mock_db.get_unknown_speakers = AsyncMock(return_value=[prior])
+            await _finalize_completed_sessions()
+            mock_db.get_unknown_speakers.assert_awaited_once()
+            # current recording + the swept prior
+            assert mock_reid.await_count == 2
+            swept = mock_reid.await_args_list[1].args[1]
+            assert swept["id"] == 555
+            assert "encryption_secret" in swept and "key_salt" in swept
+
 
 class TestDailyReprocessing:
     @pytest.mark.asyncio

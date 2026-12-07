@@ -41,7 +41,7 @@ async def test_reidentify_matched_label_appends_voiceprint():
     ):
         mock_db.update_recording_speaker_data = AsyncMock()
         mock_resolve.return_value = result
-        await _reidentify_recording(USER, recording)
+        created_any = await _reidentify_recording(USER, recording)
 
     mock_resolve.assert_awaited_once()
     request = mock_resolve.await_args.kwargs
@@ -54,6 +54,7 @@ async def test_reidentify_matched_label_appends_voiceprint():
     assert updated[0]["speaker"] == "Alice Ashford"
     assert updated[0]["speaker_id"] == 7
     assert updated[0]["raw_speaker"] == "SPEAKER_00"
+    assert created_any is False  # matched an existing voiceprint, not enrolled
 
 
 @pytest.mark.asyncio
@@ -90,7 +91,7 @@ async def test_reidentify_unmatched_label_creates_speaker():
     ):
         mock_db.update_recording_speaker_data = AsyncMock()
         mock_resolve.return_value = result
-        await _reidentify_recording(USER, recording)
+        created_any = await _reidentify_recording(USER, recording)
 
     mock_resolve.assert_awaited_once()
     request = mock_resolve.await_args.kwargs
@@ -102,6 +103,7 @@ async def test_reidentify_unmatched_label_creates_speaker():
     assert updated[0]["speaker"] == "Sam Stone"
     assert updated[0]["speaker_id"] == 42
     assert updated[0]["raw_speaker"] == "SPEAKER_01"
+    assert created_any is True  # NEW voiceprint enrolled → sweep trigger
 
 
 @pytest.mark.asyncio
