@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 import time
 
 from openai import OpenAI
@@ -12,6 +13,62 @@ client = OpenAI(
     base_url=settings.openai_base_url,
     api_key=settings.openai_api_key,
 )
+
+# Scripts a summary must never drift into when the transcript is Latin
+# (Cyrillic, Arabic, kana, CJK ideographs, Hangul, compatibility forms).
+_NON_LATIN_SCRIPT_RE = re.compile(
+    "[\u0400-\u04ff\u0600-\u06ff\u3000-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff\uff66-\uff9f]"
+)
+
+
+def _transcript_is_latin(transcript: str) -> bool:
+    return not _NON_LATIN_SCRIPT_RE.search(transcript or "")
+
+
+def _summary_script_mismatch(text) -> bool:
+    if not isinstance(text, str):
+        text = json.dumps(text, ensure_ascii=False) if text else ""
+    return bool(text and _NON_LATIN_SCRIPT_RE.search(text))
+
+
+def _regenerate_language_fields(
+    result: dict, keys: list, transcript: str, llm_context: str
+) -> dict:
+    """One corrective LLM call: rewrite the drifted fields entirely in the
+    transcript's language. Accepts whatever the retry returns."""
+    fields = ", ".join(keys)
+    current = {k: result.get(k) for k in keys}
+    user = (
+        "Your previous response drifted into a different language than the "
+        f"conversation. Rewrite ONLY these fields: {fields} — entirely in the "
+        "same language the transcript below is written in, with no words from "
+        "any other language. Keep the meaning; change nothing else.\n\n"
+        f"Current values:\n{json.dumps(current, ensure_ascii=False)}\n\n"
+        "Return the same JSON keys with the corrected text values.\n\n"
+        "---\nTRANSCRIPT:\n"
+        f"{transcript}\n\n---\nUSER CONTEXT:\n{llm_context}"
+    )
+    response = client.chat.completions.create(
+        model=settings.openai_model,
+        messages=[
+            {
+                "role": "system",
+                "content": (
+                    "You are a life journal assistant that writes summaries in "
+                    "exactly the same language as the conversation transcript."
+                ),
+            },
+            {"role": "user", "content": user},
+        ],
+        response_format={"type": "json_object"},
+        temperature=0,
+    )
+    fixed = json.loads(response.choices[0].message.content)
+    for k in keys:
+        if k in fixed:
+            result[k] = fixed[k]
+    return result
+
 
 # ---------------------------------------------------------------------------
 # Pass 1 – topic-split detection
@@ -267,6 +324,12 @@ not invent prior context, tasks, plans, or events. If the partition is a \
 single utterance or a few seconds of speech, the summary must restate \
 exactly what was said and nothing more.
 
+LANGUAGE: Write the summary and the long_summary in the same language the \
+conversation was conducted in — if the transcript is English, they must be \
+entirely English. Never switch to another language mid-text, never mix \
+languages, and never annotate in a different script, even when a passage is \
+unclear.
+
 === LONG SUMMARY ===
 
 The long_summary should be roughly one page (≈400 words) of prose per hour of \
@@ -359,6 +422,10 @@ summary of the day divided into two sections:
    any outcomes.
 
 If one section has no content, state "No {{section}} conversations recorded today."
+
+Write the daily summary in the same language as the transcripts — for English \
+transcripts, entirely English. Never mix languages or switch to another \
+language, even when a passage is unclear.
 
 Format your response as valid JSON with this exact key: daily_summary
 
@@ -453,7 +520,8 @@ def summarize_day(transcripts: str, llm_context: str = "") -> dict:
     """
     chunks = _daily_chunks(transcripts)
     if len(chunks) == 1:
-        return _summarize_day_once(transcripts, llm_context)
+        out = _summarize_day_once(transcripts, llm_context)
+        return _guard_daily_language(out, transcripts, llm_context)
 
     digests = []
     for i, chunk in enumerate(chunks, start=1):
@@ -469,7 +537,22 @@ def summarize_day(transcripts: str, llm_context: str = "") -> dict:
     final = _summarize_day_once(combined, llm_context)
     if not _daily_digest_text(final.get("daily_summary")):
         final = {"daily_summary": combined}
-    return final
+    return _guard_daily_language(final, transcripts, llm_context)
+
+
+def _guard_daily_language(result: dict, transcripts: str, llm_context: str) -> dict:
+    """Language-drift guard for the daily roll-up (same rule as partitions)."""
+    value = result.get("daily_summary")
+    if not _summary_script_mismatch(value) or not _transcript_is_latin(transcripts):
+        return result
+    logger.warning("summary_language_drift_detected fields=[daily_summary]")
+    try:
+        return _regenerate_language_fields(
+            result, ["daily_summary"], transcripts, llm_context
+        )
+    except Exception:
+        logger.exception("summary_language_retry_failed")
+        return result
 
 
 # ---------------------------------------------------------------------------
@@ -588,6 +671,24 @@ def summarize_partition(segments: list[dict], llm_context: str = "") -> dict:
 
     result = json.loads(response.choices[0].message.content)
     duration = time.monotonic() - start
+
+    # Language-drift guard (#159 follow-up): a summary must be in the same
+    # language as the conversation. If the transcript is Latin-script but the
+    # summary drifted into another script, retry once with a corrective call.
+    if _transcript_is_latin(formatted):
+        drifted = [
+            k
+            for k in ("summary", "long_summary")
+            if _summary_script_mismatch(result.get(k))
+        ]
+        if drifted:
+            logger.warning("summary_language_drift_detected fields=%s", drifted)
+            try:
+                result = _regenerate_language_fields(
+                    result, drifted, formatted, llm_context
+                )
+            except Exception:
+                logger.exception("summary_language_retry_failed")
 
     # Normalize: ensure all expected keys exist (models may omit empty ones)
     result.setdefault("category", "not_meaningful")

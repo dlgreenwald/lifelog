@@ -293,6 +293,150 @@ def test_summarize_day_object_daily_summary_single_chunk_passthrough():
     assert result == {"daily_summary": {"Work": "w"}}
 
 
+def test_language_guard_retries_mixed_script_summary():
+    """A Latin transcript whose summary drifted into another script gets ONE
+    corrective retry; the clean retry is the result (#159 follow-up)."""
+    from lifelog.pipeline.llm import summarize
+
+    mock_client = MagicMock()
+    responses = [
+        json.dumps(
+            {
+                "category": "personal",
+                "summary": "They argue about privacy泄露了.",
+                "long_summary": "",
+                "decisions": [],
+                "todos": [],
+                "calendar": [],
+                "notes": [],
+                "conversation_changes": [],
+            }
+        ),
+        json.dumps(
+            {
+                "summary": "They argue about privacy.",
+                "long_summary": "A short argument about privacy.",
+            }
+        ),
+    ]
+    mock_client.chat.completions.create.side_effect = [
+        MagicMock(choices=[MagicMock(message=MagicMock(content=c))]) for c in responses
+    ]
+    segments = [{"name": "A", "start": 0.0, "end": 3.0, "text": "We have your number."}]
+
+    with patch("lifelog.pipeline.llm.client", mock_client):
+        result = summarize(segments)
+
+    assert result["summary"] == "They argue about privacy."
+    assert "泄露" not in json.dumps(result, ensure_ascii=False)
+    assert mock_client.chat.completions.create.call_count == 2
+    retry_msg = mock_client.chat.completions.create.call_args_list[1].kwargs[
+        "messages"
+    ][1]["content"]
+    assert "same language" in retry_msg and "summary" in retry_msg
+
+
+def test_language_guard_skips_clean_summary():
+    """A clean summary triggers no corrective call."""
+    from lifelog.pipeline.llm import summarize
+
+    mock_client = MagicMock()
+    mock_client.chat.completions.create.return_value = MagicMock(
+        choices=[
+            MagicMock(
+                message=MagicMock(
+                    content=json.dumps(
+                        {
+                            "category": "personal",
+                            "summary": "They argue about privacy.",
+                            "long_summary": "",
+                            "decisions": [],
+                            "todos": [],
+                            "calendar": [],
+                            "notes": [],
+                            "conversation_changes": [],
+                        }
+                    )
+                )
+            )
+        ]
+    )
+    segments = [{"name": "A", "start": 0.0, "end": 3.0, "text": "We have your number."}]
+
+    with patch("lifelog.pipeline.llm.client", mock_client):
+        summarize(segments)
+
+    assert mock_client.chat.completions.create.call_count == 1
+
+
+def test_language_guard_fails_open_on_non_latin_transcript():
+    """A CJK transcript with a CJK summary is judged in its own script — no
+    retry, so non-English conversations need no special handling."""
+    from lifelog.pipeline.llm import summarize
+
+    mock_client = MagicMock()
+    mock_client.chat.completions.create.return_value = MagicMock(
+        choices=[
+            MagicMock(
+                message=MagicMock(
+                    content=json.dumps(
+                        {
+                            "category": "personal",
+                            "summary": "他们讨论了隐私问题。",
+                            "long_summary": "",
+                            "decisions": [],
+                            "todos": [],
+                            "calendar": [],
+                            "notes": [],
+                            "conversation_changes": [],
+                        }
+                    )
+                )
+            )
+        ]
+    )
+    segments = [{"name": "A", "start": 0.0, "end": 3.0, "text": "我们讨论了隐私。"}]
+
+    with patch("lifelog.pipeline.llm.client", mock_client):
+        result = summarize(segments)
+
+    assert result["summary"] == "他们讨论了隐私问题。"
+    assert mock_client.chat.completions.create.call_count == 1
+
+
+def test_language_guard_retries_mixed_daily_summary():
+    """The daily roll-up has the same guard."""
+    from lifelog.pipeline.llm import summarize_day
+
+    mock_client = MagicMock()
+    responses = [
+        json.dumps(
+            {
+                "daily_summary": {
+                    "Work": "No work conversations.",
+                    "Personal": "家庭活动讨论了 privacy 泄露了。",
+                }
+            }
+        ),
+        json.dumps(
+            {
+                "daily_summary": {
+                    "Work": "No work conversations.",
+                    "Personal": "Family activities discussed.",
+                }
+            }
+        ),
+    ]
+    mock_client.chat.completions.create.side_effect = [
+        MagicMock(choices=[MagicMock(message=MagicMock(content=c))]) for c in responses
+    ]
+    with patch("lifelog.pipeline.llm.client", mock_client):
+        result = summarize_day("[0.0s] A: hello there friend")
+
+    assert "泄露" not in json.dumps(result, ensure_ascii=False)
+    assert mock_client.chat.completions.create.call_count == 2
+
+
 def test_normalize_category_coerces_enum_drift():
     """LLM category output is whitelisted; typos map to not_meaningful (#88)."""
     from lifelog.worker import _normalize_category
