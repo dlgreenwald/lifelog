@@ -27,6 +27,8 @@ def _transcript_is_latin(transcript: str) -> bool:
 
 def _speech_density_marker(segments: list[dict]) -> str:
     """Computed speech density injected as real prompt evidence (#159)."""
+    if not segments:
+        return ""
     try:
         starts = [float(s.get("start", 0)) for s in segments]
         ends = [float(s.get("end", 0)) for s in segments]
