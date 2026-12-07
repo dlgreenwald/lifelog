@@ -1456,6 +1456,7 @@ class TestDailyReprocessing:
             ) as mock_summarize,
         ):
             mock_db.get_sessions_by_date_range = AsyncMock(return_value=sessions)
+            mock_db.get_session_recordings = AsyncMock(return_value=[])
             mock_db.get_session_all_utterances = AsyncMock(return_value=utterances)
             mock_db.save_daily_summary = AsyncMock()
 
@@ -1503,6 +1504,7 @@ class TestDailyReprocessing:
             ) as mock_summarize,
         ):
             mock_db.get_sessions_by_date_range = AsyncMock(return_value=sessions)
+            mock_db.get_session_recordings = AsyncMock(return_value=[])
             mock_db.get_session_all_utterances = AsyncMock(return_value=utterances)
             mock_db.save_daily_summary = AsyncMock()
 
@@ -1510,6 +1512,319 @@ class TestDailyReprocessing:
 
             mock_summarize.assert_not_called()
             mock_db.save_daily_summary.assert_not_called()
+
+
+class TestDailyBatching:
+    """#180: finalize marks dates dirty; regen happens once per date at batch end."""
+
+    def setup_method(self):
+        from lifelog import worker
+
+        worker._dirty_daily_dates.clear()
+
+    def teardown_method(self):
+        from lifelog import worker
+
+        worker._dirty_daily_dates.clear()
+
+    @pytest.mark.asyncio
+    async def test_finalize_marks_date_dirty_without_inline_regen(self):
+        from lifelog.worker import _dirty_daily_dates, _finalize_completed_sessions
+
+        session = {"id": 1, "user_id": 2, "started_at": datetime(2025, 1, 1, 10)}
+        jobs = [
+            {
+                "id": 4,
+                "chunk_index": 0,
+                "window_start": datetime(2025, 1, 1, 10),
+                "window_end": datetime(2025, 1, 1, 10, 10),
+                "status": "done",
+                "job_type": "full",
+                "result": {
+                    "segments": [
+                        {
+                            "start": 0,
+                            "end": 1,
+                            "text": "hello",
+                            "speaker": "SPEAKER_00",
+                        },
+                        {
+                            "start": 1,
+                            "end": 2,
+                            "text": "world",
+                            "speaker": "SPEAKER_01",
+                        },
+                    ],
+                    "speaker_map": {},
+                    "speaker_segments": [
+                        {
+                            "speaker": "SPEAKER_00",
+                            "start": 0,
+                            "end": 1,
+                            "text": "hello",
+                            "audio": "YQ==",
+                        },
+                        {
+                            "speaker": "SPEAKER_01",
+                            "start": 1,
+                            "end": 2,
+                            "text": "world",
+                            "audio": "YQ==",
+                        },
+                    ],
+                },
+            }
+        ]
+        with (
+            patch("lifelog.worker.db") as mock_db,
+            patch("lifelog.ingest.db", mock_db),
+            patch("lifelog.ingest.ingest_recording", new_callable=AsyncMock),
+            patch(
+                "lifelog.worker.get_user_secret",
+                new_callable=AsyncMock,
+                return_value={
+                    "id": 2,
+                    "encryption_secret": "s",
+                    "key_salt": b"salt",
+                },
+            ),
+            patch(
+                "lifelog.worker.audio_crypto.encrypt_audio", return_value="segment.enc"
+            ),
+            patch(
+                "lifelog.worker.summarize_partition",
+                return_value={
+                    "category": "not_meaningful",
+                    "title": "Test session",
+                    "summary": "s",
+                    "long_summary": "",
+                    "decisions": [],
+                    "todos": [],
+                    "calendar": [],
+                    "notes": [],
+                },
+            ),
+            patch("lifelog.worker.detect_splits", return_value={"topic_splits": []}),
+            patch(
+                "lifelog.worker.classify_media_dialogue",
+                side_effect=lambda segments, llm_context="": {
+                    "window_labels": [],
+                    "runs": [],
+                    "seams": [],
+                    "media_runs": [],
+                    "dialogue_segments": list(segments),
+                    "media_segments": [],
+                },
+            ),
+            patch("lifelog.worker._reidentify_recording", new_callable=AsyncMock),
+            patch(
+                "lifelog.worker._daily_reprocess_user", new_callable=AsyncMock
+            ) as mock_daily,
+        ):
+            mock_db.get_sessions_for_finalization = AsyncMock(return_value=[session])
+            mock_db.get_transcription_jobs = AsyncMock(return_value=jobs)
+            mock_db.get_recording_audio_filenames = AsyncMock(return_value=["full.enc"])
+            mock_db.get_recording = AsyncMock(return_value=None)
+            mock_db.save_session_recording = AsyncMock(return_value=99)
+            mock_db.delete_stale_partition_recordings = AsyncMock(return_value=0)
+            mock_db.mark_session_processed = AsyncMock()
+            mock_db.get_session_processed_at = AsyncMock(return_value=None)
+            mock_db.get_unknown_speakers = AsyncMock(return_value=[])
+            mock_db.get_user_settings = AsyncMock(
+                return_value={"language": "auto", "llm_context": ""}
+            )
+            mock_db.check_and_end_inactive_session = AsyncMock(return_value=False)
+            await _finalize_completed_sessions()
+
+        assert (2, datetime(2025, 1, 1).date()) in _dirty_daily_dates
+        mock_daily.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_flush_regens_once_per_dirty_date(self):
+        from datetime import date as date_cls
+
+        from lifelog.worker import (
+            _dirty_daily_dates,
+            _flush_dirty_daily_summaries,
+        )
+
+        _dirty_daily_dates.update(
+            {(1, date_cls(2026, 12, 1)), (1, date_cls(2026, 12, 2))}
+        )
+        with (
+            patch("lifelog.worker.db") as mock_db,
+            patch(
+                "lifelog.worker._daily_reprocess_user", new_callable=AsyncMock
+            ) as mock_daily,
+        ):
+            mock_db.get_user_settings = AsyncMock(return_value={"llm_context": "ctx"})
+            await _flush_dirty_daily_summaries()
+
+        assert mock_daily.await_count == 2
+        assert len(_dirty_daily_dates) == 0
+
+    @pytest.mark.asyncio
+    async def test_flush_redirties_on_failure(self):
+        from datetime import date as date_cls
+
+        from lifelog.worker import (
+            _dirty_daily_dates,
+            _flush_dirty_daily_summaries,
+        )
+
+        _dirty_daily_dates.add((1, date_cls(2026, 12, 1)))
+        with (
+            patch("lifelog.worker.db") as mock_db,
+            patch(
+                "lifelog.worker._daily_reprocess_user",
+                new_callable=AsyncMock,
+                side_effect=RuntimeError("llm down"),
+            ),
+        ):
+            mock_db.get_user_settings = AsyncMock(return_value={"llm_context": ""})
+            await _flush_dirty_daily_summaries()
+
+        assert (1, date_cls(2026, 12, 1)) in _dirty_daily_dates
+
+
+class TestDailyNotMeaningfulFilter:
+    """#180: utterances inside not_meaningful recordings are excluded from the
+    daily-summary input; unmapped utterances stay included."""
+
+    @pytest.mark.asyncio
+    async def test_excludes_not_meaningful_ranges(self):
+        from datetime import datetime as dt
+
+        from lifelog.worker import _daily_reprocess_user
+
+        session = {"id": 5, "started_at": dt(2026, 12, 1, 9, 0)}
+        # Recording 0: 0-60s not_meaningful; recording 1: 60-120s work
+        recordings = [
+            {
+                "id": 1,
+                "category": "not_meaningful",
+                "partition_index": 0,
+                "audio_range_start": dt(2026, 12, 1, 9, 0),
+                "audio_range_end": dt(2026, 12, 1, 9, 1),
+            },
+            {
+                "id": 2,
+                "category": "work",
+                "partition_index": 1,
+                "audio_range_start": dt(2026, 12, 1, 9, 1),
+                "audio_range_end": dt(2026, 12, 1, 9, 2),
+            },
+        ]
+        utterances = [
+            {
+                "utterance_id": 1,
+                "transcript": {
+                    "segments": [
+                        {
+                            "speaker": "S1",
+                            "start": 10.0,
+                            "end": 15.0,
+                            "text": "ambient junk",
+                        }
+                    ]
+                },
+            },
+            {
+                "utterance_id": 2,
+                "transcript": {
+                    "segments": [
+                        {
+                            "speaker": "S1",
+                            "start": 70.0,
+                            "end": 80.0,
+                            "text": "real conversation",
+                        }
+                    ]
+                },
+            },
+            # unmapped: beyond all ranges — must stay included
+            {
+                "utterance_id": 3,
+                "transcript": {
+                    "segments": [
+                        {
+                            "speaker": "S1",
+                            "start": 500.0,
+                            "end": 505.0,
+                            "text": "unmapped content",
+                        }
+                    ]
+                },
+            },
+        ]
+
+        with (
+            patch("lifelog.worker.db") as mock_db,
+            patch(
+                "lifelog.pipeline.llm.summarize_day",
+                return_value={"daily_summary": "ok"},
+            ) as mock_summarize,
+        ):
+            mock_db.get_sessions_by_date_range = AsyncMock(return_value=[session])
+            mock_db.get_session_recordings = AsyncMock(return_value=recordings)
+            mock_db.get_session_all_utterances = AsyncMock(return_value=utterances)
+            mock_db.save_daily_summary = AsyncMock()
+
+            await _daily_reprocess_user(1)
+
+        combined = mock_summarize.call_args.args[0]
+        assert "ambient junk" not in combined
+        assert "real conversation" in combined
+        assert "unmapped content" in combined
+
+    @pytest.mark.asyncio
+    async def test_all_not_meaningful_yields_no_transcripts(self):
+        from datetime import datetime as dt
+
+        from lifelog.worker import _daily_reprocess_user
+
+        session = {"id": 5, "started_at": dt(2026, 12, 1, 9, 0)}
+        recordings = [
+            {
+                "id": 1,
+                "category": "not_meaningful",
+                "partition_index": 0,
+                "audio_range_start": dt(2026, 12, 1, 9, 0),
+                "audio_range_end": dt(2026, 12, 1, 9, 2),
+            },
+        ]
+        utterances = [
+            {
+                "utterance_id": 1,
+                "transcript": {
+                    "segments": [
+                        {
+                            "speaker": "S1",
+                            "start": 10.0,
+                            "end": 15.0,
+                            "text": "ambient junk",
+                        }
+                    ]
+                },
+            },
+        ]
+
+        with (
+            patch("lifelog.worker.db") as mock_db,
+            patch(
+                "lifelog.pipeline.llm.summarize_day",
+                return_value={"daily_summary": "should not run"},
+            ) as mock_summarize,
+        ):
+            mock_db.get_sessions_by_date_range = AsyncMock(return_value=[session])
+            mock_db.get_session_recordings = AsyncMock(return_value=recordings)
+            mock_db.get_session_all_utterances = AsyncMock(return_value=utterances)
+            mock_db.save_daily_summary = AsyncMock()
+
+            await _daily_reprocess_user(1)
+
+        mock_summarize.assert_not_called()
+        mock_db.save_daily_summary.assert_not_called()
 
 
 class TestPartitionSegments:
