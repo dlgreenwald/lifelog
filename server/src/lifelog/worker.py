@@ -1452,30 +1452,58 @@ async def _finalize_completed_sessions() -> None:
             # >=300s gap boundaries never fire inside audiobook/podcast/YouTube
             # content; media runs are merged back into adjacent partitions
             # afterwards.
-            dialogue_named = _named_from_segments(dialogue_segments)
-            splits_result = detect_splits(dialogue_named, llm_context=llm_context)
-            topic_splits = splits_result.get("topic_splits", [])
-            logger.info(
-                "split_detection_complete",
-                session_id=session["id"],
-                splits=len(topic_splits),
-            )
+            all_media = not dialogue_segments and bool(media_pass["media_runs"])
+            if all_media:
+                # Entire session is media (audiobook/podcast/YouTube): skip the
+                # LLM entirely and record it as junk — Pass 2 otherwise misreads
+                # narration content as a work/personal conversation.
+                logger.info(
+                    "all_media_session_skip_llm",
+                    session_id=session["id"],
+                    media_runs=len(media_pass["media_runs"]),
+                )
+                topic_splits = []
+                merged_splits = []
+                final_partitions = attach_media_runs([], media_pass["media_runs"])
+                llm_result = {
+                    "category": "not_meaningful",
+                    "title": "",
+                    "summary": (
+                        "Audio from a media or entertainment source; "
+                        "no conversation detected."
+                    ),
+                    "long_summary": "",
+                    "decisions": [],
+                    "todos": [],
+                    "calendar": [],
+                    "notes": [],
+                    "conversation_changes": [],
+                }
+            else:
+                dialogue_named = _named_from_segments(dialogue_segments)
+                splits_result = detect_splits(dialogue_named, llm_context=llm_context)
+                topic_splits = splits_result.get("topic_splits", [])
+                logger.info(
+                    "split_detection_complete",
+                    session_id=session["id"],
+                    splits=len(topic_splits),
+                )
 
-            # ── Build final partitions: union of LLM splits and >=300s gaps ──
-            gap_partitions = _partition_segments(dialogue_segments)
-            mechanical_starts = [p[0]["start"] for p in gap_partitions[1:]]
-            merged_splits = _merge_boundaries(topic_splits, mechanical_starts)
-            dialogue_partitions = _merge_fragment_partitions(
-                _apply_topic_splits(dialogue_segments, merged_splits)
-            )
-            final_partitions = attach_media_runs(
-                dialogue_partitions, media_pass["media_runs"]
-            )
+                # ── Build final partitions: union of LLM splits and >=300s gaps ──
+                gap_partitions = _partition_segments(dialogue_segments)
+                mechanical_starts = [p[0]["start"] for p in gap_partitions[1:]]
+                merged_splits = _merge_boundaries(topic_splits, mechanical_starts)
+                dialogue_partitions = _merge_fragment_partitions(
+                    _apply_topic_splits(dialogue_segments, merged_splits)
+                )
+                final_partitions = attach_media_runs(
+                    dialogue_partitions, media_pass["media_runs"]
+                )
             logger.info(
                 "partitions_built",
                 session_id=session["id"],
                 llm_splits=len(topic_splits),
-                mechanical_boundaries=len(mechanical_starts),
+                mechanical_boundaries=len(merged_splits) - len(topic_splits),
                 media_runs=len(media_pass["media_runs"]),
                 partition_count=len(final_partitions),
             )
@@ -1543,7 +1571,12 @@ async def _finalize_completed_sessions() -> None:
                     else None
                 )
 
-                llm_result = summarize_partition(named_part, llm_context=llm_context)
+                if not all_media:
+                    llm_result = summarize_partition(
+                        named_part, llm_context=llm_context
+                    )
+                # all-media sessions keep the preset not_meaningful result — no
+                # summary/todo/decision LLM extraction on media content
                 category = _normalize_category(llm_result.get("category"))
 
                 # Filter transcript segments to only include those within this partition's
