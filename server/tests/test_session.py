@@ -1241,10 +1241,10 @@ class TestHourlyReprocessing:
         assert "2%" in llm_result["notes"]
 
     @pytest.mark.asyncio
-    async def test_finalize_retroactive_sweep_only_on_enrollment(self):
-        """#159: the corpus-wide unknown-speaker sweep runs ONLY when the
-        session's own re-ID enrolled a NEW voiceprint. An unconditional sweep
-        re-embedded the entire unmatched backlog on every finalize (O(n²))."""
+    async def test_finalize_retroactive_match_only_on_enrollment(self):
+        """#159: enrollment triggers a STORED-embedding match (vector math),
+        not an audio re-resolve of the corpus. Without the enrollment, no
+        retroactive anything — the O(n²) sweep is gone."""
         from lifelog.worker import _finalize_completed_sessions
 
         seg = {
@@ -1283,9 +1283,7 @@ class TestHourlyReprocessing:
                 },
             }
         ]
-        prior = {"id": 555, "timestamp": session["started_at"]}
-
-        # ── Case 1: no new enrollment → no corpus sweep ──
+        # ── Case 1: no new enrollment → no stored match ──
         with (
             patch("lifelog.worker.db") as mock_db,
             patch("lifelog.ingest.db", mock_db),
@@ -1331,8 +1329,14 @@ class TestHourlyReprocessing:
             patch(
                 "lifelog.worker._reidentify_recording",
                 new_callable=AsyncMock,
-                return_value=False,
+                return_value=set(),
             ) as mock_reid,
+            patch(
+                "lifelog.worker.match_stored_speaker", new_callable=AsyncMock
+            ) as mock_match_stored,
+            patch(
+                "lifelog.worker._apply_stored_labels", new_callable=AsyncMock
+            ) as mock_apply,
             patch("lifelog.worker._daily_reprocess_user", new_callable=AsyncMock),
         ):
             mock_db.get_sessions_for_reprocessing = AsyncMock(return_value=[session])
@@ -1342,7 +1346,6 @@ class TestHourlyReprocessing:
             mock_db.save_session_recording = AsyncMock(return_value=99)
             mock_db.save_partition_recording = AsyncMock(return_value=100)
             mock_db.mark_session_processed = AsyncMock()
-            mock_db.get_unknown_speakers = AsyncMock(return_value=[prior])
             mock_db.get_user_settings = AsyncMock(
                 return_value={"language": "auto", "llm_context": ""}
             )
@@ -1350,22 +1353,32 @@ class TestHourlyReprocessing:
             mock_db.delete_stale_partition_recordings = AsyncMock(return_value=0)
             mock_db.get_session_processed_at = AsyncMock(return_value=None)
 
-            # ── Case 1: no new enrollment → no corpus sweep ──
+            # ── Case 1: no enrollment → no stored match ──
             await _finalize_completed_sessions()
-            mock_db.get_unknown_speakers.assert_not_awaited()
+            mock_match_stored.assert_not_awaited()
             assert mock_reid.await_count == 1  # only the current recording
 
-            # ── Case 2: enrollment happened → sweep runs over unknowns ──
-            mock_reid.reset_mock()
-            mock_reid.return_value = True
-            mock_db.get_unknown_speakers = AsyncMock(return_value=[prior])
+            # ── Case 2: enrollment → stored match + relabel ──
+            mock_reid.return_value = {42}
+            mock_match_stored.return_value = {
+                "matches": [
+                    {
+                        "recording_id": 555,
+                        "label_key": "0:SPEAKER_03",
+                        "similarity": 0.91,
+                        "speaker_id": 42,
+                        "name": "New Voice",
+                    }
+                ],
+                "count": 1,
+            }
+            mock_apply.return_value = 1
             await _finalize_completed_sessions()
-            mock_db.get_unknown_speakers.assert_awaited_once()
-            # current recording + the swept prior
-            assert mock_reid.await_count == 2
-            swept = mock_reid.await_args_list[1].args[1]
-            assert swept["id"] == 555
-            assert "encryption_secret" in swept and "key_salt" in swept
+
+            mock_match_stored.assert_awaited_once_with(1, 42)
+            mock_apply.assert_awaited_once()
+            applied_matches = mock_apply.await_args.args[2]
+            assert applied_matches[0]["recording_id"] == 555
 
 
 class TestDailyReprocessing:

@@ -20,8 +20,15 @@ async def resolve_speaker(
     audio_b64: list[str],
     weight: float,
     enroll_eligible: bool,
+    recording_id: int | None = None,
+    label_key: str | None = None,
+    duration: float = 0.0,
 ) -> dict:
     """Resolve one raw label's audio against the user's voiceprint store.
+
+    When ``recording_id`` + ``label_key`` are provided the service persists
+    the computed embedding keyed to the recording (#159) — in every outcome,
+    so retro sweeps match stored vectors without re-decoding audio.
 
     Returns {matched, created, speaker_id, name, similarity}. A 400 (no
     decodable audio) is not an error — it maps to a no-match so the worker's
@@ -34,6 +41,10 @@ async def resolve_speaker(
         "weight": weight,
         "enroll_eligible": enroll_eligible,
     }
+    if recording_id is not None and label_key:
+        payload["recording_id"] = recording_id
+        payload["label_key"] = label_key
+        payload["duration"] = duration
     logger.info(
         "resolving_speaker",
         audio_count=len(audio_b64),
@@ -111,3 +122,18 @@ async def service_mark_self(user_id: int, speaker_id: int, is_self: bool) -> boo
         return False
     response.raise_for_status()
     return True
+
+
+async def match_stored_speaker(user_id: int, speaker_id: int) -> dict:
+    """Match a speaker's centroid against all stored recording embeddings.
+
+    Pure vector math on the service side (no audio, no re-embedding, #159).
+    Returns {"matches": [{recording_id, label_key, similarity, ...}], "count": n}.
+    """
+    async with httpx.AsyncClient(timeout=300) as client:
+        response = await client.post(
+            f"{settings.speaker_id_url}/match-stored",
+            json={"user_id": user_id, "speaker_id": speaker_id},
+        )
+        response.raise_for_status()
+        return response.json()

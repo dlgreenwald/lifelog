@@ -28,6 +28,7 @@ from lifelog.instant_client import (
 from lifelog.pipeline.llm import detect_splits, summarize_partition
 from lifelog.pipeline.meaningfulness import classify_meaningfulness
 from lifelog.pipeline.media import attach_media_runs, classify_media_dialogue
+from lifelog.pipeline.speaker_client import match_stored_speaker
 
 # Fixed Pass-2 result for media partitions: no LLM extraction on
 # entertainment/audiobook/YouTube content (#159).
@@ -1030,8 +1031,8 @@ MIN_ENROLLMENT_AUDIO_SECONDS = 30.0
 async def _reidentify_recording(user: dict, recording: dict) -> bool:
     """Resolve raw speaker labels to speaker entities and persist the result.
 
-    Returns True when a NEW voiceprint was enrolled (a speaker was created) —
-    the trigger for the retroactive unknown-speaker sweep (#159).
+    Returns the set of NEWLY created voiceprint ids (a speaker was created) —
+    the trigger for the retroactive stored-embedding match (#159).
 
     Two-pass per-(chunk_idx, raw_label) resolution:
     - Pass 1: try to resolve or enroll all groups. Enrollment requires >= 30s of
@@ -1040,7 +1041,10 @@ async def _reidentify_recording(user: dict, recording: dict) -> bool:
       audio (including short segments). This lets newly-enrolled speakers from
       pass 1 resolve short-segment labels that belong to the same real person.
     """
-    from lifelog.pipeline.speaker_client import resolve_speaker
+    from lifelog.pipeline.speaker_client import (  # noqa: F401 - re-export
+        match_stored_speaker,
+        resolve_speaker,
+    )
 
     raw_segments = recording.get("speaker_segments") or []
     # get_recording() strips speaker_segments before returning; fetch directly if missing.
@@ -1152,7 +1156,8 @@ async def _reidentify_recording(user: dict, recording: dict) -> bool:
         audio_items: list[dict],
         user: dict,
         labels: dict,
-    ) -> tuple[bool, bool]:
+        recording_id: int,
+    ) -> tuple[bool, int | None]:
         """Resolve one group against the voiceprint store (#162 contract).
 
         Eligible groups (>=30s pooled non-overlap speech on the channel) send
@@ -1164,10 +1169,10 @@ async def _reidentify_recording(user: dict, recording: dict) -> bool:
         (maintainer policy — clips below the minimums don't touch the
         centroid).
 
-        Returns ``(resolved, created)`` — ``created`` flags a NEW voiceprint
-        enrollment, which is what justifies the retroactive unknown-speaker
-        sweep (#159: the unconditional per-finalize sweep re-embedded the
-        entire unmatched corpus on every session).
+        Returns ``(resolved, created_speaker_id)`` — a non-None id flags a NEW
+        voiceprint enrollment, which is what justifies the retroactive
+        stored-embedding match (#159: the unconditional per-finalize sweep
+        re-embedded the entire unmatched corpus on every session).
         """
         non_overlap = [item for item in audio_items if not item.get("overlap_with")]
         pooled = sum(
@@ -1182,13 +1187,16 @@ async def _reidentify_recording(user: dict, recording: dict) -> bool:
             enroll_eligible = False
         audios = _decrypt_group(send_items, user)
         if not audios:
-            return False, False
+            return False, None
         try:
             result = await resolve_speaker(
                 user_id=user["id"],
                 audio_b64=[base64.b64encode(a).decode("ascii") for a in audios],
                 weight=_group_weight(send_items),
                 enroll_eligible=enroll_eligible,
+                recording_id=recording_id,
+                label_key=f"{key[0]}:{key[1]}",
+                duration=pooled,
             )
             if result.get("matched") or result.get("created"):
                 labels[key] = {
@@ -1207,21 +1215,24 @@ async def _reidentify_recording(user: dict, recording: dict) -> bool:
                     speaker_name=result["name"],
                     similarity=result.get("similarity"),
                 )
-                return True, bool(result.get("created"))
+                return True, (result["speaker_id"] if result.get("created") else None)
             # No match and not eligible — pass 2 may pool more audio
-            return False, False
+            return False, None
         except Exception:
             logger.exception("speaker_resolve_error", chunk_idx=key[0], raw=key[1])
-            return False, False
+            return False, None
 
     labels: dict[tuple[int, str], dict] = {}
-    created_any = False
+    created_speaker_ids: set[int] = set()
 
     # ── Pass 1: resolve or enroll all groups that have eligible audio ─────
     skipped: list[tuple[int, str]] = []
     for key, group in groups.items():
-        resolved, created = await _resolve_group(key, group, user, labels)
-        created_any = created_any or created
+        resolved, created_id = await _resolve_group(
+            key, group, user, labels, recording["id"]
+        )
+        if created_id is not None:
+            created_speaker_ids.add(created_id)
         if not resolved:
             skipped.append(key)
 
@@ -1237,11 +1248,18 @@ async def _reidentify_recording(user: dict, recording: dict) -> bool:
         if not audios:
             continue
         try:
+            pooled = sum(
+                float(item.get("end", 0)) - float(item.get("start", 0))
+                for item in all_audio_items
+            )
             result = await resolve_speaker(
                 user_id=user["id"],
                 audio_b64=[base64.b64encode(a).decode("ascii") for a in audios],
                 weight=_group_weight(all_audio_items),
                 enroll_eligible=False,
+                recording_id=recording["id"],
+                label_key=f"{key[0]}:{key[1]}",
+                duration=pooled,
             )
             if result.get("matched"):
                 labels[key] = {
@@ -1280,7 +1298,7 @@ async def _reidentify_recording(user: dict, recording: dict) -> bool:
             continue
         updated.append(item)
     await db.update_recording_speaker_data(recording["id"], updated)
-    return created_any
+    return created_speaker_ids
 
 
 async def _finalize_completed_sessions() -> None:
@@ -1814,30 +1832,28 @@ async def _finalize_completed_sessions() -> None:
             # unknown-speaker sweep is the O(n²) trap (#159): it used to
             # re-embed every unmatched recording in the user's history on
             # EVERY finalize, and since unmatched stays unmatched (the
-            # enrollment bar is rarely met), the backlog only grew. The sweep
-            # now runs solely when this session actually enrolled a new
-            # voiceprint — the only event that makes re-resolving prior
-            # unknowns meaningful.
-            enrolled_new_speaker = False
+            # enrollment bar is rarely met), the backlog only grew. Instead,
+            # when this session enrolled a NEW voiceprint, match the STORED
+            # per-recording embeddings against it — pure vector math, no
+            # audio, no re-embedding.
+            enrolled_speaker_ids: set[int] = set()
             for rid in all_recording_ids:
                 recording = await db.get_recording(user["id"], rid)
                 if recording:
-                    enrolled_new_speaker = (
-                        await _reidentify_recording(user, recording)
-                        or enrolled_new_speaker
+                    enrolled_speaker_ids |= await _reidentify_recording(user, recording)
+            if enrolled_speaker_ids:
+                applied = 0
+                for speaker_id in enrolled_speaker_ids:
+                    result = await match_stored_speaker(user["id"], speaker_id)
+                    applied += await _apply_stored_labels(
+                        user, speaker_id, result.get("matches", [])
                     )
-            if enrolled_new_speaker:
-                unknown = await db.get_unknown_speakers(user["id"])
                 logger.info(
-                    "retroactive_reidentify_sweep",
+                    "retroactive_stored_match",
                     session_id=session["id"],
-                    unknown_count=len(unknown),
+                    enrolled_speakers=len(enrolled_speaker_ids),
+                    recordings_relabelled=applied,
                 )
-                for prior in unknown:
-                    if prior.get("id") not in all_recording_ids:
-                        prior["encryption_secret"] = user["encryption_secret"]
-                        prior["key_salt"] = user["key_salt"]
-                        await _reidentify_recording(user, prior)
 
             # ── Daily summary ──
             try:
@@ -1862,6 +1878,55 @@ async def _finalize_completed_sessions() -> None:
                 )
             except Exception:
                 logger.exception("session_finalize_error_count_error")
+
+
+async def _apply_stored_labels(user: dict, speaker_id: int, matches: list[dict]) -> int:
+    """Relabel recordings from stored-embedding matches (#159).
+
+    Each match carries (recording_id, label_key) where label_key is
+    "chunk_idx:raw_label"; segments with that key adopt the resolved speaker
+    identity. Returns the number of recordings updated.
+    """
+    if not matches:
+        return 0
+    by_recording: dict[int, list[dict]] = {}
+    for match in matches:
+        by_recording.setdefault(int(match["recording_id"]), []).append(match)
+    updated_recordings = 0
+    for recording_id, rec_matches in by_recording.items():
+        recording = await db.get_recording(user["id"], recording_id)
+        segments = (recording or {}).get("speaker_segments")
+        if not segments:
+            async with db.pool.acquire() as conn:
+                row = await conn.fetchrow(
+                    "SELECT speaker_segments FROM recordings WHERE id = $1",
+                    recording_id,
+                )
+            segments = row["speaker_segments"] if row else []
+        if isinstance(segments, str):
+            import json
+
+            segments = json.loads(segments)
+        if not segments:
+            continue
+        changed = False
+        for seg in segments:
+            if not isinstance(seg, dict):
+                continue
+            key = (
+                f"{seg.get('_chunk_idx', -1)}:"
+                f"{seg.get('raw_speaker') or seg.get('speaker') or 'Unknown'}"
+            )
+            for match in rec_matches:
+                if match["label_key"] == key:
+                    seg["speaker"] = match["name"]
+                    seg["speaker_id"] = speaker_id
+                    changed = True
+                    break
+        if changed:
+            await db.update_recording_speaker_data(recording_id, segments)
+            updated_recordings += 1
+    return updated_recordings
 
 
 async def _cleanup_raw_audio(session_id: int) -> None:
