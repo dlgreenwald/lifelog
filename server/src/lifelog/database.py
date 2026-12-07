@@ -296,6 +296,20 @@ async def get_session_recordings(session_id: int) -> list[dict]:
     return [dict(row) for row in rows]
 
 
+async def get_recording_session_date(recording_id: int):
+    """date(session.started_at) for a recording, or None (#180 re-dirty)."""
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """
+            SELECT s.started_at
+            FROM recordings r JOIN sessions s ON s.id = r.session_id
+            WHERE r.id = $1
+            """,
+            recording_id,
+        )
+    return row["started_at"].date() if row else None
+
+
 async def delete_stale_partition_recordings(session_id: int) -> int:
     """Delete leftover partition rows (partition_index >= 1) for a session.
 

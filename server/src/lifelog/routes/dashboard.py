@@ -37,6 +37,7 @@ from lifelog.database import (
     get_decisions_for_recording,
     get_photos_for_recording,
     get_recording,
+    get_recording_session_date,
     get_recordings_by_date,
     get_session_user_id,
     get_speakers,
@@ -57,7 +58,7 @@ from lifelog.database import (
 )
 from lifelog.models import CreateDecision, CreateTodo, UserSettings
 from lifelog.validation import validate_llm_context
-from lifelog.worker import _reidentify_recording
+from lifelog.worker import _reidentify_recording, mark_daily_date_dirty
 
 logger = structlog.get_logger()
 
@@ -661,6 +662,14 @@ async def update_category_route(
         raise HTTPException(status_code=404, detail="Recording not found")
 
     await update_recording_category(recording_id, category)
+
+    # The not_meaningful filter (#180) includes/excludes this recording's
+    # content in the daily summary by category — queue the affected date's
+    # summary for regeneration at the next batch end.
+    session_date = await get_recording_session_date(recording_id)
+    if session_date is not None:
+        mark_daily_date_dirty(user["id"], session_date)
+
     logger.info(
         "recording_category_updated",
         recording_id=recording_id,

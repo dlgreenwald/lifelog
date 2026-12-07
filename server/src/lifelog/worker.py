@@ -85,6 +85,20 @@ DAILY_SUMMARY_MAX_CHARS = 400_000
 # finalize marks dates dirty instead of awaiting the regen inline.
 _dirty_daily_dates: set[tuple[int, object]] = set()
 
+
+def mark_daily_date_dirty(user_id: int, target_date) -> None:
+    """Queue a daily-summary regen for (user, date) at the next batch end (#180).
+
+    Called by finalize for every finalized session and by the dashboard when a
+    recording's category is manually reclassified — the not_meaningful filter
+    includes/excludes that recording's content by category, so a reclassification
+    must regenerate the affected date's summary.
+    """
+    if isinstance(target_date, datetime):
+        target_date = target_date.date()
+    _dirty_daily_dates.add((user_id, target_date))
+
+
 # Minimum speaker-segment duration worth persisting/resolving (#161). Matches
 # the speaker-id service's MIN_EMBEDDING_SECONDS floor: anything shorter gets
 # a guaranteed 400 "no valid audio" and can never resolve or enroll.
@@ -1870,10 +1884,7 @@ async def _finalize_completed_sessions() -> None:
             # each dirty (user, date) ONCE at end of poll. Inline per-finalize
             # regen serialized the loop behind minutes of chunked LLM calls.
             try:
-                session_date = session["started_at"]
-                if isinstance(session_date, datetime):
-                    session_date = session_date.date()
-                _dirty_daily_dates.add((session["user_id"], session_date))
+                mark_daily_date_dirty(session["user_id"], session["started_at"])
             except Exception:
                 logger.exception("daily_summary_dirty_error", session_id=session["id"])
 
