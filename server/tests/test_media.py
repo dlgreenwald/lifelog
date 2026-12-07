@@ -435,51 +435,106 @@ class TestClassifyMediaDialogue:
 
 
 class TestAttachMediaRuns:
-    def test_middle_run_attaches_to_previous(self):
+    def test_middle_run_becomes_own_partition(self):
+        """#159: a media run splits off as its own recording at the seam."""
         p0 = dialogue_segments(1, start=0.0)
         p1 = dialogue_segments(1, start=300.0)
         run = {"segments": media_segments(2, start=120.0)}
-        parts = media_mod.attach_media_runs([p0, p1], [run])
-        assert parts == [p0 + run["segments"], p1]
+        parts, media_idx = media_mod.attach_media_runs([p0, p1], [run])
+        assert parts == [p0, run["segments"], p1]
+        assert media_idx == {1}
 
-    def test_leading_run_attaches_forward(self):
+    def test_leading_run_is_first_partition(self):
         run = {"segments": media_segments(2, start=0.0)}
         p0 = dialogue_segments(1, start=200.0)
-        parts = media_mod.attach_media_runs([p0], [run])
-        assert parts == [run["segments"] + p0]
+        parts, media_idx = media_mod.attach_media_runs([p0], [run])
+        assert parts == [run["segments"], p0]
+        assert media_idx == {0}
 
-    def test_trailing_run_attaches_to_previous(self):
+    def test_trailing_run_is_last_partition(self):
         p0 = dialogue_segments(1, start=0.0)
         run = {"segments": media_segments(1, start=300.0)}
-        parts = media_mod.attach_media_runs([p0], [run])
-        assert parts == [p0 + run["segments"]]
+        parts, media_idx = media_mod.attach_media_runs([p0], [run])
+        assert parts == [p0, run["segments"]]
+        assert media_idx == {1}
 
     def test_all_media_session(self):
         run = {"segments": media_segments(3, start=0.0)}
-        parts = media_mod.attach_media_runs([], [run])
-        assert len(parts) == 1
-        assert parts[0] == run["segments"]
+        parts, media_idx = media_mod.attach_media_runs([], [run])
+        assert parts == [run["segments"]]
+        assert media_idx == {0}
+
+    def test_all_media_multiple_runs(self):
+        r0 = {"segments": media_segments(2, start=0.0)}
+        r1 = {"segments": media_segments(2, start=300.0)}
+        parts, media_idx = media_mod.attach_media_runs([], [r0, r1])
+        assert parts == [r0["segments"], r1["segments"]]
+        assert media_idx == {0, 1}
 
     def test_all_media_via_empty_partition_element(self):
         """Regression: _apply_topic_splits([], []) returns [[]] for an
         all-media session — the empty element must be dropped, not scanned
         (IndexError on part[-1]) nor treated as an existing partition."""
         run = {"segments": media_segments(3, start=0.0)}
-        parts = media_mod.attach_media_runs([[]], [run])
-        assert len(parts) == 1
-        assert parts[0] == run["segments"]
+        parts, media_idx = media_mod.attach_media_runs([[]], [run])
+        assert parts == [run["segments"]]
+        assert media_idx == {0}
 
     def test_empty_partition_element_dropped_with_dialogue(self):
         p0 = dialogue_segments(1, start=0.0)
         p1 = dialogue_segments(1, start=300.0)
         run = {"segments": media_segments(2, start=120.0)}
-        parts = media_mod.attach_media_runs([p0, [], p1], [run])
-        assert parts == [p0 + run["segments"], p1]
+        parts, media_idx = media_mod.attach_media_runs([p0, [], p1], [run])
+        assert parts == [p0, run["segments"], p1]
+        assert media_idx == {1}
 
     def test_all_dialogue_session(self):
         p0 = dialogue_segments(1, start=0.0)
         p1 = dialogue_segments(1, start=300.0)
-        assert media_mod.attach_media_runs([p0, p1], []) == [p0, p1]
+        parts, media_idx = media_mod.attach_media_runs([p0, p1], [])
+        assert parts == [p0, p1]
+        assert media_idx == set()
+
+    def test_small_run_merges_into_larger_dialogue_neighbor(self):
+        """Fragment-guard semantics: a few seconds of media inside a
+        conversation is not its own recording."""
+        p0 = dialogue_segments(1, start=0.0)  # 60s speech
+        p1 = dialogue_segments(1, start=300.0)  # 60s speech
+        tiny = [{"start": 120.0, "end": 125.0, "text": MEDIA_TEXT}]  # 5s span
+        parts, media_idx = media_mod.attach_media_runs([p0, p1], [{"segments": tiny}])
+        assert parts == [p0 + tiny, p1]
+        assert media_idx == set()
+
+    def test_small_leading_run_merges_forward(self):
+        tiny = [{"start": 0.0, "end": 5.0, "text": MEDIA_TEXT}]
+        p0 = dialogue_segments(1, start=200.0)
+        parts, media_idx = media_mod.attach_media_runs([p0], [{"segments": tiny}])
+        assert parts == [tiny + p0]
+        assert media_idx == set()
+
+    def test_small_run_without_dialogue_stands_alone(self):
+        tiny = [{"start": 0.0, "end": 5.0, "text": MEDIA_TEXT}]
+        parts, media_idx = media_mod.attach_media_runs([], [{"segments": tiny}])
+        assert parts == [tiny]
+        assert media_idx == {0}
+
+    def test_large_runs_not_merged_even_adjacent_to_tiny(self):
+        p0 = dialogue_segments(1, start=0.0)
+        big = [
+            {"start": 100.0, "end": 160.0, "text": MEDIA_TEXT},
+            {"start": 160.0, "end": 220.0, "text": MEDIA_TEXT},
+        ]
+        tiny = [{"start": 220.0, "end": 224.0, "text": MEDIA_TEXT}]
+        parts, media_idx = media_mod.attach_media_runs(
+            [p0], [{"segments": big}, {"segments": tiny}]
+        )
+        # big run (120s span) is its own partition; the tiny run merges into
+        # it (media neighbor with more speech) — the result stays one media
+        # partition, and the dialogue partition is untouched.
+        assert len(parts) == 2
+        assert parts[0] == p0
+        assert parts[1] == big + tiny
+        assert media_idx == {1}
 
 
 # ---------------------------------------------------------------------------

@@ -415,35 +415,66 @@ def _reexamine_isolated_window(
 
 
 def attach_media_runs(
-    dialogue_partitions: list[list[dict]], media_runs: list[dict]
-) -> list[list[dict]]:
-    """Merge media runs back into the adjacent dialogue partition.
+    dialogue_partitions: list[list[dict]],
+    media_runs: list[dict],
+    min_media_span_seconds: float = 30.0,
+) -> tuple[list[list[dict]], set[int]]:
+    """Split at every media<->dialogue seam.
 
-    Previous partition by default; a media run that leads the session (no
-    earlier partition) attaches forward. An all-media session (no dialogue
-    partitions at all) returns as a single partition of everything — Pass 2's
-    ``not_meaningful`` definition already covers entertainment sources.
+    Media runs at or above ``min_media_span_seconds`` become their OWN
+    partitions — the caller records them as ``not_meaningful`` without LLM
+    extraction (an all-media session therefore yields one junk recording per
+    media run). Runs below the threshold merge into the adjacent partition
+    with the larger speech duration (ties → previous), matching the
+    fragment-guard philosophy: a few seconds of media inside a conversation
+    is not its own recording. When there is no dialogue partition at all,
+    even a short run stands alone rather than being dropped.
+
+    Returns the time-ordered partitions plus the indices of media partitions
+    (empty dialogue partitions are dropped: ``_apply_topic_splits([], [])``
+    returns ``[[]]`` for an all-media session, and an empty element would
+    crash ``part[-1]`` scans while blocking the all-media path).
     """
-    # Drop empty partitions: _apply_topic_splits([], []) returns [[]] for an
-    # all-media session (empty dialogue list, no splits), and an empty element
-    # would crash the part[-1] scan below while blocking the all-media path.
-    parts = [list(p) for p in dialogue_partitions if p]
+
+    def _speech(part: list[dict]) -> float:
+        return sum(float(s.get("end", 0)) - float(s.get("start", 0)) for s in part)
+
+    def _span(part: list[dict]) -> float:
+        return float(part[-1].get("end", 0)) - float(part[0].get("start", 0))
+
+    items: list[list] = []  # [segments, is_media]
+    for part in dialogue_partitions:
+        if part:
+            items.append([list(part), False])
     for run in media_runs:
         run_segments = run.get("segments") or []
-        if not run_segments:
-            continue
-        run_start = float(run_segments[0].get("start", 0))
-        prev_idx = None
-        for i, part in enumerate(parts):
-            if float(part[-1].get("end", 0)) <= run_start + 1e-6:
-                prev_idx = i
-        if prev_idx is None and not parts:
-            parts = [list(run_segments)]
-        elif prev_idx is None:
-            parts[0] = list(run_segments) + list(parts[0])  # leading run: forward
-        else:
-            parts[prev_idx] = list(parts[prev_idx]) + list(run_segments)
-    return parts
+        if run_segments:
+            items.append([list(run_segments), True])
+    items.sort(key=lambda item: float(item[0][0].get("start", 0)))
+
+    # Small media runs merge into the adjacent partition with more speech
+    # (ties → previous); adjacent media items combine.
+    changed = True
+    while changed and len(items) >= 2:
+        changed = False
+        for i, (part, is_media) in enumerate(items):
+            if not is_media or _span(part) >= min_media_span_seconds:
+                continue
+            prev = items[i - 1] if i > 0 else None
+            nxt = items[i + 1] if i + 1 < len(items) else None
+            if prev is not None and (
+                nxt is None or _speech(prev[0]) >= _speech(nxt[0])
+            ):
+                items[i - 1][0] = prev[0] + part
+            else:
+                items[i + 1][0] = part + nxt[0]
+            del items[i]
+            changed = True
+            break
+
+    partitions = [item[0] for item in items]
+    media_indices = {i for i, item in enumerate(items) if item[1]}
+    return partitions, media_indices
 
 
 # ---------------------------------------------------------------------------

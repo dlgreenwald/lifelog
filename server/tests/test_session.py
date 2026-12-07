@@ -859,9 +859,10 @@ class TestHourlyReprocessing:
         assert partition_kwargs["split_reason_after"] is None
 
     @pytest.mark.asyncio
-    async def test_finalize_merges_media_run_into_previous_partition(self):
-        """#159: a media run between dialogue stretches merges into the
-        adjacent (previous) partition instead of fragmenting the session."""
+    async def test_finalize_splits_media_run_into_own_recording(self):
+        """#159: a media run between dialogue stretches becomes its OWN
+        not_meaningful recording (no LLM extraction); the dialogue
+        partitions are analyzed normally."""
         from lifelog.worker import _finalize_completed_sessions
 
         dialogue_0 = {
@@ -932,7 +933,7 @@ class TestHourlyReprocessing:
                     "calendar": [],
                     "notes": [],
                 },
-            ),
+            ) as mock_summarize,
             patch("lifelog.worker.detect_splits", return_value={"topic_splits": []}),
             # Two dialogue stretches (0-60, 400-460) with a media run
             # (100-220) between them, as the classifier would return.
@@ -970,21 +971,43 @@ class TestHourlyReprocessing:
             )
             mock_db.check_and_end_inactive_session = AsyncMock(return_value=False)
             mock_db.delete_session_recordings = AsyncMock(return_value=1)
+            mock_db.delete_stale_partition_recordings = AsyncMock(return_value=0)
             await _finalize_completed_sessions()
 
-        # The >=300s gap boundary separates the two dialogue stretches; the
-        # media run attaches to the PREVIOUS partition (session-level row).
+        # Three partitions: dialogue [0-60], media [100-220] (own recording,
+        # no LLM), dialogue [400-460]. The >=300s gap separates the dialogue
+        # stretches; the media run is its own partition at both seams.
         assert mock_db.save_session_recording.call_count == 1
-        assert mock_db.save_partition_recording.call_count == 1
+        assert mock_db.save_partition_recording.call_count == 2
         session_saved = mock_db.save_session_recording.call_args.kwargs[
             "speaker_segments"
         ]
-        assert [(s["start"], s["end"]) for s in session_saved] == [
-            (0.0, 60.0),
-            (100.0, 220.0),
-        ]
-        partition_saved = mock_db.save_partition_recording.call_args.args[6]
-        assert [(s["start"], s["end"]) for s in partition_saved] == [(0.0, 60.0)]
+        assert [(s["start"], s["end"]) for s in session_saved] == [(0.0, 60.0)]
+        session_kwargs = mock_db.save_session_recording.call_args.kwargs
+        assert session_kwargs["split_reason_after"] == "media: classifier MEDIA stretch"
+        assert mock_db.save_session_recording.call_args.kwargs["category"] == "work"
+
+        part_calls = mock_db.save_partition_recording.call_args_list
+        media_call = part_calls[0]  # time-ordered: media run is partition 1
+        # partition-local rebase: [100-220] becomes [0-120]
+        assert [(s["start"], s["end"]) for s in media_call.args[6]] == [(0.0, 120.0)]
+        assert media_call.kwargs["category"] == "not_meaningful"
+        assert (
+            media_call.kwargs["split_reason_before"]
+            == "media: classifier MEDIA stretch"
+        )
+        assert (
+            media_call.kwargs["split_reason_after"] == "media: classifier MEDIA stretch"
+        )
+        dialogue_call = part_calls[1]
+        assert [(s["start"], s["end"]) for s in dialogue_call.args[6]] == [(0.0, 60.0)]
+        # the dialogue partition after the media run carries the media reason too
+        assert (
+            dialogue_call.kwargs["split_reason_before"]
+            == "media: classifier MEDIA stretch"
+        )
+        # summarize_partition ran for the two dialogue partitions only
+        assert mock_summarize.call_count == 2
 
     @pytest.mark.asyncio
     async def test_finalize_all_media_session_skips_llm(self):

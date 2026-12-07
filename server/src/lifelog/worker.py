@@ -28,6 +28,23 @@ from lifelog.instant_client import (
 from lifelog.pipeline.llm import detect_splits, summarize_partition
 from lifelog.pipeline.media import attach_media_runs, classify_media_dialogue
 
+# Fixed Pass-2 result for media partitions: no LLM extraction on
+# entertainment/audiobook/YouTube content (#159).
+_MEDIA_LLM_RESULT = {
+    "category": "not_meaningful",
+    "title": "",
+    "summary": (
+        "Audio from a media or entertainment source; no conversation detected."
+    ),
+    "long_summary": "",
+    "decisions": [],
+    "todos": [],
+    "calendar": [],
+    "notes": [],
+    "conversation_changes": [],
+}
+_MEDIA_BOUNDARY_REASON = "media: classifier MEDIA stretch"
+
 logger = structlog.get_logger()
 # Naive datetime minimum — all postgres TIMESTAMP columns are naive (no tzinfo).
 # Used as sort fallback; comparisons between naive datetimes are well-defined.
@@ -1464,21 +1481,9 @@ async def _finalize_completed_sessions() -> None:
                 )
                 topic_splits = []
                 merged_splits = []
-                final_partitions = attach_media_runs([], media_pass["media_runs"])
-                llm_result = {
-                    "category": "not_meaningful",
-                    "title": "",
-                    "summary": (
-                        "Audio from a media or entertainment source; "
-                        "no conversation detected."
-                    ),
-                    "long_summary": "",
-                    "decisions": [],
-                    "todos": [],
-                    "calendar": [],
-                    "notes": [],
-                    "conversation_changes": [],
-                }
+                final_partitions, media_partition_indices = attach_media_runs(
+                    [], media_pass["media_runs"]
+                )
             else:
                 dialogue_named = _named_from_segments(dialogue_segments)
                 splits_result = detect_splits(dialogue_named, llm_context=llm_context)
@@ -1496,7 +1501,10 @@ async def _finalize_completed_sessions() -> None:
                 dialogue_partitions = _merge_fragment_partitions(
                     _apply_topic_splits(dialogue_segments, merged_splits)
                 )
-                final_partitions = attach_media_runs(
+                # Media stretches become their OWN not_meaningful partitions at
+                # every media<->dialogue seam; short runs still merge into the
+                # neighbor (fragment-guard semantics).
+                final_partitions, media_partition_indices = attach_media_runs(
                     dialogue_partitions, media_pass["media_runs"]
                 )
             logger.info(
@@ -1558,25 +1566,53 @@ async def _finalize_completed_sessions() -> None:
                 persisted_part = _persist_partition_segments(partition, user)
                 named_part = _named_from_persisted(persisted_part)
 
-                split_reason_before = (
-                    _split_reason_before_partition(merged_splits, partition)
-                    if part_idx > 0
-                    else None
+                is_media = part_idx in media_partition_indices
+                prev_is_media = (
+                    part_idx > 0 and (part_idx - 1) in media_partition_indices
                 )
-                split_reason_after = (
-                    _split_reason_before_partition(
-                        merged_splits, final_partitions[part_idx + 1]
-                    )
-                    if part_idx + 1 < len(final_partitions)
-                    else None
-                )
+                next_is_media = (part_idx + 1) in media_partition_indices
 
-                if not all_media:
+                # Media seams carry their own audit reason; the split-reason
+                # lookup only knows about LLM/mechanical boundaries, which can
+                # be misleading on either side of a media partition.
+                if is_media:
+                    split_reason_before = (
+                        _MEDIA_BOUNDARY_REASON if part_idx > 0 else None
+                    )
+                    split_reason_after = (
+                        _MEDIA_BOUNDARY_REASON
+                        if part_idx + 1 < len(final_partitions)
+                        else None
+                    )
+                else:
+                    if prev_is_media:
+                        split_reason_before = _MEDIA_BOUNDARY_REASON
+                    elif part_idx > 0:
+                        split_reason_before = _split_reason_before_partition(
+                            merged_splits, partition
+                        )
+                    else:
+                        split_reason_before = None
+                    if next_is_media:
+                        split_reason_after = _MEDIA_BOUNDARY_REASON
+                    elif part_idx + 1 < len(final_partitions):
+                        split_reason_after = _split_reason_before_partition(
+                            merged_splits, final_partitions[part_idx + 1]
+                        )
+                    else:
+                        split_reason_after = None
+
+                if is_media:
+                    # Media partition: fixed not_meaningful result — no
+                    # summary/todo/decision LLM extraction on media content.
+                    llm_result = _MEDIA_LLM_RESULT
+                elif not all_media:
                     llm_result = summarize_partition(
                         named_part, llm_context=llm_context
                     )
-                # all-media sessions keep the preset not_meaningful result — no
-                # summary/todo/decision LLM extraction on media content
+                else:
+                    # all-media session keeps the preset not_meaningful result
+                    llm_result = _MEDIA_LLM_RESULT
                 category = _normalize_category(llm_result.get("category"))
 
                 # Filter transcript segments to only include those within this partition's
