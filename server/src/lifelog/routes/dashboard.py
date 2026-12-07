@@ -599,10 +599,12 @@ async def delete_recording_route(
 async def reprocess_recording_route(
     recording_id: int, user: dict = Depends(validate_oidc_token)
 ):
-    """Requeue a recording for reprocessing at the next hourly run.
+    """Requeue a recording for reprocessing at the next recovery sweep.
 
-    Resets the session status to 'ended' and deletes the existing recording.
-    The hourly reprocess loop will regenerate it with batch transcription.
+    Resets the session status to 'ended' and deletes the existing recording
+    and its transcription jobs. The session-recovery sweep re-queues the
+    full jobs (bare-ended selection) and the finalize loop regenerates the
+    recording.
     """
     recording = await get_recording(user["id"], recording_id)
     if not recording:

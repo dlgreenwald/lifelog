@@ -1990,7 +1990,17 @@ async def save_partition_recording(
 
 
 async def get_sessions_for_reprocessing(user_id: int | None = None) -> list[dict]:
-    """All sessions with status='ended' that have no recording or need update."""
+    """Ended sessions with no full transcription jobs.
+
+    Post-refactor (#157) this is a crash-recovery net only: sessions marked
+    'ended' before their full jobs were created (server died between
+    ended-marking and job creation), sessions reset for a manual dashboard
+    reprocess, and empty sessions awaiting the mark-processed guard inside
+    ``_reprocess_session``. Sessions WITH full jobs are owned by the finalize
+    path (retry resets, error caps) and are deliberately not selected. The
+    quick-era ``recordings.created_at < ended_at`` clause is gone — quick
+    jobs no longer exist and recordings are only created during finalize.
+    """
     async with pool.acquire() as conn:
         if user_id is not None:
             rows = await conn.fetch(
@@ -2000,13 +2010,10 @@ async def get_sessions_for_reprocessing(user_id: int | None = None) -> list[dict
                 FROM sessions s
                 WHERE s.status = 'ended'
                   AND s.user_id = $1
-                  AND (
-                      NOT EXISTS (SELECT 1 FROM recordings r WHERE r.session_id = s.id)
-                      OR EXISTS (
-                          SELECT 1 FROM recordings r
-                          WHERE r.session_id = s.id
-                            AND r.created_at < s.ended_at
-                      )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM transcription_jobs j
+                      WHERE j.session_id = s.id
+                        AND (j.job_type = 'full' OR j.job_type IS NULL)
                   )
                 ORDER BY s.started_at
                 """,
@@ -2019,13 +2026,10 @@ async def get_sessions_for_reprocessing(user_id: int | None = None) -> list[dict
                        s.finalize_error_count
                 FROM sessions s
                 WHERE s.status = 'ended'
-                  AND (
-                      NOT EXISTS (SELECT 1 FROM recordings r WHERE r.session_id = s.id)
-                      OR EXISTS (
-                          SELECT 1 FROM recordings r
-                          WHERE r.session_id = s.id
-                            AND r.created_at < s.ended_at
-                      )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM transcription_jobs j
+                      WHERE j.session_id = s.id
+                        AND (j.job_type = 'full' OR j.job_type IS NULL)
                   )
                 ORDER BY s.started_at
                 """

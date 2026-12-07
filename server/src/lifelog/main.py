@@ -24,7 +24,7 @@ from lifelog.routes import (
     upload,
 )
 from lifelog.search import apply_search_settings
-from lifelog.worker import hourly_reprocess_loop, worker_loop
+from lifelog.worker import session_recovery_loop, worker_loop
 
 
 # Configure structlog: bridge to existing stdlib dictConfig handler so output format is unchanged.
@@ -79,12 +79,12 @@ def _configure_logging() -> None:
 
 logger = structlog.get_logger()
 _worker_task = None
-_hourly_task = None
+_recovery_task = None
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global _worker_task, _hourly_task
+    global _worker_task, _recovery_task
 
     _configure_logging()
 
@@ -106,10 +106,10 @@ async def lifespan(app: FastAPI):
         logger.exception("Failed to start worker")
 
     try:
-        _hourly_task = asyncio.create_task(hourly_reprocess_loop())
-        logger.info("Hourly reprocess loop started")
+        _recovery_task = asyncio.create_task(session_recovery_loop())
+        logger.info("Session recovery loop started")
     except Exception:
-        logger.exception("Failed to start hourly reprocess loop")
+        logger.exception("Failed to start session recovery loop")
 
     # Push declared search index settings to the live Meilisearch index
     # (self-heal: build-time settings don't reach an already-created index).
@@ -121,11 +121,11 @@ async def lifespan(app: FastAPI):
 
     yield
 
-    for task in (_worker_task, _hourly_task):
+    for task in (_worker_task, _recovery_task):
         if task is not None:
             task.cancel()
     await asyncio.gather(
-        *[task for task in (_worker_task, _hourly_task) if task is not None],
+        *[task for task in (_worker_task, _recovery_task) if task is not None],
         return_exceptions=True,
     )
 

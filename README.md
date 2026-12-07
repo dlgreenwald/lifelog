@@ -20,8 +20,8 @@ Wear a small recorder, forget about it, and review your days through a web dashb
 **Recording & Processing**
 - **Chunked upload** — Device streams audio in chunks; server tracks utterances and processes on completion
 - **Background pipeline** — Worker polls for pending utterances and runs transcription, speaker identification, and summarization asynchronously
-- **Session grouping** — Utterances grouped into sessions; quick ASR keeps active transcripts responsive and hourly reprocessing queues ten-minute full jobs
-- **Asynchronous transcription + diarization** — A standalone GPU transcription-worker runs WhisperX; the server finalizes results and persists encrypted speaker audio
+- **Session grouping** — Utterances grouped into sessions; live ASR (WebSocket stream) keeps active transcripts responsive, full jobs finalize ended sessions, and a recovery sweep re-queues any ended session left without jobs plus late-arriving content (debounced re-finalization)
+- **Asynchronous transcription + diarization** — Two GPU services: `transcription-live` (instant WebSocket ASR) and `transcription-full` (batch ASR + diarization + transcript cleanup); the server owns job state and persists encrypted speaker audio
 - **Speaker identification** — ECAPA-TDNN voiceprint matching with one-shot enrollment
 - **LLM summarization** — Extracts summaries, TODOs, decisions, calendar events, and notes from conversations
 

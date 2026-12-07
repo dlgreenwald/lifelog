@@ -312,7 +312,7 @@ for mod in ["torch", "speechbrain"]:
 |------|---------|
 | `server/src/lifelog/routes/upload.py` | Chunked upload endpoint — receives audio chunks, creates utterance queue entries |
 | `server/src/lifelog/routes/transcription.py` | Internal claim/audio/stage/complete/fail API for the GPU transcription worker |
-| `server/src/lifelog/worker.py` | Upload/session/job orchestrator — quick transcript application and full-session finalization |
+| `server/src/lifelog/worker.py` | Upload/session/job orchestrator — instant WS stream feeding, full-session finalization, and the session-recovery sweep (bare-ended re-queue + refinalize debounce) |
 | `server/src/lifelog/database.py` | All PostgreSQL queries, including transcription job state transitions |
 | `server/src/lifelog/models.py` | Pydantic request/response models (UserCreate, RecordingResponse, etc.) |
 | `server/src/lifelog/auth.py` | API key + OIDC validation with `Depends()` |
