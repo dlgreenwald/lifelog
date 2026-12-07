@@ -75,6 +75,12 @@ MAX_RETRY_COUNT = 3
 # never engages and the session would otherwise re-fire its LLM calls every
 # poll cycle forever.
 MAX_FINALIZE_ERRORS = 5
+
+# Interim guard (#180): a date's combined transcript above this size skips the
+# daily-summary regen — the chunked LLM pass is garbage at this scale and
+# blocks finalize inline. Durable #180 design must handle these, not skip.
+DAILY_SUMMARY_MAX_CHARS = 400_000
+
 # Minimum speaker-segment duration worth persisting/resolving (#161). Matches
 # the speaker-id service's MIN_EMBEDDING_SECONDS floor: anything shorter gets
 # a guaranteed 400 "no valid audio" and can never resolve or enroll.
@@ -2205,6 +2211,21 @@ async def _daily_reprocess_user(user_id: int, target_date=None, llm_context: str
         session_count=len(sessions),
         transcript_line_count=len(all_lines),
     )
+
+    # Interim oversize guard (#180): dates dominated by a clock-skew monster
+    # session combine to millions of chars; the 40k-char chunk loop produces
+    # 2-char garbage at ~8 s per chunk for tens of minutes and blocks the
+    # finalize loop inline. Skip rather than churn; #180's durable design
+    # (hierarchical per-session summaries) must eventually HANDLE these.
+    if len(combined) > DAILY_SUMMARY_MAX_CHARS:
+        logger.warning(
+            "daily_summary_skipped_oversized",
+            user_id=user_id,
+            target_date=str(target_date),
+            char_count=len(combined),
+            limit=DAILY_SUMMARY_MAX_CHARS,
+        )
+        return
 
     # Generate daily summary via LLM
     result = summarize_day(combined, llm_context=llm_context)

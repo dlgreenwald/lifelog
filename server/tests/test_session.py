@@ -1479,6 +1479,38 @@ class TestDailyReprocessing:
 
             mock_db.save_daily_summary.assert_not_called()
 
+    @pytest.mark.asyncio
+    async def test_daily_reprocess_skips_oversized_transcript(self):
+        """#180: a date whose combined transcript exceeds the cap skips the
+        chunked LLM regen entirely (garbage at that scale) instead of blocking
+        the finalize loop for ~25 minutes."""
+        from lifelog.worker import DAILY_SUMMARY_MAX_CHARS, _daily_reprocess_user
+
+        sessions = [{"id": 1, "started_at": datetime(2026, 10, 5, 9, 0), "user_id": 1}]
+        giant = "x" * (DAILY_SUMMARY_MAX_CHARS + 1000)
+        utterances = [
+            {
+                "utterance_id": 1,
+                "transcript": {"segments": [{"speaker": "S1", "text": giant}]},
+            },
+        ]
+
+        with (
+            patch("lifelog.worker.db") as mock_db,
+            patch(
+                "lifelog.pipeline.llm.summarize_day",
+                return_value={"daily_summary": "should not run"},
+            ) as mock_summarize,
+        ):
+            mock_db.get_sessions_by_date_range = AsyncMock(return_value=sessions)
+            mock_db.get_session_all_utterances = AsyncMock(return_value=utterances)
+            mock_db.save_daily_summary = AsyncMock()
+
+            await _daily_reprocess_user(1)
+
+            mock_summarize.assert_not_called()
+            mock_db.save_daily_summary.assert_not_called()
+
 
 class TestPartitionSegments:
     """Tests for session gap-split logic."""
