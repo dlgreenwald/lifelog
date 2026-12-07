@@ -279,6 +279,29 @@ class TestSessionCRUD:
         assert len(result) == 1
 
     @pytest.mark.asyncio
+    async def test_get_sessions_for_reprocessing_bare_ended_only(self, mock_conn):
+        """#177: the recovery sweep selects only ended sessions with NO full
+        jobs — sessions with jobs belong to the finalize path."""
+        from lifelog.database import get_sessions_for_reprocessing
+
+        mock_conn.fetch.return_value = []
+        pool = _make_mock_pool(mock_conn)
+
+        with patch("lifelog.database.pool", pool):
+            await get_sessions_for_reprocessing()
+
+        sql = mock_conn.fetch.call_args.args[0]
+        assert "s.status = 'ended'" in sql
+        assert (
+            "NOT EXISTS (\n                      SELECT 1 FROM transcription_jobs j"
+            in sql
+        )
+        assert "j.job_type = 'full' OR j.job_type IS NULL" in sql
+        # vestigial quick-era clause gone
+        assert "FROM recordings" not in sql
+        assert "created_at < s.ended_at" not in sql
+
+    @pytest.mark.asyncio
     async def test_get_sessions_by_date_range(self, mock_conn):
         from lifelog.database import get_sessions_by_date_range
 
@@ -1898,7 +1921,7 @@ class TestLateArrivalContainment:
     @pytest.mark.asyncio
     async def test_refinalize_due_resets_session_for_reprocessing(self):
         """The hourly loop resets sessions whose refinalize debounce has expired."""
-        from lifelog.worker import _reprocess_due_sessions
+        from lifelog.worker import _session_recovery_sweep
 
         with patch("lifelog.worker.db") as mock_db:
             mock_db.get_sessions_for_reprocessing = AsyncMock(return_value=[])
@@ -1909,6 +1932,6 @@ class TestLateArrivalContainment:
             )
             mock_db.reset_session_for_reprocessing = AsyncMock()
 
-            await _reprocess_due_sessions()
+            await _session_recovery_sweep()
 
         mock_db.reset_session_for_reprocessing.assert_awaited_once_with(7)

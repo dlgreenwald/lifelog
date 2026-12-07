@@ -2079,22 +2079,28 @@ async def worker_loop():
         await asyncio.sleep(POLL_INTERVAL)
 
 
-async def _reprocess_due_sessions() -> None:
-    """Reprocess ended sessions needing work + sessions due for refinalization.
+async def _session_recovery_sweep() -> None:
+    """Re-queue bare-ended sessions + fire refinalize debounces.
+
+    Bare-ended = 'ended' with no full transcription jobs: crash recovery
+    between ended-marking and job creation, dashboard manual-reprocess resets,
+    and empty sessions (mark-processed guard runs inside _reprocess_session).
+    Sessions WITH full jobs are the finalize path's business and are never
+    selected (#177).
 
     Late-arrival containment: sessions with an expired ``refinalize_after``
     deadline are reset so their full jobs are re-queued from scratch, folding
     the late-attached utterances into a fresh transcription + finalize pass.
     """
     sessions = await db.get_sessions_for_reprocessing()
-    logger.info(
-        "hourly_reprocess_check",
+    logger.debug(
+        "session_recovery_sweep",
         session_count=len(sessions),
         session_ids=[s["id"] for s in sessions] if sessions else [],
     )
     for session in sessions:
-        logger.info(
-            "hourly_reprocess_session_start",
+        logger.debug(
+            "session_recovery_session_start",
             session_id=session["id"],
             user_id=session["user_id"],
             started=session["started_at"],
@@ -2116,21 +2122,22 @@ async def _reprocess_due_sessions() -> None:
             logger.exception("session_refinalize_error", session_id=session["id"])
 
 
-async def hourly_reprocess_loop():
-    """Run every hour: process ended sessions that need LLM summarization."""
-    interval = settings.hourly_reprocess_interval_minutes * 60
+async def session_recovery_loop():
+    """Periodically recover sessions: re-queue bare-ended ones, fire
+    refinalize debounces (late-arriving utterances)."""
+    interval = settings.session_recovery_interval_minutes * 60
     logger.info(
-        "hourly_reprocess_started",
-        interval=settings.hourly_reprocess_interval_minutes * 60,
+        "session_recovery_loop_started",
+        interval=settings.session_recovery_interval_minutes * 60,
     )
 
     while True:
         await asyncio.sleep(interval)
 
         try:
-            await _reprocess_due_sessions()
+            await _session_recovery_sweep()
         except Exception:
-            logger.exception("hourly_reprocess_loop_error")
+            logger.exception("session_recovery_loop_error")
 
 
 # ── Daily reprocessing ─────────────────────────────────────────────

@@ -54,7 +54,7 @@ class Settings(BaseSettings):
     session_gap_minutes: int = 5
     meaningful_speech_min_seconds: float = 30.0
     garbled_segment_ratio: float = 0.4
-    hourly_reprocess_interval_minutes: int = 1
+    session_recovery_interval_minutes: int = 1
 
     # Async transcription worker compatibility and polling
     encryption_secret: str = ""

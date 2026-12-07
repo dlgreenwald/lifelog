@@ -119,13 +119,10 @@ sequenceDiagram
     Server->>DB: INSERT utterance_queue
     Server-->>Device: 200 {status: "enqueued"}
     Worker->>DB: Claim pending utterance, assign session
-    Worker->>DB: INSERT quick transcription job
-    Transcriber->>Server: POST /internal/transcription/claim
-    Transcriber->>Server: GET /internal/transcription/audio/{job_id}
-    Transcriber->>Transcriber: Quick ASR-only transcription
-    Transcriber->>Server: POST /internal/transcription/complete/{job_id}
-    Worker->>DB: Apply quick transcript to session utterance
-    Worker->>DB: End idle session and queue ten-minute full jobs
+    Worker->>Live: WS /ws/instant/{session_id} — stream utterance audio
+    Live->>Worker: Instant transcript deltas (Parakeet ASR)
+    Worker->>DB: Write live transcript to session_utterances
+    Worker->>DB: End idle session and queue full jobs
     Transcriber->>Server: Claim full job, fetch timestamped audio
     Transcriber->>Transcriber: Concatenate, transcribe, align, diarize
     Transcriber->>Server: POST stage and complete with speaker WAV segments
@@ -372,14 +369,14 @@ Accepts Opus audio chunks from a wearable device. The device sends multiple chun
 
 | Step | Service | Protocol | Description |
 |------|---------|----------|-------------|
-| 1 | Orchestrator | — | Encrypt chunks, assign sessions, queue quick ASR jobs |
-| 2 | Transcription worker | Internal HTTPS | Claim jobs, decode timestamped audio, run ASR/alignment/diarization |
-| 3 | Orchestrator | — | Apply quick transcripts; persist encrypted full-job speaker segments |
+| 1 | Orchestrator | — | Encrypt chunks, assign sessions, stream utterances to `transcription-live` (instant WS ASR) |
+| 2 | Transcription worker | Internal HTTPS + WS | Instant stream (live) and full jobs (claim, decode timestamped audio, ASR/diarization/cleanup) |
+| 3 | Orchestrator | — | Finalize ended sessions: persist encrypted full-job speaker segments |
 | 4 | Speaker ID service | HTTPS | Match segment audio to user voiceprints |
 | 5 | OpenAI-compatible API | HTTPS | Summarize chronological named segments |
 | 6 | PostgreSQL | SSL | Store recording, todos/decisions, and daily summary |
 
-**Non-obvious behavior**: quick jobs update active utterances as soon as ASR completes. Idle sessions are split into ten-minute full jobs, and finalization waits for every required job before persisting a recording. The server is the only DB-connected service; GPU workers receive audio and voiceprints in request bodies.
+**Non-obvious behavior**: there is no quick job type — instant display comes entirely from the `transcription-live` WebSocket stream, and utterances stay untranscribed until the finalize (full) pass if the stream misses them. Ended sessions are split into full jobs and finalization waits for every required job before persisting a recording. A session-recovery sweep re-queues ended sessions left without full jobs (crash recovery, manual reprocess resets) and fires debounced re-finalization when late-arriving utterances attach to an already-finalized session (`refinalize_after`). The server and speaker-id are the only DB-connected services; GPU transcription workers receive audio in request bodies.
 
 ---
 
