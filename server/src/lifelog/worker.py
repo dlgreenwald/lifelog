@@ -1072,7 +1072,7 @@ async def _reidentify_recording(user: dict, recording: dict) -> bool:
             segments = []
     if not segments:
         logger.info("recording_no_speaker_segments", recording_id=recording.get("id"))
-        return
+        return set()
 
     # Group segments by (chunk_idx, raw_label). Each group is independently
     # enrolled or resolved — pyannote may over-split within a chunk, so
