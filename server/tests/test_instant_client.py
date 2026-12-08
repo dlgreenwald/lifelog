@@ -1,7 +1,8 @@
 """Tests for instant_client.py WebSocket client."""
 
 import asyncio
-from unittest.mock import AsyncMock, patch
+from datetime import datetime
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -60,8 +61,6 @@ class TestInstantDegrade:
     """
 
     def _make_item(self, utterance_id: int) -> dict:
-        from datetime import datetime
-
         return {
             "user_id": 1,
             "utterance_id": utterance_id,
@@ -343,3 +342,179 @@ class TestFeedAudio:
         fresh_ws.send.assert_called_once_with(audio_data)
         # Old dead WS was not used for the final send
         assert dead_ws.send.call_count == 1  # only the first (failing) call
+
+
+class TestNoProgressSessionEnd:
+    """A session must end when the device keeps uploading but nothing
+    changes — 5 minutes (session_gap_minutes) of consecutive silence, or 5
+    minutes of an unchanged running transcript. The device never signals
+    "done"; the upload-gap path can't fire while chunks keep arriving
+    (#198 / session 3936: 88 min of near-silence after the presentation)."""
+
+    def _item(self, utterance_id, ts):
+        return {
+            "user_id": 1,
+            "utterance_id": utterance_id,
+            "audio_opus": b"audio",
+            "utterance_timestamp": ts,
+            "language": "auto",
+            "done_event": asyncio.Event(),
+            "audio_filename": "utt.enc",
+        }
+
+    async def _run_worker(self, session_id, items, mock_db, event):
+        from lifelog import worker as w
+
+        queue = asyncio.Queue()
+        for it in items:
+            queue.put_nowait(it)
+        w._session_queues[session_id] = queue
+        w._session_high_water.pop(session_id, None)
+        with (
+            patch("lifelog.worker.instant_open_session", new_callable=AsyncMock),
+            patch("lifelog.worker.instant_feed_audio", new_callable=AsyncMock),
+            patch("lifelog.worker.instant_close_session", new_callable=AsyncMock),
+            patch(
+                "lifelog.worker.instant_wait_for_event",
+                new_callable=AsyncMock,
+                side_effect=lambda *a, **k: event,
+            ),
+            patch("lifelog.worker.db", mock_db),
+            patch(
+                "lifelog.worker._reprocess_session", new_callable=AsyncMock
+            ) as reprocess,
+        ):
+            task = asyncio.create_task(w._session_worker(session_id))
+            for _ in range(400):
+                if task.done():
+                    break
+                await asyncio.sleep(0.01)
+            if not task.done():
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            else:
+                await task
+        w._session_queues.pop(session_id, None)
+        w._session_workers.pop(session_id, None)
+        return reprocess
+
+    @pytest.mark.asyncio
+    async def test_silence_streak_ends_session(self):
+        """5 minutes of consecutive silent chunks (device time) ends the
+        session even though uploads keep arriving."""
+        from datetime import timedelta
+
+        mock_db = MagicMock()
+        mock_db.insert_live_utterance = AsyncMock(return_value=1)
+        mock_db.end_session = AsyncMock()
+        silent = MagicMock(
+            type="event", is_silent=True, get=MagicMock(return_value=True)
+        )
+        # three chunks 0/+3/+6 min in device time, utt_ids 1..3 (id 0 would
+        # trip the high-water skip)
+        base = datetime(2025, 1, 1, 10, 0)
+        items = [self._item(i + 1, base + timedelta(minutes=3 * i)) for i in range(3)]
+        reprocess = await self._run_worker(7, items, mock_db, silent)
+        mock_db.end_session.assert_awaited_once_with(7)
+        reprocess.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_unchanged_transcript_streak_ends_session(self):
+        """5 minutes of identical running transcripts despite uploads ends
+        the session (transcription-live re-returns the full buffer)."""
+        from datetime import timedelta
+
+        mock_db = MagicMock()
+        mock_db.insert_live_utterance = AsyncMock(return_value=1)
+        mock_db.end_session = AsyncMock()
+
+        def same_get(k, d=None):
+            if k == "type":
+                return "segment"
+            if k == "segments":
+                return [{"text": "same text"}]
+            return d
+
+        same = MagicMock(
+            type="event", is_silent=False, get=MagicMock(side_effect=same_get)
+        )
+        base = datetime(2025, 1, 1, 10, 0)
+        # streak clock starts at the FIRST UNCHANGED round (+3 min); the last
+        # round is +10 so unchanged duration = 7 min >= threshold
+        items = [
+            self._item(1, base),
+            self._item(2, base + timedelta(minutes=3)),
+            self._item(3, base + timedelta(minutes=10)),
+        ]
+        reprocess = await self._run_worker(7, items, mock_db, same)
+        mock_db.end_session.assert_awaited_once_with(7)
+        reprocess.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_changing_content_resets_streak(self):
+        """Content that keeps CHANGING never triggers the end — each new
+        transcript resets the unchanged streak."""
+        from datetime import timedelta
+
+        mock_db = MagicMock()
+        mock_db.insert_live_utterance = AsyncMock(return_value=1)
+        mock_db.end_session = AsyncMock()
+        base = datetime(2025, 1, 1, 10, 0)
+        n = 6  # 12 minutes of device time
+        items = [self._item(i + 1, base + timedelta(minutes=2 * i)) for i in range(n)]
+
+        def make_get(i):
+            def get(k, d=None):
+                if k == "type":
+                    return "segment"
+                if k == "segments":
+                    return [{"text": f"content {i}"}]
+                return d
+
+            return get
+
+        events = [
+            MagicMock(
+                type="event", is_silent=False, get=MagicMock(side_effect=make_get(i))
+            )
+            for i in range(n)
+        ]
+        with (
+            patch("lifelog.worker.instant_open_session", new_callable=AsyncMock),
+            patch("lifelog.worker.instant_feed_audio", new_callable=AsyncMock),
+            patch("lifelog.worker.instant_close_session", new_callable=AsyncMock),
+            patch(
+                "lifelog.worker.instant_wait_for_event",
+                new_callable=AsyncMock,
+                side_effect=events,
+            ),
+            patch("lifelog.worker.db", mock_db),
+            patch(
+                "lifelog.worker._reprocess_session", new_callable=AsyncMock
+            ) as reprocess,
+        ):
+            from lifelog import worker as w
+
+            queue = asyncio.Queue()
+            for it in items:
+                queue.put_nowait(it)
+            w._session_queues[7] = queue
+            w._session_high_water.pop(7, None)
+            task = asyncio.create_task(w._session_worker(7))
+            for _ in range(400):
+                if task.done() and queue.empty():
+                    break
+                await asyncio.sleep(0.01)
+            if not task.done():
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            else:
+                await task
+            w._session_queues.pop(7, None)
+            w._session_workers.pop(7, None)
+
+        mock_db.end_session.assert_not_called()
+        reprocess.assert_not_called()
+        assert mock_db.insert_live_utterance.await_count == n

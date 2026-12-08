@@ -2,6 +2,8 @@
 
 import asyncio
 import base64
+import hashlib
+import json
 import time
 from datetime import UTC, date, datetime, timedelta
 
@@ -159,6 +161,13 @@ async def _session_worker(session_id: int) -> None:
     # Once True this worker never touches the WebSocket again: every remaining
     # item is stored untranscribed and picked up by the finalize pass.
     instant_stopped = False
+    # No-progress streaks (#198 family): device never signals "done", so a
+    # session must also end on 5 minutes of consecutive silence, or 5 minutes
+    # of an unchanged running transcript despite uploads. Both are driven by
+    # DEVICE recording time so a backlogged upload burst cannot false-trigger.
+    silent_since: datetime | None = None
+    last_key: str | None = None
+    unchanged_since: datetime | None = None
 
     try:
         await instant_open_session(session_id)
@@ -268,6 +277,59 @@ async def _session_worker(session_id: int) -> None:
                 elif event.get("type") == "segment":
                     segments = event.get("segments", [])
 
+        # ── No-progress detection ────────────────────────────────────────
+        # The device never signals "done": a session ends when the upload
+        # gap exceeds session_gap_minutes (process_utterance), OR when the
+        # device keeps uploading but nothing changes — 5 minutes of
+        # consecutive silent chunks, or 5 minutes of an unchanged running
+        # transcript (transcription-live re-returns the full buffer per
+        # chunk, so "no new text despite uploads" is detectable here).
+        # Streaks run on DEVICE recording time, not wall clock, so a
+        # backlogged upload burst cannot false-trigger.
+        streak_limit = timedelta(minutes=settings.session_gap_minutes)
+        no_progress_reason = None
+        if not instant_stopped and isinstance(utterance_time, datetime):
+            if event.get("is_silent"):
+                if silent_since is None:
+                    silent_since = utterance_time
+                if utterance_time - silent_since >= streak_limit:
+                    no_progress_reason = "silence"
+            elif segments:
+                key = hashlib.md5(
+                    json.dumps([s.get("text") for s in segments]).encode()
+                ).hexdigest()
+                if key == last_key:
+                    if unchanged_since is None:
+                        unchanged_since = utterance_time
+                    if utterance_time - unchanged_since >= streak_limit:
+                        no_progress_reason = "unchanged_transcript"
+                else:
+                    last_key = key
+                    unchanged_since = None
+                silent_since = None
+
+        if no_progress_reason:
+            logger.warning(
+                "session_worker_no_progress_end",
+                session_id=session_id,
+                reason=no_progress_reason,
+                minutes=settings.session_gap_minutes,
+            )
+            done_event.set()
+            queue.task_done()
+            # Mirror the upload-gap path: drain pending items, close the WS,
+            # end the session, queue the finalize. Do NOT cancel this worker
+            # task from inside itself.
+            _drain_session_queue(session_id, cancel_worker=False)
+            await instant_close_session(session_id)
+            _session_high_water.pop(session_id, None)
+            await db.end_session(session_id)
+            try:
+                await _reprocess_session({"id": session_id})
+            except Exception:
+                logger.exception("session_queue_error", session_id=session_id)
+            break
+
         try:
             # Live path: one row per chunk as the audio manifest, with only
             # the newest row carrying the transcript JSON (transcription-live
@@ -352,11 +414,14 @@ def _submit_to_session_queue(
     return item, done_event
 
 
-def _drain_session_queue(session_id: int) -> None:
+def _drain_session_queue(session_id: int, cancel_worker: bool = True) -> None:
     """Drain and cancel all pending items in the session queue.
 
     Called synchronously from the worker loop when a session closes, so it runs
     in the worker loop's thread — cancel must work on the session worker task.
+    Pass ``cancel_worker=False`` when calling from INSIDE the session worker
+    itself (no-progress end): cancelling self mid-loop is both unnecessary and
+    disruptive.
     """
     queue = _session_queues.pop(session_id, None)
     worker = _session_workers.pop(session_id, None)
@@ -370,7 +435,7 @@ def _drain_session_queue(session_id: int) -> None:
             except asyncio.QueueEmpty:
                 break
 
-    if worker and not worker.done():
+    if worker and cancel_worker and not worker.done():
         worker.cancel()
 
     # Clean up any lingering item events for this session.
