@@ -498,11 +498,18 @@ async def get_speakers(user_id: int) -> list[dict]:
         return [dict(row) for row in rows]
 
 
-async def rename_speaker(user_id: int, speaker_id: int, new_name: str) -> bool:
+async def rename_speaker(
+    user_id: int, speaker_id: int, new_name: str
+) -> list[int] | None:
     """Server-domain half of a speaker rename (#162 ownership split).
 
     Rewrites display names across recordings, todos, and decisions. The
     speakers row rename itself is owned by the speaker-id service.
+
+    Returns the ids of recordings whose ``speaker_segments`` changed (they
+    need a Meilisearch re-upsert so indexed transcript text and
+    ``participants`` pick up the new name), or ``None`` when the speaker
+    does not exist.
     """
     async with pool.acquire() as conn, conn.transaction():
         row = await conn.fetchrow(
@@ -511,8 +518,18 @@ async def rename_speaker(user_id: int, speaker_id: int, new_name: str) -> bool:
             speaker_id,
         )
         if row is None:
-            return False
+            return None
         old_name = row["name"]
+        affected = await conn.fetch(
+            """
+            SELECT id FROM recordings
+            WHERE user_id = $1
+              AND speaker_segments::jsonb @>
+                  jsonb_build_array(jsonb_build_object('speaker', $2::text))
+            """,
+            user_id,
+            old_name,
+        )
         await conn.execute(
             """
                 UPDATE recordings SET
@@ -539,15 +556,22 @@ async def rename_speaker(user_id: int, speaker_id: int, new_name: str) -> bool:
             old_name,
             new_name,
         )
-        return True
+        return [row["id"] for row in affected]
 
 
-async def merge_speakers(user_id: int, source_id: int, target_id: int) -> bool:
+async def merge_speakers(
+    user_id: int, source_id: int, target_id: int
+) -> list[int] | None:
     """Server-domain half of a speaker merge (#162 ownership split).
 
     Rewrites recording display names, todos, and decisions from source to
     target. The VP centroid fold + source speaker deletion are owned by the
     speaker-id service.
+
+    Returns the ids of recordings whose ``speaker_segments`` changed (they
+    need a Meilisearch re-upsert so indexed transcript text and
+    ``participants`` pick up the target name), or ``None`` when either
+    speaker does not exist.
     """
     async with pool.acquire() as conn, conn.transaction():
         rows = await conn.fetch(
@@ -557,9 +581,19 @@ async def merge_speakers(user_id: int, source_id: int, target_id: int) -> bool:
         )
         by_id = {row["id"]: row["name"] for row in rows}
         if len(by_id) != 2:
-            return False
+            return None
         source_name = by_id[source_id]
         target_name = by_id[target_id]
+        affected = await conn.fetch(
+            """
+            SELECT id FROM recordings
+            WHERE user_id = $1
+              AND speaker_segments::jsonb @>
+                  jsonb_build_array(jsonb_build_object('speaker', $2::text))
+            """,
+            user_id,
+            source_name,
+        )
         await conn.execute(
             """
                 UPDATE recordings SET
@@ -587,14 +621,19 @@ async def merge_speakers(user_id: int, source_id: int, target_id: int) -> bool:
             source_id,
             target_id,
         )
-        return True
+        return [row["id"] for row in affected]
 
 
-async def delete_speaker(user_id: int, speaker_id: int) -> bool:
+async def delete_speaker(user_id: int, speaker_id: int) -> list[int] | None:
     """Server-domain half of a speaker delete (#162 ownership split).
 
     Recordings revert to raw labels for re-resolution; the VP row and speaker
     deletion are owned by the speaker-id service.
+
+    Returns the ids of recordings whose ``speaker_segments`` changed (they
+    need a Meilisearch re-upsert so indexed transcript text and
+    ``participants`` drop the removed name), or ``None`` when the speaker
+    does not exist.
     """
     async with pool.acquire() as conn, conn.transaction():
         row = await conn.fetchrow(
@@ -603,8 +642,18 @@ async def delete_speaker(user_id: int, speaker_id: int) -> bool:
             speaker_id,
         )
         if row is None:
-            return False
+            return None
         name = row["name"]
+        affected = await conn.fetch(
+            """
+            SELECT id FROM recordings
+            WHERE user_id = $1
+              AND speaker_segments::jsonb @>
+                  jsonb_build_array(jsonb_build_object('speaker', $2::text))
+            """,
+            user_id,
+            name,
+        )
         await conn.execute(
             """
                 UPDATE recordings SET
@@ -621,7 +670,7 @@ async def delete_speaker(user_id: int, speaker_id: int) -> bool:
             user_id,
             name,
         )
-        return True
+        return [row["id"] for row in affected]
 
 
 async def get_todos(user_id: int) -> list[dict]:

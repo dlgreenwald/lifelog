@@ -2,6 +2,7 @@ import httpx
 import structlog
 from fastapi import APIRouter, Depends, HTTPException
 
+from lifelog import ingest
 from lifelog.auth import validate_oidc_token
 from lifelog.database import (
     delete_speaker,
@@ -33,6 +34,26 @@ def _service_unavailable(exc: Exception) -> HTTPException:
     return HTTPException(status_code=502, detail="speaker-id service error")
 
 
+async def _reindex_affected(user_id: int, recording_ids: list[int], event: str) -> None:
+    """Re-upsert every recording the speaker mutation touched.
+
+    Rename/merge/delete rewrite ``speaker_segments`` before the service call
+    (and keep that rewrite even when the service call fails), so the index
+    must follow the domain truth, not the service outcome: the indexed
+    transcript text and ``participants`` would otherwise keep the old
+    speaker name. Runs before the service call for the same reason — a
+    retried rename no-ops in the domain and would skip the reindex
+    otherwise.
+    """
+    for recording_id in recording_ids:
+        await ingest.ingest_recording(user_id, recording_id)
+    if recording_ids:
+        logger.info(
+            event,
+            recordings_reindexed=len(recording_ids),
+        )
+
+
 @router.post("/rename")
 async def rename_speaker_route(
     body: SpeakerRename, user: dict = Depends(validate_oidc_token)
@@ -44,8 +65,10 @@ async def rename_speaker_route(
     are already applied; retrying with the same name converges (domain no-ops,
     service rename re-fires).
     """
-    if not await rename_speaker(user["id"], body.speaker_id, body.name):
+    affected = await rename_speaker(user["id"], body.speaker_id, body.name)
+    if affected is None:
         raise HTTPException(status_code=404, detail="Speaker not found")
+    await _reindex_affected(user["id"], affected, "speaker_renamed")
     try:
         renamed = await speaker_client.service_rename_speaker(
             user["id"], body.speaker_id, body.name
@@ -76,8 +99,10 @@ async def merge_speakers_route(
         )
     # Server domain half first: reassign todos/decisions refs so the service
     # can delete the source speaker without tripping its FKs.
-    if not await merge_speakers(user["id"], body.source_id, body.target_id):
+    affected = await merge_speakers(user["id"], body.source_id, body.target_id)
+    if affected is None:
         raise HTTPException(status_code=404, detail="Speaker not found")
+    await _reindex_affected(user["id"], affected, "speakers_merged")
     try:
         merged = await speaker_client.service_merge_speakers(
             user["id"], body.source_id, body.target_id
@@ -134,8 +159,10 @@ async def delete_speaker_route(
     """Delete an enrolled speaker; recordings revert to raw labels (domain first)."""
     # Server domain half first: revert recording labels (reads the speakers
     # name, which must exist before the service deletes the row).
-    if not await delete_speaker(user["id"], speaker_id):
+    affected = await delete_speaker(user["id"], speaker_id)
+    if affected is None:
         raise HTTPException(status_code=404, detail="Speaker not found")
+    await _reindex_affected(user["id"], affected, "speaker_deleted")
     try:
         deleted = await speaker_client.service_delete_speaker(user["id"], speaker_id)
     except httpx.HTTPStatusError as exc:

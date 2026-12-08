@@ -9,7 +9,7 @@ POST /api/v1/search/reindex  — trigger a full re-index for the authenticated u
 import re
 
 import structlog
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from lifelog import ingest
 from lifelog import search as search_module
@@ -28,7 +28,7 @@ router = APIRouter()
 
 @router.get("/search")
 async def search_route(
-    q: str = Query(..., min_length=1, max_length=500),
+    q: str = Query(default="", max_length=500),
     kind: str | None = None,
     status: str | None = None,
     speaker: str | None = None,
@@ -58,9 +58,19 @@ async def search_route(
     consisting entirely of stop words returns zero hits (`allStopWords` flag
     set) rather than dumping the corpus.
     """
-    if not search_module.content_terms(q):
-        # Every term is a stop word — an empty Meili query means "browse all",
-        # which is not a search result. Return nothing + flag for the UI.
+    # Filters count as part of the query: a filter-only search (no query
+    # text — the participant deep link) must run, so the stop-word
+    # short-circuit applies ONLY when nothing else narrows the result set.
+    # A truly empty query with no filters is meaningless — reject it (422).
+    # A typed query whose terms are ALL stop words still returns zero hits
+    # + the allStopWords flag rather than dumping the corpus.
+    has_filters = any((kind, status, speaker, date_from, date_to, participants))
+    if not q.strip() and not has_filters:
+        raise HTTPException(
+            status_code=422,
+            detail="Provide a search query or select at least one filter.",
+        )
+    if not search_module.content_terms(q) and not has_filters:
         return {
             "hits": [],
             "total": 0,

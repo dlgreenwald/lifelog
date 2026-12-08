@@ -497,7 +497,7 @@ def upsert_todo(
 
 def delete_conversation(user_id: int, conversation_id: int) -> None:
     """Remove all documents for one conversation (recording/session)."""
-    filter_expr = f"conversation_id = {conversation_id}"
+    filter_expr = f"user_id = {user_id} AND conversation_id = {conversation_id}"
     get_client().index(INDEX_NAME).delete_documents_by_filter(filter_expr)
 
 

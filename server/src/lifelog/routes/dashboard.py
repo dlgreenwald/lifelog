@@ -593,6 +593,10 @@ async def delete_recording_route(
     deleted = await delete_recording(user["id"], recording_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Recording not found")
+    # The recording's docs (transcript/summary/notes/todos/decisions) would
+    # otherwise linger as orphaned search hits (#issue: delete_conversation
+    # existed but was never wired to this route).
+    search_module.delete_conversation(user["id"], recording_id)
     return {"ok": True}
 
 
@@ -643,6 +647,10 @@ async def reidentify_speakers_route(
     recording["encryption_secret"] = user["encryption_secret"]
     recording["key_salt"] = user["key_salt"]
     await _reidentify_recording(user, recording)
+    # Re-identification rewrote the recording's speaker labels — the indexed
+    # transcript text and participants must follow or search keeps the old
+    # labels.
+    await ingest.ingest_recording(user["id"], recording_id)
     return {"ok": True}
 
 
