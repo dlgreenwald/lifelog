@@ -2,7 +2,6 @@
 
 import asyncio
 import base64
-import re
 import time
 from datetime import UTC, datetime, timedelta
 
@@ -980,7 +979,6 @@ def _split_reason_before_partition(
     return max(candidates, key=lambda s: float(s["at_seconds"])).get("reason")
 
 
-RAW_LABEL_RE = re.compile(r"^SPEAKER_\d+$")
 # Minimum audio duration for a segment to be eligible for centroid enrollment.
 # Segments shorter than this are skipped. Additionally, any segment flagged
 # with ``overlap_with`` (indicating time overlap with a different speaker)
@@ -1055,11 +1053,20 @@ async def _reidentify_recording(user: dict, recording: dict) -> bool:
         if not isinstance(item, dict):
             continue
         chunk_idx = int(item.get("chunk_idx", -1))
-        raw = item.get("speaker") or item.get("name") or "Unknown"
+        # Grouping key: the segment's ORIGINAL raw label when preserved
+        # (raw_speaker), else its current label. Re-identification RESETS the
+        # whole conversation to raw labels and re-resolves every group
+        # (maintainer directive 2026-12-08) — including named segments whose
+        # speaker was deleted or merged.
+        raw = (
+            item.get("raw_speaker")
+            or item.get("speaker")
+            or item.get("name")
+            or "Unknown"
+        )
         item["_chunk_idx"] = chunk_idx
         item["_raw_label"] = raw
-        if raw == "Unknown" or RAW_LABEL_RE.match(raw):
-            groups.setdefault((chunk_idx, raw), []).append(item)
+        groups.setdefault((chunk_idx, raw), []).append(item)
         items.append(item)
 
     def _decrypt_group(audio_items: list[dict], user: dict) -> list[bytes]:
