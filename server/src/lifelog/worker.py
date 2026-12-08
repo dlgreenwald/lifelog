@@ -1631,7 +1631,12 @@ async def _finalize_completed_sessions() -> None:
                         deleted_count=deleted,
                     )
 
-            all_recording_ids: list[int] = []
+            # Only non-junk partitions pay for speaker re-ID: a Stage-M,
+            # ambient-backstop, or media-rejected `not_meaningful` partition
+            # holds no user voice worth enrolling (ambient drift, podcast /
+            # audiobook hosts), so embedding it burns ECAPA CPU for nothing
+            # and risks enrolling non-user speakers into voiceprints.
+            reid_recording_ids: list[int] = []
             for part_idx, partition in enumerate(final_partitions):
                 persisted_part = _persist_partition_segments(partition, user)
                 named_part = _named_from_persisted(persisted_part)
@@ -1846,7 +1851,8 @@ async def _finalize_completed_sessions() -> None:
                         category=category,
                     )
 
-                all_recording_ids.append(recording_id)
+                if category != "not_meaningful":
+                    reid_recording_ids.append(recording_id)
 
             await db.mark_session_processed(session["id"])
             await _cleanup_raw_audio(session["id"])
@@ -1860,8 +1866,11 @@ async def _finalize_completed_sessions() -> None:
             # when this session enrolled a NEW voiceprint, match the STORED
             # per-recording embeddings against it — pure vector math, no
             # audio, no re-embedding.
+            # reid_recording_ids already excludes not_meaningful partitions:
+            # junk audio never reaches ECAPA and its hosts never become
+            # enrollable speakers.
             enrolled_speaker_ids: set[int] = set()
-            for rid in all_recording_ids:
+            for rid in reid_recording_ids:
                 recording = await db.get_recording(user["id"], rid)
                 if recording:
                     enrolled_speaker_ids |= await _reidentify_recording(user, recording)

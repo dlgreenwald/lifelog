@@ -773,6 +773,230 @@ class TestHourlyReprocessing:
         mock_db.mark_session_processed.assert_awaited_once_with(1)
 
     @pytest.mark.asyncio
+    async def test_finalize_skips_reid_for_not_meaningful_partition(self):
+        """A Stage-M-rejected junk partition never reaches speaker re-ID.
+
+        The re-ID selector only feeds non-`not_meaningful` recordings to
+        `_reidentify_recording`: junk audio must not burn ECAPA embedding
+        CPU, and podcast/audiobook hosts must not become enrollable
+        voiceprints.
+        """
+        from lifelog.worker import _finalize_completed_sessions
+
+        session = {"id": 1, "user_id": 2, "started_at": datetime(2025, 1, 1, 10)}
+        jobs = [
+            {
+                "id": 4,
+                "chunk_index": 0,
+                "window_start": datetime(2025, 1, 1, 10),
+                "window_end": datetime(2025, 1, 1, 10, 10),
+                "status": "done",
+                "job_type": "full",
+                "result": {
+                    "segments": [],
+                    "speaker_map": {},
+                    "speaker_segments": [
+                        {
+                            "speaker": "SPEAKER_00",
+                            "start": 0,
+                            "end": 1,
+                            "text": "hello",
+                            "audio": "YQ==",
+                        },
+                        {
+                            "speaker": "SPEAKER_01",
+                            "start": 1,
+                            "end": 2,
+                            "text": "world",
+                            "audio": "YQ==",
+                        },
+                    ],
+                },
+            }
+        ]
+        with (
+            patch("lifelog.worker.db") as mock_db,
+            patch("lifelog.ingest.db", mock_db),
+            patch("lifelog.ingest.ingest_recording", new_callable=AsyncMock),
+            patch(
+                "lifelog.worker.get_user_secret",
+                new_callable=AsyncMock,
+                return_value={"id": 2, "encryption_secret": "s", "key_salt": b"salt"},
+            ),
+            patch(
+                "lifelog.worker.audio_crypto.encrypt_audio", return_value="segment.enc"
+            ),
+            patch(
+                "lifelog.worker.classify_meaningfulness",
+                return_value={
+                    "exchanges": 0,
+                    "uptake_exchanges": 0,
+                    "new_information_bits": 0,
+                    "flow": None,
+                    "verdict": "not_meaningful",
+                    "reason": None,
+                    "speech_seconds": 1.0,
+                    "span_seconds": 600.0,
+                    "density": 0.002,
+                    "gates": ["total_speech_under_10s"],
+                    "meaningful": False,
+                },
+            ),
+            patch("lifelog.worker.summarize_partition", new_callable=AsyncMock),
+            patch("lifelog.worker.detect_splits", return_value={"topic_splits": []}),
+            patch(
+                "lifelog.worker.classify_media_dialogue",
+                side_effect=lambda segments, llm_context="": {
+                    "window_labels": [],
+                    "runs": [],
+                    "seams": [],
+                    "media_runs": [],
+                    "dialogue_segments": list(segments),
+                    "media_segments": [],
+                },
+            ),
+            patch(
+                "lifelog.worker._reidentify_recording", new_callable=AsyncMock
+            ) as mock_reid,
+            patch("lifelog.worker._cleanup_raw_audio", new_callable=AsyncMock),
+            patch("lifelog.worker._daily_reprocess_user", new_callable=AsyncMock),
+        ):
+            mock_db.get_sessions_for_finalization = AsyncMock(return_value=[session])
+            mock_db.get_transcription_jobs = AsyncMock(return_value=jobs)
+            mock_db.get_recording_audio_filenames = AsyncMock(return_value=["full.enc"])
+            mock_db.get_recording = AsyncMock(return_value={"id": 99})
+            mock_db.save_session_recording = AsyncMock(return_value=99)
+            mock_db.update_session_utterances_transcript_by_session = AsyncMock()
+            mock_db.delete_stale_partition_recordings = AsyncMock(return_value=0)
+            mock_db.mark_session_processed = AsyncMock()
+            mock_db.get_unknown_speakers = AsyncMock(return_value=[])
+            mock_db.get_user_settings = AsyncMock(
+                return_value={"language": "auto", "llm_context": ""}
+            )
+            mock_db.check_and_end_inactive_session = AsyncMock(return_value=False)
+            await _finalize_completed_sessions()
+
+        # Junk partition: saved as not_meaningful but re-ID never fires.
+        saved_category = mock_db.save_session_recording.call_args.kwargs["category"]
+        assert saved_category == "not_meaningful"
+        mock_reid.assert_not_awaited()
+        mock_db.get_recording.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_finalize_reids_meaningful_partition(self):
+        """The sibling path: a meaningful partition IS re-identified."""
+        from lifelog.worker import _finalize_completed_sessions
+
+        session = {"id": 1, "user_id": 2, "started_at": datetime(2025, 1, 1, 10)}
+        jobs = [
+            {
+                "id": 4,
+                "chunk_index": 0,
+                "window_start": datetime(2025, 1, 1, 10),
+                "window_end": datetime(2025, 1, 1, 10, 10),
+                "status": "done",
+                "job_type": "full",
+                "result": {
+                    "segments": [],
+                    "speaker_map": {},
+                    "speaker_segments": [
+                        {
+                            "speaker": "SPEAKER_00",
+                            "start": 0,
+                            "end": 1,
+                            "text": "hello",
+                            "audio": "YQ==",
+                        },
+                        {
+                            "speaker": "SPEAKER_01",
+                            "start": 1,
+                            "end": 2,
+                            "text": "world",
+                            "audio": "YQ==",
+                        },
+                    ],
+                },
+            }
+        ]
+        user = {"id": 2, "encryption_secret": "s", "key_salt": b"salt"}
+        with (
+            patch("lifelog.worker.db") as mock_db,
+            patch("lifelog.ingest.db", mock_db),
+            patch("lifelog.ingest.ingest_recording", new_callable=AsyncMock),
+            patch(
+                "lifelog.worker.get_user_secret",
+                new_callable=AsyncMock,
+                return_value=user,
+            ),
+            patch(
+                "lifelog.worker.audio_crypto.encrypt_audio", return_value="segment.enc"
+            ),
+            patch(
+                "lifelog.worker.classify_meaningfulness",
+                return_value={
+                    "exchanges": 2,
+                    "uptake_exchanges": 2,
+                    "new_information_bits": 2,
+                    "flow": "responsive",
+                    "verdict": "meaningful",
+                    "reason": None,
+                    "speech_seconds": 2.0,
+                    "span_seconds": 2.0,
+                    "density": 1.0,
+                    "gates": [],
+                    "meaningful": True,
+                },
+            ),
+            patch(
+                "lifelog.worker.summarize_partition",
+                return_value={
+                    "category": "personal",
+                    "title": "Test session",
+                    "summary": "s",
+                    "long_summary": "",
+                    "decisions": [],
+                    "todos": [],
+                    "calendar": [],
+                    "notes": [],
+                },
+            ),
+            patch("lifelog.worker.detect_splits", return_value={"topic_splits": []}),
+            patch(
+                "lifelog.worker.classify_media_dialogue",
+                side_effect=lambda segments, llm_context="": {
+                    "window_labels": [],
+                    "runs": [],
+                    "seams": [],
+                    "media_runs": [],
+                    "dialogue_segments": list(segments),
+                    "media_segments": [],
+                },
+            ),
+            patch(
+                "lifelog.worker._reidentify_recording", new_callable=AsyncMock
+            ) as mock_reid,
+            patch("lifelog.worker._cleanup_raw_audio", new_callable=AsyncMock),
+            patch("lifelog.worker._daily_reprocess_user", new_callable=AsyncMock),
+        ):
+            mock_reid.return_value = set()
+            mock_db.get_sessions_for_finalization = AsyncMock(return_value=[session])
+            mock_db.get_transcription_jobs = AsyncMock(return_value=jobs)
+            mock_db.get_recording_audio_filenames = AsyncMock(return_value=["full.enc"])
+            mock_db.get_recording = AsyncMock(return_value={"id": 99})
+            mock_db.save_session_recording = AsyncMock(return_value=99)
+            mock_db.update_session_utterances_transcript_by_session = AsyncMock()
+            mock_db.delete_stale_partition_recordings = AsyncMock(return_value=0)
+            mock_db.mark_session_processed = AsyncMock()
+            mock_db.get_unknown_speakers = AsyncMock(return_value=[])
+            mock_db.get_user_settings = AsyncMock(
+                return_value={"language": "auto", "llm_context": ""}
+            )
+            mock_db.check_and_end_inactive_session = AsyncMock(return_value=False)
+            await _finalize_completed_sessions()
+
+        mock_reid.assert_awaited_once_with(user, {"id": 99})
+
+    @pytest.mark.asyncio
     async def test_finalize_with_topic_splits_deletes_old_recordings(self):
         """When topic splits are detected, old session recordings are deleted first."""
         from lifelog.worker import _finalize_completed_sessions
