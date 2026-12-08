@@ -1,10 +1,14 @@
 import hashlib
 import time
 from datetime import UTC, datetime
+from io import BytesIO
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import pillow_heif
 import structlog
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
+from PIL import Image, UnidentifiedImageError
 
 from lifelog.auth import validate_oidc_token
 from lifelog.crypto import photo_crypto
@@ -12,6 +16,7 @@ from lifelog.database import (
     get_photo,
     get_photo_by_hash,
     get_photos_in_range,
+    get_user_settings,
     save_photo,
 )
 from lifelog.routes.upload import validate_upload_auth
@@ -29,6 +34,20 @@ FUTURE_TOLERANCE_SECONDS = 300
 # Private browser caching only — shared/proxy caches must not store (per-user
 # encrypted content behind Authorization headers).
 PHOTO_CACHE_CONTROL = "private, max-age=86400"
+
+# HEIC is transcoded to JPEG at ingest so browsers can render it.
+JPEG_TRANSCODE_QUALITY = 85
+
+# EXIF capture time: DateTimeOriginal (36867, in the Exif IFD), falling back
+# to DateTime (306, base IFD).  Format is the EXIF "TIFF" timestamp.
+EXIF_IFD_POINTER = 0x8769
+EXIF_TAG_DATETIME_ORIGINAL = 36867
+EXIF_TAG_DATETIME = 306
+EXIF_TIME_FORMAT = "%Y:%m:%d %H:%M:%S"
+
+DEFAULT_TIMEZONE = "America/New_York"
+
+pillow_heif.register_heif_opener()
 
 
 def _current_epoch() -> int:
@@ -69,6 +88,68 @@ def _validate_captured_at(captured_at: int) -> datetime:
     return _epoch_to_naive_utc(captured_at)
 
 
+def _user_timezone(name: str | None) -> ZoneInfo:
+    """Resolve the user's timezone, falling back to the default on bad values."""
+    try:
+        return ZoneInfo(name or DEFAULT_TIMEZONE)
+    except (ZoneInfoNotFoundError, ValueError, KeyError):
+        return ZoneInfo(DEFAULT_TIMEZONE)
+
+
+def _exif_capture_epoch(data: bytes, tz: ZoneInfo) -> int | None:
+    """Extract the EXIF capture time as epoch seconds, or None.
+
+    Prefers DateTimeOriginal (36867), falls back to DateTime (306).  EXIF
+    times are naive device-local, so they are interpreted in the user's
+    timezone.  Unreadable images or unparseable timestamps yield None.
+    """
+    try:
+        exif = Image.open(BytesIO(data)).getexif()
+    except (UnidentifiedImageError, OSError, ValueError):
+        return None
+    raw = exif.get_ifd(EXIF_IFD_POINTER).get(EXIF_TAG_DATETIME_ORIGINAL) or exif.get(
+        EXIF_TAG_DATETIME
+    )
+    if raw is None:
+        return None
+    if isinstance(raw, bytes):
+        raw = raw.decode("ascii", "ignore")
+    try:
+        naive = datetime.strptime(raw.strip(), EXIF_TIME_FORMAT).replace(tzinfo=tz)
+    except ValueError:
+        return None
+    return int(naive.timestamp())
+
+
+async def _resolve_captured_at(
+    captured_at: int | None, data: bytes, user_id: int
+) -> datetime:
+    """Resolve capture time: EXIF (user-timezone aware) → client value → 422."""
+    settings = await get_user_settings(user_id)
+    tz = _user_timezone(settings.get("timezone"))
+    exif_epoch = _exif_capture_epoch(data, tz)
+    if exif_epoch is not None:
+        return _validate_captured_at(exif_epoch)
+    if captured_at is not None:
+        return _validate_captured_at(captured_at)
+    raise HTTPException(status_code=422, detail="captured_at required")
+
+
+def _transcode_heic(data: bytes) -> bytes:
+    """Decode a HEIC image and re-encode it as JPEG so browsers can render it."""
+    try:
+        with Image.open(BytesIO(data)) as img:
+            if img.mode != "RGB":
+                img = img.convert("RGB")
+            out = BytesIO()
+            img.save(out, format="JPEG", quality=JPEG_TRANSCODE_QUALITY)
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        raise HTTPException(
+            status_code=422, detail="Unable to decode HEIC image"
+        ) from exc
+    return out.getvalue()
+
+
 def _etag_matches(header_value: str | None, etag: str) -> bool:
     """RFC 7232 If-None-Match comparison against a strong ETag."""
     if not header_value:
@@ -83,7 +164,7 @@ def _etag_matches(header_value: str | None, etag: str) -> bool:
 @router.post("/photos")
 async def upload_photo(
     file: UploadFile,
-    captured_at: int = Form(...),
+    captured_at: int | None = Form(None),
     user: dict = Depends(validate_upload_auth),
 ):
     """Accept an image captured by the device (or a phone client).
@@ -91,6 +172,10 @@ async def upload_photo(
     Photos are stored encrypted, deduplicated on content hash, and are
     associated with recordings at read time by ``captured_at`` falling
     inside a recording's time window — no worker involvement.
+
+    ``captured_at`` is optional when the image carries an EXIF capture time;
+    EXIF times are naive device-local and are interpreted in the user's
+    timezone.  HEIC uploads are transcoded to JPEG before storage.
     """
     data = await file.read()
     if len(data) > MAX_PHOTO_SIZE:
@@ -100,16 +185,16 @@ async def upload_photo(
     if content_type is None:
         raise HTTPException(status_code=415, detail="Unsupported image format")
 
-    captured = _validate_captured_at(captured_at)
-    sha256_hex = hashlib.sha256(data).hexdigest()
     user_id = user["id"]
+    captured = await _resolve_captured_at(captured_at, data, user_id)
+    sha256_hex = hashlib.sha256(data).hexdigest()
 
     logger.info(
         "photo_upload",
         user_id=user_id,
         size_bytes=len(data),
         content_type=content_type,
-        captured_at=captured_at,
+        captured_at=captured.isoformat(),
     )
 
     # Skip the encrypt/file write when this exact photo already exists
@@ -120,6 +205,10 @@ async def upload_photo(
             "photo_id": existing["id"],
             "duplicate": True,
         }
+
+    if content_type == "image/heic":
+        data = _transcode_heic(data)
+        content_type = "image/jpeg"
 
     filename = photo_crypto.encrypt_photo(
         data, user["encryption_secret"], bytes(user["key_salt"])
