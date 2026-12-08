@@ -511,7 +511,29 @@ def _daily_chunks(transcripts: str) -> list[str]:
     return chunks
 
 
-def _summarize_day_once(transcripts: str, llm_context: str = "") -> dict:
+SECTION_MAP_PROMPT = """\
+You are a life journal assistant. Below are transcripts of {section} \
+conversations from part of a single day.
+
+Summarize what was discussed and any outcomes or decisions. Be specific \
+about topics, people, plans, and results. Do not drop content that is \
+present. If there is genuinely no real content, output exactly: \
+No {{section}} conversations recorded today.
+
+Format your response as valid JSON with this exact key: summary
+
+---
+USER CONTEXT:
+{llm_context}
+
+---
+TRANSCRIPTS:
+{transcripts}"""
+
+
+def _summarize_day_once(
+    transcripts: str, llm_context: str = "", section: str | None = None
+) -> dict:
     start = time.monotonic()
     logger.info(
         "Generating daily summary (%d chars) with model %s",
@@ -519,18 +541,39 @@ def _summarize_day_once(transcripts: str, llm_context: str = "") -> dict:
         settings.openai_model,
     )
 
+    if section is not None:
+        # Single-category bucket (worker two-pass): the two-section prompt
+        # lets the model claim the bucket's own section is empty — observed
+        # with a personal-only bucket answering {"Personal": "No personal
+        # conversations"} for 144 real lines (2026-12-08). A single-section
+        # prompt anchors it to the content that is actually there.
+        prompt = SECTION_MAP_PROMPT
+        content_key = "summary"
+        fmt = {
+            "section": section,
+            "llm_context": llm_context,
+            "transcripts": transcripts,
+        }
+    else:
+        prompt = DAILY_PROMPT
+        content_key = "daily_summary"
+        fmt = {"transcripts": transcripts, "llm_context": llm_context}
+
     response = client.chat.completions.create(
         model=settings.openai_model,
         messages=[
             {
                 "role": "system",
-                "content": "You are a life journal assistant that summarizes a day's conversations into Work and Personal categories.",
+                "content": (
+                    "You are a life journal assistant that summarizes a day's "
+                    "conversations into Work and Personal categories."
+                    if section is None
+                    else "You are a life journal assistant summarizing a day's conversations."
+                ),
             },
             {
                 "role": "user",
-                "content": DAILY_PROMPT.format(
-                    transcripts=transcripts, llm_context=llm_context
-                ),
+                "content": prompt.format(**fmt),
             },
         ],
         response_format={"type": "json_object"},
@@ -539,7 +582,7 @@ def _summarize_day_once(transcripts: str, llm_context: str = "") -> dict:
     result = json.loads(response.choices[0].message.content)
     duration = time.monotonic() - start
 
-    summary = result.get("daily_summary", "")
+    summary = result.get(content_key, "")
     logger.info("Daily summary complete in %.2fs: %d chars", duration, len(summary))
 
     return {"daily_summary": summary}
@@ -558,33 +601,286 @@ def _daily_digest_text(value) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def summarize_day(transcripts: str, llm_context: str = "") -> dict:
+SECTION_REDUCE_PROMPT = """\
+You are merging day-part notes into one {section} summary for a daily journal.
+
+Below are notes extracted from parts of the day. Merge them into a detailed \
+summary — several sentences to a few short paragraphs — of what was discussed \
+and any outcomes or decisions. Be specific: name topics, projects, people, \
+plans, and results as they appear in the notes; do not drop or blend away \
+topics. Write in the same language as the notes. If the notes contain no \
+real content, output exactly: No {{section}} conversations recorded today.
+
+Format your response as valid JSON with this exact key: summary
+
+---
+USER CONTEXT:
+{llm_context}
+
+---
+{section} NOTES:
+{notes}"""
+
+
+SHORT_DAILY_PROMPT = """\
+You are a life journal assistant. Below are the Work and Personal summaries \
+for a single day.
+
+Write a short overview of the topics covered today: 1-3 sentences, at most \
+about 200 words. Briefly name the main topics and activities from BOTH \
+sections. Do not invent topics that are not mentioned; do not editorialize. \
+Write in the same language as the summaries.
+
+Format your response as valid JSON with this exact key: summary
+
+---
+USER CONTEXT:
+{llm_context}
+
+---
+DAILY SUMMARY:
+{sections}"""
+
+
+_SHORT_SKIP_RE = re.compile(
+    r"summary skipped|\[(?:brief|insert|todo|placeholder)", re.IGNORECASE
+)
+
+
+def summarize_day_short(sections: dict[str, str], llm_context: str = "") -> str:
+    """Write the 1-3 sentence topic overview shown in the day-heading tooltip.
+
+    Returns "" when both sections are placeholders/empty/skip-notices (no
+    summarizable content) or when the model's output is itself degenerate —
+    callers then fall back to collapsing the long summary. Skip notices must
+    not reach the model: feeding "Personal summary skipped — oversized
+    transcript." produced bracketed template text (2026-12-08)."""
+    content = {
+        k: v
+        for k, v in sections.items()
+        if v.strip() and not _degenerate_summary(v) and not _SHORT_SKIP_RE.search(v)
+    }
+    if not content:
+        return ""
+    response = client.chat.completions.create(
+        model=settings.openai_model,
+        messages=[
+            {
+                "role": "system",
+                "content": "You are a life journal assistant writing a one-liner topic overview for a day.",
+            },
+            {
+                "role": "user",
+                "content": SHORT_DAILY_PROMPT.format(
+                    sections=json.dumps(content, ensure_ascii=False),
+                    llm_context=llm_context,
+                ),
+            },
+        ],
+        response_format={"type": "json_object"},
+    )
+    result = json.loads(response.choices[0].message.content)
+    short = _coerce_summary_text(result.get("summary", ""))
+    if _degenerate_summary(short):
+        return ""
+    return short
+
+
+# Placeholder "no content" sentences come in wording variants ("No work
+# conversations recorded today.", "No specific work-related conversations
+# were recorded today.", …) — short sentences starting with "No" and
+# mentioning conversations, regardless of exact phrasing.
+_NO_CONTENT_RE = re.compile(r"^no\b.{0,60}\bconversations?\b", re.IGNORECASE)
+_NO_CONTENT_MAX_CHARS = 120
+
+
+def _parse_section_digests(digests: list[str]) -> dict[str, list[str]]:
+    """Split serialized per-chunk digests into per-section note lists.
+
+    Each digest is the serialized ``daily_summary`` of one chunk — a JSON
+    object with Work/Personal keys (or rarely a bare string). Grouping notes
+    per section before the reduce call is deterministic: a single free-text
+    reduce over mixed parts demonstrably drops whole sections (observed
+    2026-12-08: a day of personal conversations reduced to "No personal
+    conversations recorded today.").
+    """
+    notes: dict[str, list[str]] = {"Work": [], "Personal": []}
+    for digest in digests:
+        try:
+            parsed = json.loads(digest)
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if not isinstance(parsed, dict):
+            continue
+        for key, value in parsed.items():
+            section = next(
+                (s for s in notes if s.lower() == str(key).strip().lower()), None
+            )
+            if section is None or not isinstance(value, str):
+                continue
+            value = value.strip()
+            if not value:
+                continue
+            if _NO_CONTENT_RE.match(value) and len(value) <= _NO_CONTENT_MAX_CHARS:
+                continue
+            notes[section].append(value)
+    return notes
+
+
+def _coerce_summary_text(value) -> str:
+    """Flatten an LLM summary value to displayable prose.
+
+    The model sometimes nests the summary: {"summary": {"notes": [...]}},
+    or returns lists/dicts of strings. Join them into readable text rather
+    than leaking raw JSON into the daily summary."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, list):
+        return " ".join(t for t in (_coerce_summary_text(v) for v in value) if t)
+    if isinstance(value, dict):
+        for key in ("summary", "text", "notes", "content"):
+            if key in value:
+                coerced = _coerce_summary_text(value[key])
+                if coerced:
+                    return coerced
+        return " ".join(
+            t for t in (_coerce_summary_text(v) for v in value.values()) if t
+        )
+    return str(value)
+
+
+def _summarize_section_once(
+    section: str, notes: list[str], llm_context: str = ""
+) -> str:
+    """Merge one section's day-part notes into a single summary paragraph."""
+    response = client.chat.completions.create(
+        model=settings.openai_model,
+        messages=[
+            {
+                "role": "system",
+                "content": (
+                    "You are a life journal assistant merging day-part notes "
+                    f"into one {section} summary."
+                ),
+            },
+            {
+                "role": "user",
+                "content": SECTION_REDUCE_PROMPT.format(
+                    section=section,
+                    notes="\n\n".join(notes),
+                    llm_context=llm_context,
+                ),
+            },
+        ],
+        response_format={"type": "json_object"},
+    )
+    result = json.loads(response.choices[0].message.content)
+    return _coerce_summary_text(result.get("summary", ""))
+
+
+_DEGENERATE_SUMMARY_RE = re.compile(
+    r"^(no\b[\s\w-]{0,30}(conversations?|summary|content|notes?|details?)\b|nothing\b)",
+    re.IGNORECASE,
+)
+
+
+def _degenerate_summary(text: str) -> bool:
+    """A section merge that came back as a near-placeholder despite real
+    notes being available ("No conversations", "No summary", empty) — treat
+    as a failed reduce and fail open to the notes themselves. Length alone
+    is NOT a signal: terse-but-real merges exist."""
+    stripped = (text or "").strip()
+    if not stripped:
+        return True
+    return bool(_DEGENERATE_SUMMARY_RE.match(stripped))
+
+
+def summarize_day(
+    transcripts: str, llm_context: str = "", section_hint: str | None = None
+) -> dict:
     """Summarize a day's transcripts into Work/Personal sections.
 
     Inputs larger than the model's context window are summarized per chunk
-    (map) and the per-part digests are combined (reduce) so a busy day can
-    never silently overflow into an empty summary.
+    (map) and the per-part digests are grouped by section and reduced with
+    one focused call per section, so a busy day can never silently overflow
+    into an empty summary and no section's content can be dropped by a
+    mixed reduce.
+
+    ``section_hint`` (``"work"``/``"personal"``) marks a single-category
+    bucket (the worker's two-pass daily): when map digests don't parse into
+    per-section notes, all usable digests are attributed to that section
+    instead of writing a misleading placeholder, and a degenerate reduce
+    ("No conversations") falls back to the notes verbatim.
     """
     chunks = _daily_chunks(transcripts)
-    if len(chunks) == 1:
+    if len(chunks) == 1 and not section_hint:
         out = _summarize_day_once(transcripts, llm_context)
         return _guard_daily_language(out, transcripts, llm_context)
+    if len(chunks) == 1 and section_hint:
+        # A single-category bucket still goes through the chunked path:
+        # a one-shot call over the whole bucket has produced degenerate
+        # output ("No conversations" for 30k chars of notes — observed
+        # 2026-12-08), and only the hinted map→hinted reduce path has the
+        # degenerate-output fallbacks. Two half-chunks force it.
+        lines = transcripts.split("\n")
+        mid = len(lines) // 2
+        chunks = ["\n".join(lines[:mid]), "\n".join(lines[mid:])]
 
     digests = []
     for i, chunk in enumerate(chunks, start=1):
         logger.info("Daily summary chunk %d/%d (%d chars)", i, len(chunks), len(chunk))
-        out = _summarize_day_once(chunk, llm_context)
+        out = _summarize_day_once(
+            chunk,
+            llm_context,
+            section={"work": "Work", "personal": "Personal"}.get(section_hint)
+            if section_hint
+            else None,
+        )
         digest = _daily_digest_text(out.get("daily_summary"))
-        if digest:
-            digests.append(f"Part {i}:\n{digest[:_DAILY_DIGEST_CHAR_CAP]}")
+        if digest and digest.strip() not in ("", "{}"):
+            digests.append(digest[:_DAILY_DIGEST_CHAR_CAP])
     if not digests:
         return {"daily_summary": ""}
 
-    combined = "\n\n".join(digests)
-    final = _summarize_day_once(combined, llm_context)
-    if not _daily_digest_text(final.get("daily_summary")):
-        final = {"daily_summary": combined}
-    return _guard_daily_language(final, transcripts, llm_context)
+    section_notes = _parse_section_digests(digests)
+    if section_hint and not any(section_notes.values()):
+        hint_section = {"work": "Work", "personal": "Personal"}.get(
+            section_hint.lower()
+        )
+        if hint_section:
+            section_notes[hint_section] = [
+                d for d in digests if not _degenerate_summary(d)
+            ]
+    result_sections: dict[str, str] = {}
+    for section in ("Work", "Personal"):
+        parts = section_notes[section]
+        if not parts:
+            result_sections[section] = f"No {section} conversations recorded today."
+            continue
+        try:
+            merged = _summarize_section_once(section, parts, llm_context)
+        except Exception:
+            logger.exception("daily_summary_section_reduce_failed section=%s", section)
+            # Fail open: concatenate the notes rather than dropping the section.
+            merged = " ".join(parts)
+        if _degenerate_summary(merged):
+            # Reduce degenerated ("No conversations") despite real notes —
+            # the notes themselves are the honest fallback.
+            logger.warning(
+                "daily_summary_section_reduce_degenerate section=%s output=%r",
+                section,
+                merged[:60],
+            )
+            merged = " ".join(parts)
+        result_sections[section] = (
+            merged or f"No {section} conversations recorded today."
+        )
+
+    return _guard_daily_language(
+        {"daily_summary": result_sections}, transcripts, llm_context
+    )
 
 
 def _guard_daily_language(result: dict, transcripts: str, llm_context: str) -> dict:

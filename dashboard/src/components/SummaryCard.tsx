@@ -18,7 +18,7 @@ interface SummaryCardProps {
  * Render [[hilite]]...[[/hilite]] markers inside a string as <mark> elements.
  * Used for Meilisearch search highlighting within markdown content.
  */
-function renderFormatted(text: string): React.ReactNode {
+export function renderFormatted(text: string): React.ReactNode {
   if (!text) return text;
   const parts = text.split(/(\[\[hilite\]\]|\[\[\/hilite\]\])/);
   if (parts.length === 1) return text;
@@ -39,7 +39,7 @@ function renderFormatted(text: string): React.ReactNode {
  * Walk React children and apply renderFormatted to any text nodes that contain [[hilite]].
  * This handles the case where the markdown paragraph itself contains the markers.
  */
-function walkAndFormat(node: React.ReactNode): React.ReactNode {
+export function walkAndFormat(node: React.ReactNode): React.ReactNode {
   if (typeof node === "string") {
     return renderFormatted(node);
   }
@@ -60,7 +60,7 @@ function walkAndFormat(node: React.ReactNode): React.ReactNode {
  * - Inserts a blank line before standalone list items so react-markdown (which
  *   requires blank lines between block elements) can parse them as a proper list.
  */
-function preprocessMarkdown(text: string): string {
+export function preprocessMarkdown(text: string): string {
   return text.replace(/(?!\n)\n(- |\* )/g, "\n\n$1");
 }
 

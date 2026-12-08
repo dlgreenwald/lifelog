@@ -498,7 +498,11 @@ def upsert_todo(
 def delete_conversation(user_id: int, conversation_id: int) -> None:
     """Remove all documents for one conversation (recording/session)."""
     filter_expr = f"user_id = {user_id} AND conversation_id = {conversation_id}"
-    get_client().index(INDEX_NAME).delete_documents_by_filter(filter_expr)
+    # meilisearch client >=0.31: filter-based deletion moved to
+    # delete_documents(filter=...); delete_documents_by_filter no longer
+    # exists (and was silently broken in the deployed stack — caught when
+    # the bulk reprocess cleanup ran, 2026-12-08).
+    get_client().index(INDEX_NAME).delete_documents(filter=filter_expr)
 
 
 def delete_document(doc_id: str) -> None:

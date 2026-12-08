@@ -182,6 +182,8 @@ export const api = {
       body: JSON.stringify({ summary }),
     }),
   getDailySummary: (date: string) => fetchApi(`/dashboard/daily-summary/${date}`),
+  regenerateDailySummary: (date: string) =>
+    fetchApi(`/dashboard/daily-summary/${date}/regenerate`, { method: 'POST' }),
   getActiveRecording: () => fetchApi('/dashboard/active-recording'),
   endSession: (sessionId: number) =>
     fetchApi(`/dashboard/sessions/${sessionId}/end`, { method: 'POST' }),

@@ -10,6 +10,23 @@ from lifelog.auth import validate_oidc_token
 from lifelog.routes.dashboard import router
 
 
+class MockPoolConnection:
+    def __init__(self, conn):
+        self._conn = conn
+
+    async def __aenter__(self):
+        return self._conn
+
+    async def __aexit__(self, *args):
+        return False
+
+
+def _make_mock_pool(mock_conn):
+    pool = MagicMock()
+    pool.acquire.return_value = MockPoolConnection(mock_conn)
+    return pool
+
+
 def _app_with_mocks(oidc_user=None, db_fn=None, db_mock=None):
     """Build a test app with dependency overrides."""
     app = FastAPI()
@@ -785,3 +802,126 @@ def test_resolve_transcript_speaker_labels_unresolved_left_alone():
     seg = rec["transcript"]["segments"][0]
     assert seg["speaker"] == "SPEAKER_02"
     assert "raw_speaker" not in seg
+
+
+@pytest.mark.asyncio
+async def test_mark_daily_date_dirty_accepts_iso_string():
+    """The manual regeneration endpoint passes an ISO string; a string left
+    un-normalized loops forever in the batch (_daily_reprocess_user combines
+    it with datetime)."""
+    from datetime import date as _date
+
+    from lifelog import worker
+
+    worker._dirty_daily_dates.clear()
+    try:
+        worker.mark_daily_date_dirty(1, "2026-12-07")
+        assert (1, _date(2026, 12, 7)) in worker._dirty_daily_dates
+    finally:
+        worker._dirty_daily_dates.clear()
+
+
+@pytest.mark.asyncio
+async def test_daily_reprocess_two_pass_per_category():
+    """Two-pass daily summary built from the DASHBOARD-VISIBLE recordings
+    (get_recordings_by_date — junk excluded by that query's construction):
+    each summarize_day call sees ONLY its category's transcripts, and an
+    empty category writes its placeholder WITHOUT an LLM call."""
+    from datetime import datetime as _dt
+
+    from lifelog import worker
+
+    recordings = [
+        {
+            "id": 11,
+            "category": "work",
+            "title": "Work talk",
+            "speaker_segments": [
+                {
+                    "speaker": "Alice",
+                    "start": 0,
+                    "end": 5,
+                    "text": "quarterly roadmap talk",
+                }
+            ],
+        },
+        {
+            "id": 12,
+            "category": "personal",
+            "title": "Home talk",
+            "speaker_segments": [
+                {"speaker": "Bob", "start": 0, "end": 5, "text": "family dinner plans"}
+            ],
+        },
+    ]
+
+    seen_inputs = []
+
+    def fake_summarize_day(transcripts, llm_context="", section_hint=None):
+        seen_inputs.append((section_hint, transcripts))
+        summary = (
+            {
+                "Work": "work summary",
+                "Personal": "No personal conversations recorded today.",
+            }
+            if section_hint == "work"
+            else {
+                "Work": "No work conversations recorded today.",
+                "Personal": "personal summary",
+            }
+        )
+        return {"daily_summary": summary}
+
+    async def fake_save(user_id, target_date, summary):
+        fake_save.saved = summary
+
+    fake_save.saved = None
+
+    mock_conn = AsyncMock()
+    pool = _make_mock_pool(mock_conn)
+
+    with (
+        patch("lifelog.database.pool", pool),
+        patch.object(
+            worker.db,
+            "get_user_timezone",
+            new_callable=AsyncMock,
+            return_value="America/New_York",
+        ),
+        patch.object(
+            worker.db,
+            "get_recordings_by_date",
+            new_callable=AsyncMock,
+            return_value=recordings,
+        ),
+        patch.object(
+            worker.db,
+            "save_daily_summary",
+            new_callable=AsyncMock,
+            side_effect=fake_save,
+        ),
+        patch(
+            "lifelog.pipeline.llm.summarize_day",
+            side_effect=fake_summarize_day,
+        ),
+        patch(
+            "lifelog.worker.summarize_day_short",
+            return_value="Work roadmap talk and family dinner plans filled the day.",
+        ),
+    ):
+        await worker._daily_reprocess_user(1, _dt(2026, 12, 7).date())
+
+    # One pass per category, each seeing ONLY its own recording's transcript.
+    assert len(seen_inputs) == 2
+    by_hint = dict(seen_inputs)
+    assert "quarterly roadmap talk" in by_hint["work"]
+    assert "family dinner plans" not in by_hint["work"]
+    assert "family dinner plans" in by_hint["personal"]
+    assert "quarterly roadmap talk" not in by_hint["personal"]
+    assert fake_save.saved == {
+        "daily_summary": {
+            "Work": "work summary",
+            "Personal": "personal summary",
+        },
+        "short_summary": "Work roadmap talk and family dinner plans filled the day.",
+    }

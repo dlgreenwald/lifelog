@@ -1706,28 +1706,13 @@ class TestHourlyReprocessing:
 
 class TestDailyReprocessing:
     @pytest.mark.asyncio
-    async def test_daily_reprocess_generates_summary(self, mock_conn):
-        """Daily reprocess collects transcripts and generates a daily summary."""
+    async def test_daily_reprocess_no_visible_recordings_writes_nothing(
+        self, mock_conn
+    ):
+        """Two-pass summary: a day with no dashboard-visible recordings
+        (get_recordings_by_date is the input — junk is excluded by that
+        query's construction) writes no summary."""
         from lifelog.worker import _daily_reprocess_user
-
-        now = datetime.now(UTC)
-        sessions = [
-            {
-                "id": 1,
-                "user_id": 1,
-                "started_at": now - timedelta(hours=3),
-                "ended_at": now - timedelta(hours=2),
-            },
-        ]
-
-        utterances = [
-            {
-                "utterance_id": 1,
-                "transcript": {
-                    "segments": [{"speaker": "SPEAKER_00", "text": "hello"}]
-                },
-            },
-        ]
 
         with (
             patch("lifelog.worker.db") as mock_db,
@@ -1736,25 +1721,23 @@ class TestDailyReprocessing:
                 return_value={"daily_summary": "Work: Met with team."},
             ) as mock_summarize,
         ):
-            mock_db.get_sessions_by_date_range = AsyncMock(return_value=sessions)
-            mock_db.get_session_recordings = AsyncMock(return_value=[])
-            mock_db.get_session_all_utterances = AsyncMock(return_value=utterances)
+            mock_db.get_user_timezone = AsyncMock(return_value="America/New_York")
+            mock_db.get_recordings_by_date = AsyncMock(return_value=[])
             mock_db.save_daily_summary = AsyncMock()
 
             await _daily_reprocess_user(1)
 
-            mock_summarize.assert_called_once()
-            mock_db.save_daily_summary.assert_called_once()
+            mock_summarize.assert_not_called()
+            mock_db.save_daily_summary.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_daily_reprocess_no_sessions(self, mock_conn):
-        """Daily reprocess handles user with no sessions."""
+        """Daily reprocess handles a date with no visible recordings."""
         from lifelog.worker import _daily_reprocess_user
 
-        with (
-            patch("lifelog.worker.db") as mock_db,
-        ):
-            mock_db.get_sessions_by_date_range = AsyncMock(return_value=[])
+        with patch("lifelog.worker.db") as mock_db:
+            mock_db.get_user_timezone = AsyncMock(return_value="America/New_York")
+            mock_db.get_recordings_by_date = AsyncMock(return_value=[])
 
             # Should not raise
             await _daily_reprocess_user(1)
@@ -1763,18 +1746,17 @@ class TestDailyReprocessing:
 
     @pytest.mark.asyncio
     async def test_daily_reprocess_skips_oversized_transcript(self):
-        """#180: a date whose combined transcript exceeds the cap skips the
-        chunked LLM regen entirely (garbage at that scale) instead of blocking
-        the finalize loop for ~25 minutes."""
+        """#180: a class bucket whose transcript exceeds the cap skips that
+        class's LLM regen (garbage at that scale) and writes the skip notice."""
         from lifelog.worker import DAILY_SUMMARY_MAX_CHARS, _daily_reprocess_user
 
-        sessions = [{"id": 1, "started_at": datetime(2026, 10, 5, 9, 0), "user_id": 1}]
         giant = "x" * (DAILY_SUMMARY_MAX_CHARS + 1000)
-        utterances = [
+        recordings = [
             {
-                "utterance_id": 1,
-                "transcript": {"segments": [{"speaker": "S1", "text": giant}]},
-            },
+                "id": 1,
+                "category": "personal",
+                "speaker_segments": [{"speaker": "S1", "text": giant}],
+            }
         ]
 
         with (
@@ -1784,29 +1766,18 @@ class TestDailyReprocessing:
                 return_value={"daily_summary": "should not run"},
             ) as mock_summarize,
         ):
-            mock_db.get_sessions_by_date_range = AsyncMock(return_value=sessions)
-            mock_db.get_session_recordings = AsyncMock(return_value=[])
-            mock_db.get_session_all_utterances = AsyncMock(return_value=utterances)
+            mock_db.get_user_timezone = AsyncMock(return_value="America/New_York")
+            mock_db.get_recordings_by_date = AsyncMock(return_value=recordings)
             mock_db.save_daily_summary = AsyncMock()
 
             await _daily_reprocess_user(1)
 
             mock_summarize.assert_not_called()
-            mock_db.save_daily_summary.assert_not_called()
-
-
-class TestDailyBatching:
-    """#180: finalize marks dates dirty; regen happens once per date at batch end."""
-
-    def setup_method(self):
-        from lifelog import worker
-
-        worker._dirty_daily_dates.clear()
-
-    def teardown_method(self):
-        from lifelog import worker
-
-        worker._dirty_daily_dates.clear()
+            mock_db.save_daily_summary.assert_awaited_once()
+            saved = mock_db.save_daily_summary.call_args.args[2]
+            assert saved["daily_summary"]["Personal"].startswith(
+                "Personal summary skipped — oversized"
+            )
 
     @pytest.mark.asyncio
     async def test_finalize_marks_date_dirty_without_inline_regen(self):
@@ -1930,6 +1901,7 @@ class TestDailyBatching:
             _flush_dirty_daily_summaries,
         )
 
+        _dirty_daily_dates.clear()
         _dirty_daily_dates.update(
             {(1, date_cls(2026, 12, 1)), (1, date_cls(2026, 12, 2))}
         )
@@ -1940,6 +1912,8 @@ class TestDailyBatching:
             ) as mock_daily,
         ):
             mock_db.get_user_settings = AsyncMock(return_value={"llm_context": "ctx"})
+            mock_db.get_user_timezone = AsyncMock(return_value="America/New_York")
+            mock_db.get_recordings_by_date = AsyncMock(return_value=[])
             await _flush_dirty_daily_summaries()
 
         assert mock_daily.await_count == 2
@@ -1954,6 +1928,7 @@ class TestDailyBatching:
             _flush_dirty_daily_summaries,
         )
 
+        _dirty_daily_dates.clear()
         _dirty_daily_dates.add((1, date_cls(2026, 12, 1)))
         with (
             patch("lifelog.worker.db") as mock_db,
@@ -1970,73 +1945,27 @@ class TestDailyBatching:
 
 
 class TestDailyNotMeaningfulFilter:
-    """#180: utterances inside not_meaningful recordings are excluded from the
-    daily-summary input; unmapped utterances stay included."""
+    """The daily input is get_recordings_by_date(user, date, tz) with
+    category=None — that query excludes not_meaningful/other by construction
+    (#88), so junk never reaches the two-pass buckets. These tests pin the
+    bucket behavior on the recordings the query returns."""
 
     @pytest.mark.asyncio
-    async def test_excludes_not_meaningful_ranges(self):
+    async def test_buckets_split_by_recording_category(self):
         from datetime import datetime as dt
 
         from lifelog.worker import _daily_reprocess_user
 
-        session = {"id": 5, "started_at": dt(2026, 12, 1, 9, 0)}
-        # Recording 0: 0-60s not_meaningful; recording 1: 60-120s work
         recordings = [
             {
                 "id": 1,
-                "category": "not_meaningful",
-                "partition_index": 0,
-                "audio_range_start": dt(2026, 12, 1, 9, 0),
-                "audio_range_end": dt(2026, 12, 1, 9, 1),
+                "category": "work",
+                "speaker_segments": [{"speaker": "S1", "text": "roadmap talk"}],
             },
             {
                 "id": 2,
-                "category": "work",
-                "partition_index": 1,
-                "audio_range_start": dt(2026, 12, 1, 9, 1),
-                "audio_range_end": dt(2026, 12, 1, 9, 2),
-            },
-        ]
-        utterances = [
-            {
-                "utterance_id": 1,
-                "transcript": {
-                    "segments": [
-                        {
-                            "speaker": "S1",
-                            "start": 10.0,
-                            "end": 15.0,
-                            "text": "ambient junk",
-                        }
-                    ]
-                },
-            },
-            {
-                "utterance_id": 2,
-                "transcript": {
-                    "segments": [
-                        {
-                            "speaker": "S1",
-                            "start": 70.0,
-                            "end": 80.0,
-                            "text": "real conversation",
-                        }
-                    ]
-                },
-            },
-            # unmapped: beyond all ranges — must stay included
-            {
-                "utterance_id": 3,
-                "transcript": {
-                    "segments": [
-                        {
-                            "speaker": "S1",
-                            "start": 500.0,
-                            "end": 505.0,
-                            "text": "unmapped content",
-                        }
-                    ]
-                },
+                "category": "personal",
+                "speaker_segments": [{"speaker": "S1", "text": "family dinner"}],
             },
         ]
 
@@ -2044,69 +1973,24 @@ class TestDailyNotMeaningfulFilter:
             patch("lifelog.worker.db") as mock_db,
             patch(
                 "lifelog.pipeline.llm.summarize_day",
-                return_value={"daily_summary": "ok"},
+                return_value={"daily_summary": {"Work": "ok", "Personal": "ok"}},
             ) as mock_summarize,
         ):
-            mock_db.get_sessions_by_date_range = AsyncMock(return_value=[session])
-            mock_db.get_session_recordings = AsyncMock(return_value=recordings)
-            mock_db.get_session_all_utterances = AsyncMock(return_value=utterances)
+            mock_db.get_user_timezone = AsyncMock(return_value="America/New_York")
+            mock_db.get_recordings_by_date = AsyncMock(return_value=recordings)
             mock_db.save_daily_summary = AsyncMock()
 
-            await _daily_reprocess_user(1)
+            await _daily_reprocess_user(1, dt(2026, 12, 1).date())
 
-        combined = mock_summarize.call_args.args[0]
-        assert "ambient junk" not in combined
-        assert "real conversation" in combined
-        assert "unmapped content" in combined
-
-    @pytest.mark.asyncio
-    async def test_all_not_meaningful_yields_no_transcripts(self):
-        from datetime import datetime as dt
-
-        from lifelog.worker import _daily_reprocess_user
-
-        session = {"id": 5, "started_at": dt(2026, 12, 1, 9, 0)}
-        recordings = [
-            {
-                "id": 1,
-                "category": "not_meaningful",
-                "partition_index": 0,
-                "audio_range_start": dt(2026, 12, 1, 9, 0),
-                "audio_range_end": dt(2026, 12, 1, 9, 2),
-            },
-        ]
-        utterances = [
-            {
-                "utterance_id": 1,
-                "transcript": {
-                    "segments": [
-                        {
-                            "speaker": "S1",
-                            "start": 10.0,
-                            "end": 15.0,
-                            "text": "ambient junk",
-                        }
-                    ]
-                },
-            },
-        ]
-
-        with (
-            patch("lifelog.worker.db") as mock_db,
-            patch(
-                "lifelog.pipeline.llm.summarize_day",
-                return_value={"daily_summary": "should not run"},
-            ) as mock_summarize,
-        ):
-            mock_db.get_sessions_by_date_range = AsyncMock(return_value=[session])
-            mock_db.get_session_recordings = AsyncMock(return_value=recordings)
-            mock_db.get_session_all_utterances = AsyncMock(return_value=utterances)
-            mock_db.save_daily_summary = AsyncMock()
-
-            await _daily_reprocess_user(1)
-
-        mock_summarize.assert_not_called()
-        mock_db.save_daily_summary.assert_not_called()
+        calls = {
+            c.kwargs["section_hint"]: c.args[0] for c in mock_summarize.call_args_list
+        }
+        assert "roadmap talk" in calls["work"] and "family dinner" not in calls["work"]
+        assert (
+            "family dinner" in calls["personal"]
+            and "roadmap talk" not in calls["personal"]
+        )
+        assert mock_db.save_daily_summary.assert_awaited_once is not None
 
 
 class TestPartitionSegments:

@@ -859,3 +859,22 @@ async def test_count_photos_for_recordings_sql_contract(mock_conn):
         mock_conn.fetch.reset_mock()
         assert await database.count_photos_for_recordings(1, []) == {}
         mock_conn.fetch.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_delete_conversation_uses_supported_client_api():
+    """delete_documents_by_filter doesn't exist in meilisearch>=0.31 — the
+    filter deletion must go through delete_documents(filter=...) or every
+    search cleanup silently fails (observed during the 2026-12-08 bulk
+    reprocess: all deletes raised AttributeError)."""
+    from unittest.mock import MagicMock, patch
+
+    from lifelog import search as search_module
+
+    mock_index = MagicMock()
+    with patch.object(search_module, "get_client") as mock_client:
+        mock_client.return_value.index.return_value = mock_index
+        search_module.delete_conversation(1, 99)
+    mock_index.delete_documents.assert_called_once_with(
+        filter="user_id = 1 AND conversation_id = 99"
+    )
