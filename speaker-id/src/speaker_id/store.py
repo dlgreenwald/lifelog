@@ -269,7 +269,21 @@ class VoiceprintStore:
         return True
 
     async def delete_speaker(self, user_id: int, speaker_id: int) -> bool:
+        """Unenroll a speaker: their attributed per-recording embeddings keep
+        their vectors but lose attribution (back to the sweepable unknown
+        pool), the voiceprint is removed, and the speaker row is deleted."""
         async with self.pool.acquire() as conn, conn.transaction():
+            # Clear attribution first — the embeddings keep their vectors but
+            # become sweepable again; the FK would otherwise block the delete.
+            await conn.execute(
+                """
+                UPDATE recording_embeddings
+                SET speaker_id = NULL
+                WHERE speaker_id = $1 AND user_id = $2
+                """,
+                speaker_id,
+                user_id,
+            )
             deleted = await conn.execute(
                 "DELETE FROM voiceprints WHERE speaker_id = $1 AND user_id = $2",
                 speaker_id,
