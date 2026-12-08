@@ -682,8 +682,10 @@ async def _finalize_offline_session(session: dict) -> None:
     """Finalize an offline session whose transcription jobs are complete.
 
     Called by the poll loop when get_offline_sessions_for_finalization() returns
-    the session (transcription done, session_processed_at IS NULL).
-    Reuses the core _finalize logic by temporarily adjusting session status.
+    the session (transcription done, session_processed_at IS NULL). Writes the
+    job transcripts to session_utterances, then reopens the session and runs the
+    FULL core finalize (nosplit for offline sessions: ONE recording with
+    category/summary instead of the hollow placeholder created at upload).
     """
     try:
         jobs = await db.get_transcription_jobs(session["id"])
@@ -727,13 +729,12 @@ async def _finalize_offline_session(session: dict) -> None:
             await db.update_session_utterances_transcript_by_session(
                 session["id"], {"segments": transcript_segments}
             )
-        # Mark session fully processed (sets session_processed_at)
-        await db.mark_session_processed(session["id"])
-        logger.info(
-            "offline_session_finalized",
-            session_id=session["id"],
-            segment_count=len(transcript_segments),
-        )
+        # Run the FULL finalize pipeline (nosplit for offline sessions:
+        # Stage M, category, summary, recording persistence — the hollow
+        # session-level recording created at upload is filled in place).
+        # The docstring always claimed to reuse the core logic; now it does.
+        await db.reopen_session_for_finalize(session["id"])
+        await _finalize_completed_sessions()
     except Exception:
         logger.exception("offline_finalize_error", session_id=session["id"])
 

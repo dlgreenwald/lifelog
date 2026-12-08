@@ -1161,6 +1161,25 @@ async def get_offline_sessions_for_finalization() -> list[dict]:
         return [dict(row) for row in rows]
 
 
+async def reopen_session_for_finalize(session_id: int) -> None:
+    """Set an offline session back to 'ended' so the core finalize can run.
+
+    The offline finalizer writes job transcripts, then hands the session to
+    ``_finalize_completed_sessions`` (nosplit for offline: one recording with
+    category/summary). Clears ``session_processed_at`` so the finalize's
+    ``mark_session_processed`` sets it fresh.
+    """
+    async with pool.acquire() as conn:
+        await conn.execute(
+            """
+            UPDATE sessions
+            SET status = 'ended', session_processed_at = NULL
+            WHERE id = $1
+            """,
+            session_id,
+        )
+
+
 async def get_orphaned_offline_sessions() -> list[dict]:
     """Offline sessions marked processed but with zero transcription jobs.
 
