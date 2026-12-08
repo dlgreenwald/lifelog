@@ -880,39 +880,75 @@ async def test_delete_conversation_uses_supported_client_api():
     )
 
 
+def _live_insert_mocks(mock_conn, prev_transcript: str | None, new_id: int = 7):
+    """fetchrow call order: 1) newest stored transcript lookup, 2) INSERT."""
+    mock_conn.fetchrow.side_effect = [
+        {"t": prev_transcript} if prev_transcript is not None else None,
+        {"id": new_id},
+    ]
+    return _make_mock_pool(mock_conn)
+
+
 @pytest.mark.asyncio
-async def test_insert_live_utterance_inserts_and_demotes_older_transcripts(mock_conn):
-    """Live path (#198): one row per chunk as the AUDIO MANIFEST, but only
-    the newest row carries the transcript JSON — older rows are demoted to
-    transcript NULL (their audio_filename feeds the full-job audio
-    assembly)."""
+async def test_insert_live_utterance_keeps_delta_transcripts(mock_conn):
+    """Live rows carry their OWN per-chunk delta transcript: the device
+    uploads per-utterance deltas and the live service is stateless per chunk,
+    so the dashboard's live merge accumulates the session from the rows.
+    (2026-12-08 regression: the #199 blanket demotion blanked every older
+    row, so the live view REPLACED the transcript with each new utterance
+    instead of accumulating.)"""
     from lifelog.database import insert_live_utterance
 
-    mock_conn.fetchrow.return_value = {"id": 7}
-    pool = _make_mock_pool(mock_conn)
-    with patch("lifelog.database.pool", pool):
-        row_id = await insert_live_utterance(1, 99, "chunk.enc", {"segments": []}, None)
+    with patch(
+        "lifelog.database.pool",
+        _live_insert_mocks(
+            mock_conn, prev_transcript='{"segments": [{"text": "earlier"}]}'
+        ),
+    ):
+        row_id = await insert_live_utterance(
+            1, 99, "chunk.enc", {"segments": [{"text": "later"}]}, None
+        )
     assert row_id == 7
-    insert_sql = mock_conn.fetchrow.call_args.args[0]
+    insert_sql = mock_conn.fetchrow.call_args_list[1].args[0]
     assert "INSERT INTO session_utterances" in insert_sql
+    mock_conn.execute.assert_not_called()  # distinct delta → no demotion
+
+
+@pytest.mark.asyncio
+async def test_insert_live_utterance_demotes_identical_reupload(mock_conn):
+    """The only duplication case (#199, session 3936): a device jam re-sends
+    the SAME delta — byte-identical transcript. That case keeps
+    newest-row-wins (older rows demoted to manifest-only), so storage stays
+    O(1) in transcript bytes."""
+    from lifelog.database import insert_live_utterance
+
+    with patch(
+        "lifelog.database.pool",
+        _live_insert_mocks(
+            mock_conn, prev_transcript='{"segments": [{"text": "same"}]}'
+        ),
+    ):
+        row_id = await insert_live_utterance(
+            1, 99, "chunk.enc", {"segments": [{"text": "same"}]}, None
+        )
+    assert row_id == 7
     demote_sql = mock_conn.execute.call_args.args[0]
     assert "SET transcript = NULL" in demote_sql
     assert "id <> $2" in demote_sql
     assert "transcript IS NOT NULL" in demote_sql
+    # session-scoped
+    demote_args = mock_conn.execute.call_args.args
+    assert demote_args[1] == 1
+    assert demote_args[2] == 7
 
 
 @pytest.mark.asyncio
-async def test_insert_live_utterance_demote_scoped_to_session(mock_conn):
-    """The demotion must not touch other sessions' transcript rows."""
+async def test_insert_live_utterance_first_row_never_demotes(mock_conn):
     from lifelog.database import insert_live_utterance
 
-    mock_conn.fetchrow.return_value = {"id": 7}
-    pool = _make_mock_pool(mock_conn)
-    with patch("lifelog.database.pool", pool):
+    with patch("lifelog.database.pool", _live_insert_mocks(mock_conn, None)):
         await insert_live_utterance(1, 99, "chunk.enc", {"segments": []}, None)
-    demote_args = mock_conn.execute.call_args.args
-    assert demote_args[1] == 1  # session_id scoping param
-    assert demote_args[2] == 7  # the new row id exclusion
+    mock_conn.execute.assert_not_called()
 
 
 @pytest.mark.asyncio
