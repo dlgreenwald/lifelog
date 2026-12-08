@@ -226,6 +226,21 @@ describe('UploadModal', () => {
     });
   });
 
+  it('accepts images via drag-and-drop onto the photo drop zone', async () => {
+    renderModal();
+    const dropzone = screen.getByTestId('photos-dropzone');
+    const files = [
+      new File(['a'], 'IMG_0001.heic', { type: 'image/heic' }),
+      new File(['b'], 'IMG_0002.jpg', { type: 'image/jpeg' }),
+    ];
+    fireEvent.drop(dropzone, { dataTransfer: { files } });
+    await waitFor(() => {
+      expect(screen.getByTestId('photos-selected')).toHaveTextContent(
+        '2 photos selected (IMG_0001.heic, IMG_0002.jpg)'
+      );
+    });
+  });
+
   it('uploads each selected image via uploadPhoto with capturedAt after the recording', async () => {
     const user = userEvent.setup();
     renderModal();
