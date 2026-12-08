@@ -518,3 +518,153 @@ class TestNoProgressSessionEnd:
         mock_db.end_session.assert_not_called()
         reprocess.assert_not_called()
         assert mock_db.insert_live_utterance.await_count == n
+
+
+def _make_instant_item(utterance_id: int) -> dict:
+    return {
+        "user_id": 1,
+        "utterance_id": utterance_id,
+        "audio_opus": b"audio",
+        "utterance_timestamp": datetime(2025, 1, 1, 10),
+        "language": "auto",
+        "done_event": asyncio.Event(),
+        "audio_filename": "utt.enc",
+    }
+
+
+@pytest.mark.asyncio
+async def test_open_failure_recovers_on_next_utterance():
+    """A transient OPEN failure (deploy DNS race: server resolves
+    transcription-live before the live service registers) must not poison
+    the whole session: the worker retries the open on every new utterance
+    and resumes instant transcription once it succeeds. (A mid-session feed
+    failure keeps the degrade-forever behavior — see TestInstantDegrade.)"""
+    from lifelog import worker as w
+
+    session_id = 11
+    queue: asyncio.Queue = asyncio.Queue()
+    queue.put_nowait(_make_instant_item(1))
+    queue.put_nowait(_make_instant_item(2))
+    w._session_queues[session_id] = queue
+    w._session_high_water.pop(session_id, None)
+
+    mock_open = AsyncMock(side_effect=[ConnectionError("dns race"), AsyncMock()])
+    mock_wait = AsyncMock(
+        return_value={
+            "type": "segment",
+            "segments": [{"text": "hi", "start": 0.0, "end": 1.0}],
+        }
+    )
+    mock_db = MagicMock()
+    mock_db.insert_live_utterance = AsyncMock(return_value=1)
+    mock_db.create_session_quick_job = AsyncMock()
+
+    with (
+        patch("lifelog.worker.instant_open_session", new=mock_open),
+        patch("lifelog.worker.instant_feed_audio", new_callable=AsyncMock),
+        patch("lifelog.worker.instant_close_session", new_callable=AsyncMock),
+        patch("lifelog.worker.instant_wait_for_event", new=mock_wait),
+        patch("lifelog.worker.db", mock_db),
+    ):
+        task = asyncio.create_task(w._session_worker(session_id))
+        try:
+            for _ in range(400):
+                if mock_db.insert_live_utterance.await_count >= 2:
+                    break
+                await asyncio.sleep(0.01)
+            else:
+                pytest.fail("worker never inserted both utterances")
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        w._session_queues.pop(session_id, None)
+
+    assert mock_open.await_count == 2  # initial failure + retry on the first item
+    inserts = mock_db.insert_live_utterance.await_args_list
+    # The very first item after the failed open already carries the live
+    # transcript — the retry recovered before any audio was lost to the
+    # transcript-at-finalize degradation. (Pre-fix, inserts[0] would be
+    # {"segments": []} and EVERY later row too — instant_stopped is
+    # permanent.) insert_live_utterance itself demotes older rows to
+    # manifest-only, so the worker passes the full buffer per row (#198).
+    full = {"segments": [{"text": "hi", "start": 0.0, "end": 1.0}]}
+    assert inserts[0].args[3] == full
+    assert inserts[1].args[3] == full
+
+
+@pytest.mark.asyncio
+async def test_recovery_replays_backlog_and_backfills_transcripts():
+    """On recovery after a never-successful open, the worker replays the
+    session's stored-untranscribed rows through the reopened WS and backfills
+    their transcripts (the live service is stateless per chunk, so without
+    replay those rows stay NULL and the dashboard's live merge misses that
+    speech until finalize)."""
+    from lifelog import worker as w
+
+    session_id = 12
+    queue: asyncio.Queue = asyncio.Queue()
+    queue.put_nowait(_make_instant_item(1))
+    w._session_queues[session_id] = queue
+    w._session_high_water.pop(session_id, None)
+
+    backlog = [
+        {"id": 101, "utterance_id": 9001, "audio_filename": "old1.enc"},
+        {"id": 102, "utterance_id": 9002, "audio_filename": "old2.enc"},
+    ]
+    mock_open = AsyncMock(side_effect=[ConnectionError("dns race"), AsyncMock()])
+    mock_feed = AsyncMock()
+    mock_wait = AsyncMock(
+        return_value={
+            "type": "segment",
+            "segments": [{"text": "backfill", "start": 0.0, "end": 2.0}],
+        }
+    )
+    mock_db = MagicMock()
+    mock_db.insert_live_utterance = AsyncMock(return_value=1)
+    mock_db.create_session_quick_job = AsyncMock()
+    mock_db.get_untranscribed_live_utterances = AsyncMock(return_value=backlog)
+    mock_db.update_live_utterance_transcript = AsyncMock()
+
+    with (
+        patch("lifelog.worker.instant_open_session", new=mock_open),
+        patch("lifelog.worker.instant_feed_audio", new=mock_feed),
+        patch("lifelog.worker.instant_close_session", new_callable=AsyncMock),
+        patch("lifelog.worker.instant_wait_for_event", new=mock_wait),
+        patch("lifelog.worker.db", mock_db),
+        patch(
+            "lifelog.worker.get_user_secret",
+            new_callable=AsyncMock,
+            return_value={"encryption_secret": "s", "key_salt": b"k"},
+        ),
+        patch.object(
+            w.audio_crypto, "decrypt_audio", return_value=b"opus"
+        ) as mock_decrypt,
+    ):
+        task = asyncio.create_task(w._session_worker(session_id))
+        try:
+            for _ in range(400):
+                if mock_db.insert_live_utterance.await_count >= 1 and (
+                    mock_db.update_live_utterance_transcript.await_count >= 1
+                ):
+                    break
+                await asyncio.sleep(0.01)
+            else:
+                pytest.fail("worker never replayed the backlog")
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        w._session_queues.pop(session_id, None)
+
+    # Every backlog row decrypted and re-fed through the same WS
+    assert mock_decrypt.call_count == 2  # sync method
+    assert mock_feed.await_count == 3  # 2 backlog + 1 current item
+    # The device uploads a cumulative audio-so-far buffer, so each replay
+    # event re-emits the full running transcript INCLUDING prior rows —
+    # backfilling per row would duplicate it (#198). ONLY the final row
+    # carries the transcript (newest-row-wins).
+    updates = mock_db.update_live_utterance_transcript.await_args_list
+    assert len(updates) == 1
+    assert updates[0].args[0] == 102  # the final backlog row
+    assert updates[0].args[1]  # non-empty segments
