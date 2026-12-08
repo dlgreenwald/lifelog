@@ -71,7 +71,17 @@ export default function SearchPage() {
   const [facets, setFacets] = useState<Facets | null>(null);
   const [loading, setLoading] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const [activeFilters, setActiveFilters] = useState<ActiveFilters>(DEFAULT_FILTERS);
+  // Deep-link support: /search?participants=<name>[,<name>] preselects the
+  // participants filter and runs the filter-only search on mount.
+  const initialParticipants = (searchParams.get('participants') || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const [activeFilters, setActiveFilters] = useState<ActiveFilters>(
+    initialParticipants.length > 0
+      ? { ...DEFAULT_FILTERS, participants: initialParticipants }
+      : DEFAULT_FILTERS
+  );
 
   // Load facets on mount
   useEffect(() => {
@@ -80,7 +90,17 @@ export default function SearchPage() {
 
   const doSearch = useCallback(
     async (q: string, filters: ActiveFilters, offset = 0) => {
-      if (!q.trim()) {
+      // Filters count as part of the query: a filter-only search (no query
+      // text — the participant deep link) must run. Only bail when there is
+      // neither text nor any filter.
+      const hasFilter =
+        filters.kind.length > 0 ||
+        filters.speaker.length > 0 ||
+        filters.status.length > 0 ||
+        filters.date_from !== '' ||
+        filters.date_to !== '' ||
+        filters.participants.length > 0;
+      if (!q.trim() && !hasFilter) {
         setResults(null);
         return;
       }
@@ -408,7 +428,7 @@ export default function SearchPage() {
             </div>
           )}
 
-          {!loading && !query && (
+          {!loading && !query && !hasActiveFilters && (
             <div className="text-center py-12 text-muted-foreground">
               <FontAwesomeIcon icon={faSearch} className="h-12 w-12 mb-4 opacity-30" />
               <p className="text-lg">Search your conversations</p>

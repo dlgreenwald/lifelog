@@ -32,6 +32,7 @@ def _app_with_mocks(oidc_user=None):
             "id": 1,
             "name": "Test",
             "encryption_secret": "sec",
+            "key_salt": b"salt",
             "tz": "America/New_York",
         }
 
@@ -153,3 +154,116 @@ def test_speaker_audio_uses_owned_matching_segments():
         "late.enc",
     ]
     concat.assert_called_once_with([b"early", b"late"])
+
+
+# --- Speaker mutations reindex affected recordings ---
+
+
+@pytest.mark.asyncio
+async def test_rename_speaker_reindexes_affected_recordings():
+    """Rename rewrites speaker_segments user-wide; every recording whose
+    segments changed must be re-upserted into Meilisearch so indexed
+    transcript text and participants pick up the new name."""
+    mock_conn = AsyncMock()
+    pool = _make_pool(mock_conn)
+    calls = []
+
+    async def _note(*args, **kwargs):
+        calls.append("reindex")
+
+    with (
+        patch("lifelog.database.pool", pool),
+        patch(
+            "lifelog.routes.speakers.rename_speaker",
+            new_callable=AsyncMock,
+            return_value=[7, 8],
+        ),
+        patch(
+            "lifelog.pipeline.speaker_client.service_rename_speaker",
+            new_callable=AsyncMock,
+            return_value=True,
+        ),
+        patch("lifelog.ingest.ingest_recording", side_effect=_note),
+    ):
+        response = TestClient(_app_with_mocks()).post(
+            "/rename", json={"speaker_id": 9, "name": "Alicia Ashford"}
+        )
+    assert response.status_code == 200
+    assert calls == ["reindex", "reindex"]  # both affected recordings
+
+
+@pytest.mark.asyncio
+async def test_rename_speaker_404_skips_reindex_and_service():
+    mock_conn = AsyncMock()
+    pool = _make_pool(mock_conn)
+    with (
+        patch("lifelog.database.pool", pool),
+        patch(
+            "lifelog.routes.speakers.rename_speaker",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+        patch(
+            "lifelog.pipeline.speaker_client.service_rename_speaker",
+            new_callable=AsyncMock,
+        ) as mock_service,
+        patch("lifelog.ingest.ingest_recording", new_callable=AsyncMock) as mock_ing,
+    ):
+        response = TestClient(_app_with_mocks()).post(
+            "/rename", json={"speaker_id": 999, "name": "X"}
+        )
+    assert response.status_code == 404
+    mock_service.assert_not_called()
+    mock_ing.assert_not_called()
+
+
+# --- Recording deletion must clear its search docs ---
+
+
+@pytest.mark.asyncio
+async def test_delete_recording_clears_search_docs():
+    """The recording's transcript/summary/notes/todo/decision docs would
+    otherwise linger as orphaned search hits after deletion."""
+    mock_conn = AsyncMock()
+    pool = _make_pool(mock_conn)
+    with (
+        patch("lifelog.database.pool", pool),
+        patch(
+            "lifelog.routes.dashboard.delete_recording",
+            new_callable=AsyncMock,
+            return_value=True,
+        ),
+        patch("lifelog.search.delete_conversation") as mock_delete_conv,
+    ):
+        response = TestClient(_app_with_mocks()).delete("/recording/9")
+    assert response.status_code == 200
+    mock_delete_conv.assert_called_once_with(1, 9)
+
+
+# --- Speaker re-identification reindexes the recording ---
+
+
+@pytest.mark.asyncio
+async def test_reidentify_speakers_reindexes_recording():
+    """Re-ID rewrites the recording's speaker labels — the index must follow
+    or search keeps the stale transcript text/participants."""
+    mock_conn = AsyncMock()
+    pool = _make_pool(mock_conn)
+    with (
+        patch("lifelog.database.pool", pool),
+        patch(
+            "lifelog.routes.dashboard.get_recording",
+            new_callable=AsyncMock,
+            return_value={"id": 9, "user_id": 1},
+        ),
+        patch(
+            "lifelog.routes.dashboard._reidentify_recording",
+            new_callable=AsyncMock,
+        ),
+        patch("lifelog.ingest.ingest_recording", new_callable=AsyncMock) as mock_ing,
+    ):
+        response = TestClient(_app_with_mocks()).post(
+            "/recording/9/reidentify-speakers"
+        )
+    assert response.status_code == 200
+    mock_ing.assert_awaited_once_with(1, 9)

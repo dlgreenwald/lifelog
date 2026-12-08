@@ -15,6 +15,8 @@ interface TranscriptBubbleProps {
    * so speaker renames propagate automatically without re-identification.
    */
   selfSpeakerIds?: number[];
+  /** Called when a speaker label is clicked (deep-links the participant search). */
+  onSpeakerClick?: (name: string) => void;
 }
 
 interface Group {
@@ -90,6 +92,7 @@ export default function TranscriptBubble({
   hideSpeakerLabels,
   speakerLabel = defaultLabel,
   selfSpeakerIds = [],
+  onSpeakerClick,
 }: TranscriptBubbleProps) {
   const groups = groupSegments(segments);
 
@@ -122,7 +125,16 @@ export default function TranscriptBubble({
                 className={[
                   "px-3 text-xs font-medium text-muted-foreground",
                   isSelf ? "self-end" : "",
+                  onSpeakerClick
+                    ? "cursor-pointer hover:text-foreground hover:underline"
+                    : "",
                 ].join(" ")}
+                onClick={onSpeakerClick ? () => onSpeakerClick(group.name) : undefined}
+                title={
+                  onSpeakerClick
+                    ? `Search conversations with ${group.name}`
+                    : undefined
+                }
               >
                 {speakerLabel(group.name)}
               </span>

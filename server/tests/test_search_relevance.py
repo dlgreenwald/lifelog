@@ -9,6 +9,9 @@ using a mocked Meilisearch layer.
 import asyncio
 from unittest.mock import AsyncMock, patch
 
+import pytest
+from fastapi import HTTPException
+
 from lifelog.routes import search as search_routes
 from lifelog.routes.search import (
     SEARCH_FETCH_WINDOW,
@@ -353,3 +356,65 @@ def test_search_photo_lookup_skipped_for_empty_result():
         )
     assert result["hits"] == []
     mock_counts.assert_not_called()
+
+
+# ── Filter-only searches (filters count as the query) ──
+
+
+def _run_route_with_filters(q, raw_hits=None, **filter_kwargs):
+    """search_route with an explicit filter set and canned Meili response."""
+    raw = {
+        "hits": raw_hits or [],
+        "estimatedTotalHits": len(raw_hits or []),
+        "processingTimeMs": 3,
+    }
+    base = {
+        "kind": None,
+        "status": None,
+        "speaker": None,
+        "date_from": None,
+        "date_to": None,
+        "participants": None,
+        "limit": 5,
+        "offset": 0,
+        "user": {"id": 1},
+    }
+    base.update(filter_kwargs)
+    with (
+        patch.object(search_routes.search_module, "search", return_value=raw) as m,
+        patch.object(
+            search_routes,
+            "count_photos_for_recordings",
+            new_callable=AsyncMock,
+            return_value={},
+        ),
+    ):
+        result = asyncio.run(search_route(q=q, **base))
+    return result, m
+
+
+def test_filter_only_search_runs_without_query():
+    """The participant deep link: q='' + participants filter must run the
+    search (browse the filter's slice), not short-circuit to zero hits."""
+    raw = [hit(11, "transcript", "a", {})]
+    result, m = _run_route_with_filters("", raw_hits=raw, participants="Dad")
+    m.assert_called_once()
+    assert result["allStopWords"] is False
+    assert result["hits"] == result["hits"]
+    assert result["total"] == 1
+
+
+def test_stop_word_query_with_filter_still_runs():
+    """Filters rescue an all-stop-word query from the zero-hit short-circuit."""
+    raw = [hit(11, "transcript", "a", {})]
+    result, m = _run_route_with_filters("the and it", raw_hits=raw, participants="Dad")
+    m.assert_called_once()
+    assert result["allStopWords"] is False
+
+
+def test_truly_empty_query_without_filters_rejected():
+    """q='' (or whitespace) with no filters is meaningless — a 422, not an
+    empty result set; the UI never sends it, but the API enforces it."""
+    with pytest.raises(HTTPException) as exc:
+        _run_route_with_filters("   ")
+    assert exc.value.status_code == 422

@@ -49,12 +49,20 @@ def _service_patch(name, status_code=200):
     )
 
 
-def _domain_patch(name, return_value=True):
+def _domain_patch(name, return_value=None):
+    """Domain mock: None = speaker missing (route 404s); a list of recording
+    ids = affected recordings (route reindexes each)."""
     return patch(
         f"lifelog.routes.speakers.{name}",
         new_callable=AsyncMock,
-        return_value=return_value,
+        return_value=return_value if return_value is not None else [7],
     )
+
+
+def _reindex_patch():
+    """Stub the Meilisearch re-upsert hook the routes call per affected
+    recording."""
+    return patch("lifelog.ingest.ingest_recording", new_callable=AsyncMock)
 
 
 @pytest.mark.asyncio
@@ -65,6 +73,7 @@ async def test_rename_speaker():
     with (
         _service_patch("service_rename_speaker", 200),
         _domain_patch("rename_speaker") as mock_domain,
+        _reindex_patch(),
     ):
         client = TestClient(app)
         response = client.post(
@@ -85,6 +94,7 @@ async def test_rename_speaker_not_found():
     with (
         _service_patch("service_rename_speaker", 404),
         _domain_patch("rename_speaker") as mock_domain,
+        _reindex_patch(),
     ):
         client = TestClient(app)
         response = client.post(
@@ -105,6 +115,7 @@ async def test_rename_speaker_duplicate_name():
     with (
         _service_patch("service_rename_speaker", 409),
         _domain_patch("rename_speaker") as mock_domain,
+        _reindex_patch(),
     ):
         client = TestClient(app)
         response = client.post(
@@ -124,6 +135,7 @@ async def test_merge_speakers():
     with (
         _service_patch("service_merge_speakers", 200),
         _domain_patch("merge_speakers") as mock_domain,
+        _reindex_patch(),
     ):
         client = TestClient(app)
         response = client.post("/merge", json={"source_id": 3, "target_id": 9})
@@ -141,6 +153,7 @@ async def test_merge_speakers_self_merge():
     with (
         _service_patch("service_merge_speakers", 200) as mock_service,
         _domain_patch("merge_speakers") as mock_domain,
+        _reindex_patch(),
     ):
         client = TestClient(app)
         response = client.post("/merge", json={"source_id": 9, "target_id": 9})
@@ -159,6 +172,7 @@ async def test_merge_speakers_not_found():
     with (
         _service_patch("service_merge_speakers", 404),
         _domain_patch("merge_speakers") as mock_domain,
+        _reindex_patch(),
     ):
         client = TestClient(app)
         response = client.post("/merge", json={"source_id": 3, "target_id": 999})
@@ -175,6 +189,7 @@ async def test_delete_speaker():
     with (
         _service_patch("service_delete_speaker", 200),
         _domain_patch("delete_speaker") as mock_domain,
+        _reindex_patch(),
     ):
         client = TestClient(app)
         response = client.delete("/9")
@@ -192,6 +207,7 @@ async def test_delete_speaker_not_found():
     with (
         _service_patch("service_delete_speaker", 404),
         _domain_patch("delete_speaker") as mock_domain,
+        _reindex_patch(),
     ):
         client = TestClient(app)
         response = client.delete("/999")

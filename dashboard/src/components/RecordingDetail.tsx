@@ -17,6 +17,11 @@ export default function RecordingDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const isMobile = useIsMobile();
+  // Clicking a speaker name in the transcript deep-links the participant
+  // search (/search?participants=<name>).
+  const handleSpeakerClick = (name: string) => {
+    navigate(`/search?participants=${encodeURIComponent(name)}`);
+  };
   const [recording, setRecording] = useState<Recording | null>(null);
   const [recordingTodos, setRecordingTodos] = useState<Todo[]>([]);
   const [recordingDecisions, setRecordingDecisions] = useState<Decision[]>([]);
@@ -410,6 +415,7 @@ export default function RecordingDetail() {
                     segments={displaySegments}
                     hideSpeakerLabels={isLive}
                     selfSpeakerIds={selfSpeakerIds}
+                    onSpeakerClick={handleSpeakerClick}
                   />
                 </CollapsibleContent>
               </Collapsible>
@@ -736,6 +742,7 @@ export default function RecordingDetail() {
                       segments={displaySegments}
                       hideSpeakerLabels={isLive}
                       selfSpeakerIds={selfSpeakerIds}
+                      onSpeakerClick={handleSpeakerClick}
                     />
                   </CollapsibleContent>
                 </Collapsible>

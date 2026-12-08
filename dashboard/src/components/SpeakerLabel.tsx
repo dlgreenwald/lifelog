@@ -1,4 +1,5 @@
 import { useEffect, useState, useRef, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { api } from '../api/client';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -18,6 +19,7 @@ type SortColumn = 'name' | 'sample_count' | 'is_self';
 type SortDirection = 'asc' | 'desc';
 
 export default function SpeakerLabel() {
+  const navigate = useNavigate();
   const [speakers, setSpeakers] = useState<SpeakerSummary[] | null>(null);
   const [renamingId, setRenamingId] = useState<number | null>(null);
   const [renameValue, setRenameValue] = useState('');
@@ -183,7 +185,16 @@ export default function SpeakerLabel() {
                         </Button>
                       </div>
                     ) : (
-                      <span data-testid={`speaker-name-${speaker.id}`}>{speaker.name}</span>
+                      <span
+                        data-testid={`speaker-name-${speaker.id}`}
+                        className="cursor-pointer hover:underline"
+                        title={`Search conversations with ${speaker.name}`}
+                        onClick={() =>
+                          navigate(`/search?participants=${encodeURIComponent(speaker.name)}`)
+                        }
+                      >
+                        {speaker.name}
+                      </span>
                     )}
                   </TableCell>
                   <TableCell className="text-right text-muted-foreground text-sm">

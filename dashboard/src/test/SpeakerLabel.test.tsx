@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
 import SpeakerLabel from '../components/SpeakerLabel';
 import { api } from '../api/client';
 
@@ -25,7 +26,11 @@ beforeEach(() => {
 
 describe('SpeakerLabel', () => {
   it('renders speaker names and sample counts', async () => {
-    render(<SpeakerLabel />);
+    render(
+      <MemoryRouter>
+        <SpeakerLabel />
+      </MemoryRouter>
+    );
 
     await waitFor(() => {
       expect(screen.getByText('Alice Ashford')).toBeInTheDocument();
@@ -38,7 +43,11 @@ describe('SpeakerLabel', () => {
   });
 
   it('renders audio preview only for speakers with a recording', async () => {
-    render(<SpeakerLabel />);
+    render(
+      <MemoryRouter>
+        <SpeakerLabel />
+      </MemoryRouter>
+    );
 
     await waitFor(() => {
       expect(screen.getByTestId('speaker-audio-1')).toBeInTheDocument();
@@ -53,7 +62,11 @@ describe('SpeakerLabel', () => {
   it('rename flow calls renameSpeaker with the speaker id and new name', async () => {
     const user = userEvent.setup();
     mockApi.renameSpeaker.mockResolvedValue({ ok: true });
-    render(<SpeakerLabel />);
+    render(
+      <MemoryRouter>
+        <SpeakerLabel />
+      </MemoryRouter>
+    );
 
     await waitFor(() => {
       expect(screen.getByText('Alice Ashford')).toBeInTheDocument();
@@ -77,7 +90,11 @@ describe('SpeakerLabel', () => {
     const user = userEvent.setup();
     vi.spyOn(window, 'confirm').mockReturnValue(true);
     mockApi.deleteSpeaker.mockResolvedValue({ ok: true });
-    render(<SpeakerLabel />);
+    render(
+      <MemoryRouter>
+        <SpeakerLabel />
+      </MemoryRouter>
+    );
 
     await waitFor(() => {
       expect(screen.getByText('Bob Brown')).toBeInTheDocument();
@@ -95,7 +112,11 @@ describe('SpeakerLabel', () => {
   it('delete cancelled does not call deleteSpeaker', async () => {
     const user = userEvent.setup();
     vi.spyOn(window, 'confirm').mockReturnValue(false);
-    render(<SpeakerLabel />);
+    render(
+      <MemoryRouter>
+        <SpeakerLabel />
+      </MemoryRouter>
+    );
 
     await waitFor(() => {
       expect(screen.getByText('Bob Brown')).toBeInTheDocument();
@@ -107,7 +128,11 @@ describe('SpeakerLabel', () => {
 
   it('shows empty state when no speakers', async () => {
     mockApi.getAllSpeakers.mockResolvedValue({ speakers: [] });
-    render(<SpeakerLabel />);
+    render(
+      <MemoryRouter>
+        <SpeakerLabel />
+      </MemoryRouter>
+    );
 
     await waitFor(() => {
       expect(screen.getByText(/No speakers enrolled yet/)).toBeInTheDocument();

@@ -207,12 +207,18 @@ async def test_rename_speaker(mock_conn):
     from lifelog.database import rename_speaker
 
     mock_conn.fetchrow.return_value = {"name": "Alice Ashford"}
+    mock_conn.fetch.return_value = [{"id": 5}, {"id": 7}]
     pool = _make_mock_pool(mock_conn)
 
     with patch("lifelog.database.pool", pool):
         result = await rename_speaker(1, 9, "Alicia Ashford")
 
-    assert result is True
+    assert result == [5, 7]
+    # Affected ids are captured BEFORE the rewrite, with the same predicate
+    # the jsonb rewrite matches on (needed to reindex only touched docs).
+    affected_sql = mock_conn.fetch.call_args.args[0]
+    assert "jsonb_build_object('speaker', $2::text)" in affected_sql
+    assert "speaker_segments::jsonb @>" in affected_sql
     execute_calls = [call.args[0] for call in mock_conn.execute.call_args_list]
     assert not any(
         "UPDATE speakers" in sql for sql in execute_calls
@@ -235,23 +241,29 @@ async def test_rename_speaker_missing(mock_conn):
     with patch("lifelog.database.pool", pool):
         result = await rename_speaker(1, 999, "Alicia Ashford")
 
-    assert result is False
+    assert result is None
 
 
 @pytest.mark.asyncio
 async def test_merge_speakers(mock_conn):
     from lifelog.database import merge_speakers
 
-    mock_conn.fetch.return_value = [
-        {"id": 3, "name": "Bob Brown"},
-        {"id": 9, "name": "Alice Ashford"},
+    # fetch call 1: speakers lookup; fetch call 2: affected recording ids.
+    mock_conn.fetch.side_effect = [
+        [
+            {"id": 3, "name": "Bob Brown"},
+            {"id": 9, "name": "Alice Ashford"},
+        ],
+        [{"id": 12}],
     ]
     pool = _make_mock_pool(mock_conn)
 
     with patch("lifelog.database.pool", pool):
         result = await merge_speakers(1, 3, 9)
 
-    assert result is True
+    assert result == [12]
+    affected_sql = mock_conn.fetch.call_args_list[1].args[0]
+    assert "jsonb_build_object('speaker', $2::text)" in affected_sql
     execute_calls = [call.args[0] for call in mock_conn.execute.call_args_list]
     assert not any(
         "voiceprints" in sql for sql in execute_calls
@@ -273,7 +285,7 @@ async def test_merge_speakers_missing(mock_conn):
     with patch("lifelog.database.pool", pool):
         result = await merge_speakers(1, 3, 999)
 
-    assert result is False
+    assert result is None
 
 
 @pytest.mark.asyncio
@@ -281,12 +293,15 @@ async def test_delete_speaker(mock_conn):
     from lifelog.database import delete_speaker
 
     mock_conn.fetchrow.return_value = {"name": "Alice Ashford"}
+    mock_conn.fetch.return_value = [{"id": 5}]
     pool = _make_mock_pool(mock_conn)
 
     with patch("lifelog.database.pool", pool):
         result = await delete_speaker(1, 9)
 
-    assert result is True
+    assert result == [5]
+    affected_sql = mock_conn.fetch.call_args.args[0]
+    assert "jsonb_build_object('speaker', $2::text)" in affected_sql
     execute_calls = [call.args[0] for call in mock_conn.execute.call_args_list]
     rewrite = next(sql for sql in execute_calls if "UPDATE recordings" in sql)
     assert "raw_speaker" in rewrite
@@ -306,7 +321,7 @@ async def test_delete_speaker_missing(mock_conn):
     with patch("lifelog.database.pool", pool):
         result = await delete_speaker(1, 999)
 
-    assert result is False
+    assert result is None
 
 
 @pytest.mark.asyncio
