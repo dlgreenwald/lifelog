@@ -123,17 +123,22 @@ export default function UploadModal({ open, onOpenChange, onUploaded }: UploadMo
       await api.uploadRecording(selectedFile, recordedAtEpoch);
 
       // Upload photos after the recording succeeds. One image failing must
-      // not abort the others; collect results and summarize.
+      // not abort the others; collect results and summarize. Each photo is
+      // stamped INSIDE the recording's window (recorded_at + offset) so it
+      // associates with the recording regardless of EXIF (maintainer
+      // directive 2026-12-08: attached photos belong to the recording).
       let photoSummary: string | null = null;
       if (selectedImages.length > 0) {
-        const capturedAt = Math.floor(Date.now() / 1000);
         let uploaded = 0;
+        let index = 0;
         for (const image of selectedImages) {
           try {
-            await api.uploadPhoto(image, capturedAt);
+            await api.uploadPhoto(image, recordedAtEpoch + 1 + index);
             uploaded += 1;
           } catch {
             // Keep going with the remaining images.
+          } finally {
+            index += 1;
           }
         }
         if (uploaded < selectedImages.length) {

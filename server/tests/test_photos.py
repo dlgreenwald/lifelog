@@ -299,11 +299,14 @@ async def test_photo_upload_heic_transcoded_to_jpeg():
 
 
 @pytest.mark.asyncio
-async def test_photo_upload_heic_captured_at_from_exif():
-    """EXIF DateTimeOriginal wins over a client-supplied captured_at."""
+async def test_photo_upload_client_captured_at_beats_exif():
+    """Client-provided captured_at WINS over EXIF (maintainer directive
+    2026-12-08): a client that sends one is asserting intent — the upload
+    modal stamps photos into the recording's window."""
     app = _app()
     heic = _real_heic(exif_original="2023:11:14 10:00:00")
-    expected = _naive_utc(_local_epoch(datetime(2023, 11, 14, 10, 0)))
+    client_epoch = NOW - 3600
+    expected = _naive_utc(client_epoch)
 
     with (
         patch("lifelog.routes.photos._current_epoch", return_value=NOW),
@@ -326,7 +329,7 @@ async def test_photo_upload_heic_captured_at_from_exif():
         response = client.post(
             "/photos",
             files={"file": ("photo.heic", heic, "image/heic")},
-            data={"captured_at": str(NOW)},  # client value must be ignored
+            data={"captured_at": str(client_epoch)},  # client intent wins
         )
 
     assert response.status_code == 200
@@ -361,7 +364,7 @@ async def test_photo_upload_heic_captured_at_falls_back_to_datetime_tag():
         response = client.post(
             "/photos",
             files={"file": ("photo.heic", heic, "image/heic")},
-            data={"captured_at": str(NOW)},
+            # no captured_at → EXIF fallback (DateTime 306 tag)
         )
 
     assert response.status_code == 200

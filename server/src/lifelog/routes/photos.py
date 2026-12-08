@@ -124,14 +124,21 @@ def _exif_capture_epoch(data: bytes, tz: ZoneInfo) -> int | None:
 async def _resolve_captured_at(
     captured_at: int | None, data: bytes, user_id: int
 ) -> datetime:
-    """Resolve capture time: EXIF (user-timezone aware) → client value → 422."""
+    """Resolve capture time: client value (explicit intent) → EXIF
+    (user-timezone aware, for clients that omit it) → 422.
+
+    An explicitly-provided ``captured_at`` WINS: a client that sends one is
+    asserting intent (the upload modal stamps photos into the recording's
+    window, maintainer directive 2026-12-08). EXIF remains the fallback for
+    phone-direct uploads where upload time ≠ capture time.
+    """
+    if captured_at is not None:
+        return _validate_captured_at(captured_at)
     settings = await get_user_settings(user_id)
     tz = _user_timezone(settings.get("timezone"))
     exif_epoch = _exif_capture_epoch(data, tz)
     if exif_epoch is not None:
         return _validate_captured_at(exif_epoch)
-    if captured_at is not None:
-        return _validate_captured_at(captured_at)
     raise HTTPException(status_code=422, detail="captured_at required")
 
 

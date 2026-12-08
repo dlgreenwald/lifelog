@@ -259,11 +259,14 @@ describe('UploadModal', () => {
       expect(mockApi.uploadRecording).toHaveBeenCalledTimes(1);
       expect(mockApi.uploadPhoto).toHaveBeenCalledTimes(3);
     });
-    const [sentFile, capturedAt] = mockApi.uploadPhoto.mock.calls[0] as [File, number];
-    expect(sentFile.name).toBe('IMG_0001.heic');
-    expect(typeof capturedAt).toBe('number');
-    expect(capturedAt).toBeGreaterThan(0);
-    expect(mockApi.uploadPhoto.mock.calls.map((c) => (c[0] as File).name)).toEqual([
+    // Each photo is stamped inside the recording's window: recorded_at + offset
+    const recordingEpoch = mockApi.uploadRecording.mock.calls[0]![1] as number;
+    const calls = mockApi.uploadPhoto.mock.calls as [File, number][];
+    expect(calls[0][0].name).toBe('IMG_0001.heic');
+    expect(calls[0][1]).toBe(recordingEpoch + 1);
+    expect(calls[1][1]).toBe(recordingEpoch + 2);
+    expect(calls[2][1]).toBe(recordingEpoch + 3);
+    expect(calls.map((c) => c[0].name)).toEqual([
       'IMG_0001.heic',
       'IMG_0002.jpg',
       'IMG_0003.png',

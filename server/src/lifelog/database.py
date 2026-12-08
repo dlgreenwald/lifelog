@@ -2057,7 +2057,7 @@ async def get_sessions_for_reprocessing(user_id: int | None = None) -> list[dict
             rows = await conn.fetch(
                 """
                 SELECT s.id, s.user_id, s.started_at, s.ended_at, s.retry_count,
-                       s.finalize_error_count
+                       s.finalize_error_count, s.offline
                 FROM sessions s
                 WHERE s.status = 'ended'
                   AND NOT EXISTS (
@@ -2086,7 +2086,7 @@ async def get_sessions_for_finalization(user_id: int | None = None) -> list[dict
             rows = await conn.fetch(
                 """
                 SELECT s.id, s.user_id, s.started_at, s.ended_at, s.retry_count,
-                       s.finalize_error_count
+                       s.finalize_error_count, s.offline
                 FROM sessions s
                 WHERE s.status = 'ended'
                   AND s.user_id = $1

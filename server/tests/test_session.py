@@ -905,6 +905,113 @@ class TestHourlyReprocessing:
         assert partition_kwargs["split_reason_after"] is None
 
     @pytest.mark.asyncio
+    async def test_finalize_nosplit_offline_session_single_recording(self):
+        """Maintainer directive 2026-12-08: uploaded (offline) conversations
+        are ONE recording — no media pass, no topic splits, no partitions.
+        The whole file is summarized as a single unit."""
+        from lifelog.worker import _finalize_completed_sessions
+
+        session = {
+            "id": 1,
+            "user_id": 1,
+            "started_at": datetime(2026, 9, 28, 10, 0, 0, tzinfo=UTC),
+            "ended_at": datetime(2026, 9, 28, 10, 30, 0, tzinfo=UTC),
+            "retry_count": 0,
+            "offline": True,
+        }
+        jobs = [
+            {
+                "id": 10,
+                "session_id": 1,
+                "job_type": "full",
+                "status": "done",
+                "window_start": datetime(2026, 9, 28, 10, 0, 0, tzinfo=UTC),
+                "window_end": datetime(2026, 9, 28, 10, 30, 0, tzinfo=UTC),
+                "result": {
+                    "segments": [],
+                    "speaker_map": {},
+                    "speaker_segments": [
+                        {
+                            "speaker": "SPEAKER_00",
+                            "start": 0,
+                            "end": 60,
+                            "text": "first topic here",
+                            "audio": "YQ==",
+                        },
+                        {
+                            "speaker": "SPEAKER_01",
+                            "start": 60,
+                            "end": 120,
+                            "text": "second topic here",
+                            "audio": "YQ==",
+                        },
+                    ],
+                },
+            }
+        ]
+
+        with (
+            patch("lifelog.worker.db") as mock_db,
+            patch("lifelog.ingest.db", mock_db),
+            patch("lifelog.ingest.ingest_recording", new_callable=AsyncMock),
+            patch(
+                "lifelog.worker.get_user_secret",
+                new_callable=AsyncMock,
+                return_value={"id": 1, "encryption_secret": "s", "key_salt": b"salt"},
+            ),
+            patch(
+                "lifelog.worker.audio_crypto.encrypt_audio", return_value="segment.enc"
+            ),
+            patch(
+                "lifelog.worker.summarize_partition",
+                return_value={
+                    "category": "personal",
+                    "title": "Whole upload",
+                    "summary": "s",
+                    "long_summary": "",
+                    "decisions": [],
+                    "todos": [],
+                    "calendar": [],
+                    "notes": [],
+                },
+            ),
+            # Spies that must NOT be reached on the nosplit path
+            patch(
+                "lifelog.worker.detect_splits",
+                side_effect=AssertionError("nosplit must not call detect_splits"),
+            ),
+            patch(
+                "lifelog.worker.classify_media_dialogue",
+                side_effect=AssertionError("nosplit must not classify media"),
+            ),
+            patch("lifelog.worker._reidentify_recording", new_callable=AsyncMock),
+            patch("lifelog.worker._daily_reprocess_user", new_callable=AsyncMock),
+        ):
+            mock_db.get_sessions_for_finalization = AsyncMock(return_value=[session])
+            mock_db.get_transcription_jobs = AsyncMock(return_value=jobs)
+            mock_db.get_recording_audio_filenames = AsyncMock(return_value=["full.enc"])
+            mock_db.get_recording = AsyncMock(return_value=None)
+            mock_db.save_session_recording = AsyncMock(return_value=99)
+            mock_db.save_partition_recording = AsyncMock(return_value=100)
+            mock_db.mark_session_processed = AsyncMock()
+            mock_db.get_session_processed_at = AsyncMock(return_value=None)
+            mock_db.get_unknown_speakers = AsyncMock(return_value=[])
+            mock_db.get_user_settings = AsyncMock(
+                return_value={"language": "auto", "llm_context": ""}
+            )
+            mock_db.check_and_end_inactive_session = AsyncMock(return_value=False)
+            mock_db.delete_stale_partition_recordings = AsyncMock(return_value=0)
+            await _finalize_completed_sessions()
+
+        # ONE recording: the stable session-level recording, no partitions
+        mock_db.save_session_recording.assert_awaited_once()
+        mock_db.save_partition_recording.assert_not_called()
+        # Both segments (both topics) live in the single recording
+        saved = mock_db.save_session_recording.call_args.kwargs["speaker_segments"]
+        assert len(saved) == 2
+        mock_db.mark_session_processed.assert_awaited_once_with(1)
+
+    @pytest.mark.asyncio
     async def test_finalize_splits_media_run_into_own_recording(self):
         """#159: a media run between dialogue stretches becomes its OWN
         not_meaningful recording (no LLM extraction); the dialogue
