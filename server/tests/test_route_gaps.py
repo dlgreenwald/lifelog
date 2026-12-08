@@ -267,3 +267,59 @@ async def test_reidentify_speakers_reindexes_recording():
         )
     assert response.status_code == 200
     mock_ing.assert_awaited_once_with(1, 9)
+
+
+# --- start_of_week user setting ---
+
+
+@pytest.mark.asyncio
+async def test_settings_rejects_invalid_start_of_week():
+    with (
+        patch("lifelog.database.pool", _make_pool(AsyncMock())),
+        patch("lifelog.routes.dashboard.validate_llm_context", side_effect=lambda x: x),
+    ):
+        response = TestClient(_app_with_mocks()).post(
+            "/settings",
+            json={
+                "language": "auto",
+                "llm_context": "",
+                "timezone": "America/New_York",
+                "start_of_week": "monday",
+            },
+        )
+    assert response.status_code == 422
+    assert "start_of_week" in response.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_settings_saves_start_of_week():
+    mock_conn = AsyncMock()
+    with (
+        patch("lifelog.database.pool", _make_pool(mock_conn)),
+        patch("lifelog.routes.dashboard.validate_llm_context", side_effect=lambda x: x),
+    ):
+        response = TestClient(_app_with_mocks()).post(
+            "/settings",
+            json={
+                "language": "auto",
+                "llm_context": "",
+                "timezone": "America/New_York",
+                "start_of_week": "saturday",
+            },
+        )
+    assert response.status_code == 200
+    args = mock_conn.execute.call_args.args
+    sql = args[0]
+    assert "start_of_week = EXCLUDED.start_of_week" in sql
+    assert "saturday" in args  # positional param reached the upsert
+
+
+@pytest.mark.asyncio
+async def test_get_settings_returns_start_of_week_default():
+    mock_conn = AsyncMock()
+    mock_conn.fetchrow.return_value = None  # no settings row → defaults
+    with patch("lifelog.database.pool", _make_pool(mock_conn)):
+        response = TestClient(_app_with_mocks()).get("/settings")
+    assert response.status_code == 200
+    assert response.json()["start_of_week"] == "sunday"
+    assert "start_of_week" in mock_conn.fetchrow.call_args.args[0]

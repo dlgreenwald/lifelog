@@ -16,6 +16,7 @@ function setup(props: {
     language: props.settings?.language ?? 'auto',
     llm_context: props.settings?.llm_context ?? '',
     timezone: props.settings?.timezone ?? 'America/New_York',
+    start_of_week: props.settings?.start_of_week ?? 'sunday',
   };
   const view = render(
     <SettingsForm

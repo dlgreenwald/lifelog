@@ -103,9 +103,11 @@ class UserSettings(BaseModel):
     language: str = "auto"
     llm_context: str = ""
     timezone: str = "America/New_York"
+    start_of_week: str = "sunday"  # 'sunday' | 'saturday'
 
 
 class UserSettingsResponse(BaseModel):
     language: str
     llm_context: str
     timezone: str
+    start_of_week: str

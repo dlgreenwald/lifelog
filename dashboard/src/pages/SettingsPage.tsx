@@ -10,6 +10,7 @@ export default function SettingsPage() {
     language: 'auto',
     llm_context: '',
     timezone: 'America/New_York',
+    start_of_week: 'sunday',
   });
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);

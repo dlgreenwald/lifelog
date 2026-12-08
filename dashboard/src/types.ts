@@ -131,6 +131,8 @@ export interface UserSettings {
     language: string;
     llm_context: string;
     timezone: string;
+    /** Week start day for calendar + week view ('sunday' | 'saturday') */
+    start_of_week: string;
 }
 
 export interface SearchHit {

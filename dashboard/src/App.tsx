@@ -1,5 +1,4 @@
 import { BrowserRouter, Routes, Route, Link, Navigate } from 'react-router-dom';
-import { useState } from 'react';
 import { AuthProvider, useAuth } from './auth/AuthContext';
 import ProtectedRoute from './auth/ProtectedRoute';
 import LoginPage from './pages/LoginPage';
@@ -15,7 +14,7 @@ import { ThemeProvider } from './components/theme-provider';
 import { useTheme } from 'next-themes';
 import { MobileNav } from './components/MobileNav';
 import { setAuthProvider } from './api/client';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useIsMobile } from './hooks/use-mobile';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { faSearch } from '@fortawesome/free-solid-svg-icons';
@@ -26,6 +25,7 @@ function AppRoutes() {
   const { user, getAccessToken, userManager } = useAuth();
   const isMobile = useIsMobile();
   const [calendarOpen, setCalendarOpen] = useState(false);
+  const [weekStartsOn, setWeekStartsOn] = useState<0 | 6>(0);
   useEffect(() => {
     setAuthProvider(getAccessToken, userManager);
   }, [getAccessToken, userManager]);
@@ -33,6 +33,7 @@ function AppRoutes() {
     if (!user) return;
     api.getSettings().then((settings) => {
       setTimezone(settings.timezone);
+      setWeekStartsOn(settings.start_of_week === 'saturday' ? 6 : 0);
     });
   }, [user]);
 
@@ -57,7 +58,7 @@ function AppRoutes() {
         <Routes>
           <Route path="/login" element={user ? <Navigate to="/" replace /> : <LoginPage />} />
           <Route path="/callback" element={<CallbackPage />} />
-          <Route path="/" element={<ProtectedRoute><Calendar calendarOpen={calendarOpen} onCalendarToggle={() => setCalendarOpen(o => !o)} /></ProtectedRoute>} />
+          <Route path="/" element={<ProtectedRoute><Calendar calendarOpen={calendarOpen} onCalendarToggle={() => setCalendarOpen(o => !o)} weekStartsOn={weekStartsOn} /></ProtectedRoute>} />
           <Route path="/recording/:id" element={<ProtectedRoute><RecordingDetail /></ProtectedRoute>} />
           <Route path="/todos" element={<ProtectedRoute><TodoList /></ProtectedRoute>} />
           <Route path="/decisions" element={<ProtectedRoute><DecisionsList /></ProtectedRoute>} />
