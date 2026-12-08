@@ -913,3 +913,79 @@ async def test_insert_live_utterance_demote_scoped_to_session(mock_conn):
     demote_args = mock_conn.execute.call_args.args
     assert demote_args[1] == 1  # session_id scoping param
     assert demote_args[2] == 7  # the new row id exclusion
+
+
+@pytest.mark.asyncio
+async def test_get_audio_files_for_session_reads_jsonb_segment_refs(mock_conn):
+    """#174: the old query referenced a `speaker_segments` TABLE that doesn't
+    exist — per-segment audio refs live in the recordings.speaker_segments
+    JSONB column."""
+    from lifelog.database import get_audio_files_for_session
+
+    mock_conn.fetch.side_effect = [
+        [{"audio_filename": "utt1.enc"}],
+        [{"audio_filename": "seg1.enc"}],
+    ]
+    pool = _make_mock_pool(mock_conn)
+    with patch("lifelog.database.pool", pool):
+        files = await get_audio_files_for_session(5)
+    assert set(files) == {"utt1.enc", "seg1.enc"}
+    seg_sql = mock_conn.fetch.call_args_list[1].args[0]
+    assert "jsonb_typeof(r.speaker_segments::jsonb) = 'array'" in seg_sql
+    assert "speaker_segments ss" not in seg_sql  # the nonexistent table
+
+
+@pytest.mark.asyncio
+async def test_get_all_referenced_audio_filenames_unions_sources(mock_conn):
+    from lifelog.database import get_all_referenced_audio_filenames
+
+    mock_conn.fetch.return_value = [{"audio_filename": f"f{i}.enc"} for i in range(3)]
+    pool = _make_mock_pool(mock_conn)
+    with patch("lifelog.database.pool", pool):
+        refs = await get_all_referenced_audio_filenames()
+    assert refs == {"f0.enc", "f1.enc", "f2.enc"}
+    sql = mock_conn.fetch.call_args.args[0]
+    assert sql.count("UNION") == 2
+    assert "FROM recordings" in sql and "FROM session_utterances" in sql
+
+
+@pytest.mark.asyncio
+async def test_clear_session_audio_refs_blanks_filenames(mock_conn):
+    from lifelog.database import clear_session_audio_refs
+
+    pool = _make_mock_pool(mock_conn)
+    with patch("lifelog.database.pool", pool):
+        await clear_session_audio_refs(9)
+    calls = [
+        c for c in mock_conn.execute.call_args_list if "SET audio_filename" in c.args[0]
+    ]
+    assert len(calls) == 2
+    assert any("UPDATE recordings" in c.args[0] for c in calls)
+    assert any("UPDATE session_utterances" in c.args[0] for c in calls)
+
+
+@pytest.mark.asyncio
+async def test_get_active_session_recording_skips_null_transcript(mock_conn):
+    """Live devices produce utterance rows with transcript=NULL (zero-audio
+    guard / failed chunk in flight) — the active-recording merge must skip
+    them instead of crashing the dashboard's /recording/active endpoint
+    (seen live on deploy 2026-12-08)."""
+    mock_conn.fetchrow.return_value = {
+        "id": 42,
+        "session_id": 7,
+        "started_at": datetime(2026, 12, 8, 12, 0),
+    }
+    mock_conn.fetch.return_value = [
+        {"transcript": None, "named_segments": [], "audio_filename": ""},
+        {
+            "transcript": {"segments": [{"text": "hello", "start": 0.0, "end": 1.0}]},
+            "named_segments": [],
+            "audio_filename": "a.enc",
+        },
+    ]
+    from lifelog.database import get_active_session_recording
+
+    with patch("lifelog.database.pool", _make_mock_pool(mock_conn)):
+        recording = await get_active_session_recording(1)
+    assert recording is not None
+    assert recording["transcript"]["segments"][0]["text"] == "hello"

@@ -616,6 +616,14 @@ async def reprocess_recording_route(
     if not recording:
         raise HTTPException(status_code=404, detail="Recording not found")
 
+    if not recording.get("audio_filename"):
+        # Retention purge (#174) cleared the audio — reprocessing would
+        # produce an empty-transcription job.
+        raise HTTPException(
+            status_code=400,
+            detail="Audio no longer available — reprocessing is unavailable for this recording.",
+        )
+
     session_id = recording.get("session_id")
     if not session_id:
         raise HTTPException(

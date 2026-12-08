@@ -802,7 +802,6 @@ class TestHourlyReprocessing:
             patch(
                 "lifelog.worker._reidentify_recording", new_callable=AsyncMock
             ) as mock_reid,
-            patch("lifelog.worker._cleanup_raw_audio", new_callable=AsyncMock),
             patch("lifelog.worker._daily_reprocess_user", new_callable=AsyncMock),
         ):
             mock_db.get_sessions_for_finalization = AsyncMock(return_value=[session])
@@ -919,7 +918,6 @@ class TestHourlyReprocessing:
             patch(
                 "lifelog.worker._reidentify_recording", new_callable=AsyncMock
             ) as mock_reid,
-            patch("lifelog.worker._cleanup_raw_audio", new_callable=AsyncMock),
             patch("lifelog.worker._daily_reprocess_user", new_callable=AsyncMock),
         ):
             mock_reid.return_value = set()
