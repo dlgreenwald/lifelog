@@ -2265,33 +2265,40 @@ async def get_user_settings(user_id: int) -> dict:
     """Get user settings. Returns defaults if no row exists."""
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
-            "SELECT language, llm_context, timezone FROM user_settings WHERE user_id = $1",
+            "SELECT language, llm_context, timezone, start_of_week FROM user_settings WHERE user_id = $1",
             user_id,
         )
         if row:
             return dict(row)
-        return {"language": "auto", "llm_context": "", "timezone": "America/New_York"}
+        return {
+            "language": "auto",
+            "llm_context": "",
+            "timezone": "America/New_York",
+            "start_of_week": "sunday",
+        }
 
 
 async def save_user_settings(
-    user_id: int, language: str, llm_context: str, timezone: str
+    user_id: int, language: str, llm_context: str, timezone: str, start_of_week: str
 ) -> None:
     """Upsert user settings row."""
     async with pool.acquire() as conn:
         await conn.execute(
             """
-            INSERT INTO user_settings (user_id, language, llm_context, timezone, updated_at)
-            VALUES ($1, $2, $3, $4, NOW())
+            INSERT INTO user_settings (user_id, language, llm_context, timezone, start_of_week, updated_at)
+            VALUES ($1, $2, $3, $4, $5, NOW())
             ON CONFLICT (user_id) DO UPDATE
                 SET language = EXCLUDED.language,
                     llm_context = EXCLUDED.llm_context,
                     timezone = EXCLUDED.timezone,
+                    start_of_week = EXCLUDED.start_of_week,
                     updated_at = EXCLUDED.updated_at
             """,
             user_id,
             language,
             llm_context,
             timezone,
+            start_of_week,
         )
 
 

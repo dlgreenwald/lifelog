@@ -19,7 +19,7 @@ beforeEach(() => {
 
 describe('Settings', () => {
   it('renders settings form', async () => {
-    mockApi.getSettings.mockResolvedValue({ language: 'auto', llm_context: '', timezone: 'America/New_York' });
+    mockApi.getSettings.mockResolvedValue({ language: 'auto', llm_context: '', timezone: 'America/New_York', start_of_week: 'sunday' });
     render(<Settings />);
 
     await waitFor(() => {
@@ -32,7 +32,7 @@ describe('Settings', () => {
   });
 
   it('loads settings on mount', async () => {
-    mockApi.getSettings.mockResolvedValue({ language: 'en', llm_context: 'I am a developer.', timezone: 'America/New_York' });
+    mockApi.getSettings.mockResolvedValue({ language: 'en', llm_context: 'I am a developer.', timezone: 'America/New_York', start_of_week: 'sunday' });
     render(<Settings />);
 
     await waitFor(() => {
@@ -47,7 +47,7 @@ describe('Settings', () => {
   });
 
   it('saves settings', async () => {
-    mockApi.getSettings.mockResolvedValue({ language: 'auto', llm_context: '', timezone: 'America/New_York' });
+    mockApi.getSettings.mockResolvedValue({ language: 'auto', llm_context: '', timezone: 'America/New_York', start_of_week: 'sunday' });
     mockApi.saveSettings.mockResolvedValue({ ok: true });
 
     render(<Settings />);
@@ -70,12 +70,13 @@ describe('Settings', () => {
         language: 'fr',
         llm_context: 'I work as a software engineer.',
         timezone: 'America/New_York',
+        start_of_week: 'sunday',
       });
     });
   });
 
   it('shows success feedback', async () => {
-    mockApi.getSettings.mockResolvedValue({ language: 'auto', llm_context: '', timezone: 'America/New_York' });
+    mockApi.getSettings.mockResolvedValue({ language: 'auto', llm_context: '', timezone: 'America/New_York', start_of_week: 'sunday' });
     mockApi.saveSettings.mockResolvedValue({ ok: true });
 
     render(<Settings />);
@@ -92,7 +93,7 @@ describe('Settings', () => {
   });
 
   it('rejects injection in context', async () => {
-    mockApi.getSettings.mockResolvedValue({ language: 'auto', llm_context: '', timezone: 'America/New_York' });
+    mockApi.getSettings.mockResolvedValue({ language: 'auto', llm_context: '', timezone: 'America/New_York', start_of_week: 'sunday' });
 
     render(<Settings />);
 

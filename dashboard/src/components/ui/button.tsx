@@ -9,8 +9,8 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default: "bg-[hsl(var(--primary)/0.1)] text-[hsl(var(--primary))] border border-[hsl(var(--primary)/0.3)] hover:bg-[hsl(var(--primary)/0.2)]",
-        selected: "bg-[hsl(var(--primary))] text-white hover:bg-[hsl(var(--primary)/0.9)] border border-[hsl(var(--primary))]",
+        default: "bg-[color-mix(in_srgb,var(--primary)_10%,transparent)] text-[var(--primary)] border border-[color-mix(in_srgb,var(--primary)_30%,transparent)] hover:bg-[color-mix(in_srgb,var(--primary)_20%,transparent)]",
+        selected: "bg-[var(--primary)] text-white hover:bg-[color-mix(in_srgb,var(--primary)_90%,transparent)] border border-[var(--primary)]",
         destructive:
           "bg-red-500 text-white hover:bg-red-600 active:bg-red-700",
         outline:

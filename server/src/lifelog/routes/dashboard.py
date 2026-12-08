@@ -781,7 +781,16 @@ async def save_settings(body: UserSettings, user: dict = Depends(validate_oidc_t
             status_code=422,
             detail=f"Invalid timezone: {settings_model.timezone!r}",
         )
+    if settings_model.start_of_week not in ("sunday", "saturday"):
+        raise HTTPException(
+            status_code=422,
+            detail=f"Invalid start_of_week: {settings_model.start_of_week!r}",
+        )
     await save_user_settings(
-        user["id"], settings_model.language, llm_context, settings_model.timezone
+        user["id"],
+        settings_model.language,
+        llm_context,
+        settings_model.timezone,
+        settings_model.start_of_week,
     )
     return {"ok": True}

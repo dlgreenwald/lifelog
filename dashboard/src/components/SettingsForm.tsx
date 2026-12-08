@@ -231,6 +231,25 @@ export default function SettingsForm({
           </select>
         </div>
 
+        {/* Start of week */}
+        <div className="space-y-2">
+          <label htmlFor="start-of-week-select" className="block">
+            <h3 className="text-sm font-medium">Start of week</h3>
+            <p className="text-xs text-muted-foreground">
+              Which day the calendar week view and &ldquo;This Week&rdquo; start on.
+            </p>
+          </label>
+          <select
+            id="start-of-week-select"
+            value={settings.start_of_week}
+            onChange={(e) => onChange({ ...settings, start_of_week: e.target.value })}
+            className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+          >
+            <option value="sunday">Sunday</option>
+            <option value="saturday">Saturday</option>
+          </select>
+        </div>
+
         {/* Feedback */}
         {message && (
           <p className={`text-sm ${message.type === 'success' ? 'text-green-600' : 'text-destructive'}`}>

@@ -49,7 +49,7 @@ async def test_save_and_get_settings():
     """POST then GET round-trips correctly."""
     app = _app_with_mocks()
 
-    async def mock_save(user_id, language, llm_context, timezone):
+    async def mock_save(user_id, language, llm_context, timezone, start_of_week):
         pass
 
     async def mock_get(user_id):
@@ -57,6 +57,7 @@ async def test_save_and_get_settings():
             "language": "en",
             "llm_context": "I work as a developer.",
             "timezone": "America/New_York",
+            "start_of_week": "sunday",
         }
 
     with (

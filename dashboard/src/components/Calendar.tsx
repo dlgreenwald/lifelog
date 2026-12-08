@@ -1,6 +1,6 @@
 import "react-day-picker/style.css";
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { startOfISOWeek, endOfISOWeek, addDays, addWeeks, parseISO } from 'date-fns';
+import { startOfWeek, endOfWeek, addDays, addWeeks, parseISO } from 'date-fns';
 import { dateKey, todayKey, toUTCDate, formatDateLabel } from '../utils/format';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Calendar as ShadcnCalendar } from '@/components/ui/calendar';
@@ -23,22 +23,24 @@ import DayView from './DayView';
 import UploadModal from './UploadModal';
 import type { Recording, CalendarDay, Todo } from '../types';
 
-function getThisWeekRange(): DateRange {
+function getThisWeekRange(weekStartsOn: 0 | 6): DateRange {
   const today = new Date();
-  return { from: startOfISOWeek(today), to: endOfISOWeek(today) };
+  return { from: startOfWeek(today, { weekStartsOn }), to: endOfWeek(today, { weekStartsOn }) };
 }
 
-function getLastWeekRange(): DateRange {
+function getLastWeekRange(weekStartsOn: 0 | 6): DateRange {
   const today = new Date();
   const lastWeek = addWeeks(today, -1);
-  return { from: startOfISOWeek(lastWeek), to: endOfISOWeek(lastWeek) };
+  return { from: startOfWeek(lastWeek, { weekStartsOn }), to: endOfWeek(lastWeek, { weekStartsOn }) };
 }
 interface CalendarProps {
   calendarOpen: boolean;
   onCalendarToggle: () => void;
+  /** First day of the week for the This/Last Week presets and month grid (user setting). */
+  weekStartsOn?: 0 | 6;
 }
 
-export default function Calendar({ calendarOpen, onCalendarToggle }: CalendarProps) {
+export default function Calendar({ calendarOpen, onCalendarToggle, weekStartsOn = 0 }: CalendarProps) {
   const navigate = useNavigate();
   const isMobile = useIsMobile();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -54,7 +56,7 @@ export default function Calendar({ calendarOpen, onCalendarToggle }: CalendarPro
         return { from: fromDate, to: toDate };
       }
     }
-    return getThisWeekRange();
+    return getThisWeekRange(weekStartsOn);
   };
   const [selected, setSelectedState] = useState<DateRange | undefined>(getInitialSelected);
   // Separate state for mobile single-day selection
@@ -304,14 +306,14 @@ export default function Calendar({ calendarOpen, onCalendarToggle }: CalendarPro
         break;
       }
       case 'this-week': {
-        const next = getThisWeekRange();
+        const next = getThisWeekRange(weekStartsOn);
         setSelected(next);
         selectedRef.current = next;
         setSelectedDay(next.from);
         break;
       }
       case 'last-week': {
-        const next = getLastWeekRange();
+        const next = getLastWeekRange(weekStartsOn);
         setSelected(next);
         selectedRef.current = next;
         setSelectedDay(next.from);
@@ -378,6 +380,7 @@ export default function Calendar({ calendarOpen, onCalendarToggle }: CalendarPro
         selected={selectedDay}
         onSelect={handleMobileSelect}
         numberOfMonths={1}
+        weekStartsOn={weekStartsOn}
         onMonthChange={setCurrentMonth}
         modifiers={{
           booked: (date) => bookedDates.has(dateKey(date)),
@@ -405,6 +408,7 @@ export default function Calendar({ calendarOpen, onCalendarToggle }: CalendarPro
         selected={selected}
         onSelect={setSelected}
         numberOfMonths={1}
+        weekStartsOn={weekStartsOn}
         onMonthChange={setCurrentMonth}
         modifiers={{
           booked: (date) => bookedDates.has(dateKey(date)),
@@ -459,6 +463,7 @@ export default function Calendar({ calendarOpen, onCalendarToggle }: CalendarPro
         selected={selected}
         onSelect={setSelected}
         numberOfMonths={1}
+        weekStartsOn={weekStartsOn}
         onMonthChange={setCurrentMonth}
         modifiers={{
           booked: (date) => bookedDates.has(dateKey(date)),
