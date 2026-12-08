@@ -366,6 +366,8 @@ async def get_active_session_recording(user_id: int) -> dict | None:
         all_named = []
         for utt in utterances:
             transcript = utt["transcript"]
+            if transcript is None:
+                continue  # zero-audio/failed chunk in flight — nothing to merge
             if isinstance(transcript, str):
                 transcript = _json.loads(transcript)
             all_segments.extend(transcript.get("segments", []))
@@ -2225,7 +2227,12 @@ async def get_oldest_session_recordings(user_id: int) -> list[dict]:
 
 
 async def get_audio_files_for_session(session_id: int) -> list[str]:
-    """All .enc filenames for a session (utterances + speaker_segments)."""
+    """All .enc filenames for a session (utterances + per-segment refs).
+
+    Speaker segment audio refs live in the recordings.speaker_segments JSONB
+    column — a `speaker_segments` TABLE does not exist in the schema, and the
+    old query referencing one made this function raise (it never ran: its
+    caller, the 24h purge, was unreachable — #174)."""
     async with pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT audio_filename FROM session_utterances "
@@ -2233,9 +2240,17 @@ async def get_audio_files_for_session(session_id: int) -> list[str]:
             session_id,
         )
         seg_rows = await conn.fetch(
-            "SELECT ss.audio_filename FROM speaker_segments ss "
-            "JOIN recordings r ON r.id = ss.recording_id "
-            "WHERE r.session_id = $1 AND ss.audio_filename != ''",
+            """
+            SELECT seg->>'audio_filename' AS audio_filename
+            FROM recordings r,
+                 jsonb_array_elements(
+                     CASE WHEN jsonb_typeof(r.speaker_segments::jsonb) = 'array'
+                          THEN r.speaker_segments::jsonb ELSE '[]'::jsonb END
+                 ) seg
+            WHERE r.session_id = $1
+              AND seg->>'audio_filename' IS NOT NULL
+              AND seg->>'audio_filename' <> ''
+            """,
             session_id,
         )
     names = {r["audio_filename"] for r in rows} | {
@@ -2266,9 +2281,66 @@ async def get_audio_files_for_user(user_id: int) -> list[tuple[str, int]]:
 async def get_session_processed_at(session_id: int) -> datetime | None:
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
-            "SELECT session_processed_at FROM sessions WHERE id = $1", session_id
+            "SELECT session_processed_at FROM sessions WHERE id = $1"
         )
     return row["session_processed_at"] if row else None
+
+
+async def get_all_referenced_audio_filenames() -> set[str]:
+    """Every .enc filename the DB still references, for the dangling-file
+    sweep (#174): recordings, session utterances, and per-segment refs in
+    the recordings.speaker_segments JSONB."""
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT audio_filename FROM recordings WHERE audio_filename != ''
+            UNION
+            SELECT audio_filename FROM session_utterances WHERE audio_filename != ''
+            UNION
+            SELECT seg->>'audio_filename' AS audio_filename
+            FROM recordings r,
+                 jsonb_array_elements(
+                     CASE WHEN jsonb_typeof(r.speaker_segments::jsonb) = 'array'
+                          THEN r.speaker_segments::jsonb ELSE '[]'::jsonb END
+                 ) seg
+            WHERE seg->>'audio_filename' IS NOT NULL
+              AND seg->>'audio_filename' <> ''
+            """
+        )
+    return {r["audio_filename"] for r in rows}
+
+
+async def clear_session_audio_refs(session_id: int) -> None:
+    """Clear a session's audio file references after its files are purged
+    (retention #174) so playback degrades explicitly instead of 404ing on
+    missing files."""
+    async with pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE recordings SET audio_filename = '' WHERE session_id = $1 "
+            "AND audio_filename != ''",
+            session_id,
+        )
+        await conn.execute(
+            "UPDATE session_utterances SET audio_filename = '' WHERE session_id = $1 "
+            "AND audio_filename != ''",
+            session_id,
+        )
+
+
+async def delete_session_utterances(session_id: int) -> None:
+    """Drop the session's `session_utterances` rows (the per-chunk audio
+    manifest) once its audio files are purged (retention #174).
+
+    The dashboard's conversation record lives entirely on the recordings row
+    (title, summaries, transcript via speaker_segments, todos, decisions), so
+    these rows are dead weight after the files are gone. Anything that later
+    needs the session's audio (a reprocess) is already impossible with the
+    files purged — the recordings' cleared refs make that explicit."""
+    async with pool.acquire() as conn:
+        await conn.execute(
+            "DELETE FROM session_utterances WHERE session_id = $1",
+            session_id,
+        )
 
 
 # ── Daily summaries ────────────────────────────────────────────────

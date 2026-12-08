@@ -337,13 +337,15 @@ export default function RecordingDetail() {
       {!isLive && (
         <>
           <button className="delete-button" onClick={handleDelete}>Delete</button>
-          <button
-            className="reprocess-button"
-            onClick={handleReprocess}
-            disabled={reprocessing || recording.pending_reprocessing}
-          >
-            {reprocessing || recording.pending_reprocessing ? 'Reprocessing…' : 'Reprocess'}
-          </button>
+          {recording.audio_filename ? (
+            <button
+              className="reprocess-button"
+              onClick={handleReprocess}
+              disabled={reprocessing || recording.pending_reprocessing}
+            >
+              {reprocessing || recording.pending_reprocessing ? 'Reprocessing…' : 'Reprocess'}
+            </button>
+          ) : null}
           <button
             className="reprocess-button"
             onClick={handleReidentify}

@@ -925,3 +925,88 @@ async def test_daily_reprocess_two_pass_per_category():
         },
         "short_summary": "Work roadmap talk and family dinner plans filled the day.",
     }
+
+
+@pytest.mark.asyncio
+async def test_dangling_audio_sweep_deletes_unreferenced_old_files(tmp_path):
+    """#174 dangling sweep: files no DB row references are deleted once
+    older than the grace period; referenced files and in-flight (recent)
+    files survive."""
+    import os
+    import time as time_mod
+
+    from lifelog import worker
+    from lifelog.crypto import audio_crypto
+
+    real_storage = audio_crypto.storage_path
+    audio_crypto.storage_path = str(tmp_path)
+    try:
+        old_unref = tmp_path / "aaaa1111-1111-4111-8111-111111111111.enc"
+        old_ref = tmp_path / "aaaa2222-2222-4222-8222-222222222222.enc"
+        recent_unref = tmp_path / "aaaa3333-3333-4333-8333-333333333333.enc"
+        for f in (old_unref, old_ref, recent_unref):
+            f.write_bytes(b"x")
+        two_days_ago = time_mod.time() - 72 * 3600
+        os.utime(old_unref, (two_days_ago, two_days_ago))
+        os.utime(old_ref, (two_days_ago, two_days_ago))
+        # recent_unref keeps its fresh mtime (in-flight)
+
+        mock_conn = AsyncMock()
+        with (
+            patch("lifelog.database.pool", _make_mock_pool(mock_conn)),
+            patch.object(
+                worker.db,
+                "get_all_referenced_audio_filenames",
+                new_callable=AsyncMock,
+                return_value={"aaaa2222-2222-4222-8222-222222222222.enc"},
+            ),
+        ):
+            await worker._cleanup_dangling_audio_files()
+
+        assert not old_unref.exists()  # unreferenced + old → deleted
+        assert old_ref.exists()  # referenced → kept
+        assert recent_unref.exists()  # in-flight (grace) → kept
+    finally:
+        audio_crypto.storage_path = real_storage
+
+
+@pytest.mark.asyncio
+async def test_age_purge_drops_utterance_manifest_rows(tmp_path):
+    """#174, same pass: once a session's audio files are purged, its
+    session_utterances rows (the per-chunk audio manifest) are dead weight —
+    the dashboard's conversation record lives on the recordings row. The
+    age purge drops them in the same sweep."""
+    from lifelog import worker
+    from lifelog.crypto import audio_crypto
+
+    real_storage = audio_crypto.storage_path
+    audio_crypto.storage_path = str(tmp_path)
+    try:
+        f = tmp_path / "aaaa4444-4444-4444-8444-444444444444.enc"
+        f.write_bytes(b"x")
+        mock_conn = AsyncMock()
+        mock_conn.fetch.return_value = [{"id": 9}]  # one old session
+        with (
+            patch("lifelog.database.pool", _make_mock_pool(mock_conn)),
+            patch.object(
+                worker.db,
+                "get_audio_files_for_session",
+                new_callable=AsyncMock,
+                return_value=["aaaa4444-4444-4444-8444-444444444444.enc"],
+            ),
+            patch.object(audio_crypto, "delete_audio", return_value=True),
+            patch.object(
+                worker.db, "clear_session_audio_refs", new_callable=AsyncMock
+            ) as mock_clear,
+            patch.object(
+                worker.db, "delete_session_utterances", new_callable=AsyncMock
+            ) as mock_drop,
+        ):
+            await worker._cleanup_user_audio(1)
+
+        mock_clear.assert_awaited_once()
+        mock_drop.assert_awaited_once()
+        # same pass, same session set
+        assert mock_clear.await_args.args[0] == mock_drop.await_args.args[0]
+    finally:
+        audio_crypto.storage_path = real_storage

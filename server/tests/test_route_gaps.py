@@ -378,3 +378,53 @@ async def test_regenerate_daily_summary_rejects_bad_date():
         )
     assert response.status_code == 422
     mock_dirty.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_reprocess_rejected_when_audio_purged():
+    """Retention (#174) clears recordings.audio_filename — reprocessing a
+    purged recording would create an empty-transcription job. The route
+    must reject it instead of queueing a doomed reset."""
+    mock_conn = AsyncMock()
+    pool = _make_pool(mock_conn)
+    with (
+        patch("lifelog.database.pool", pool),
+        patch(
+            "lifelog.routes.dashboard.get_recording",
+            new_callable=AsyncMock,
+            return_value={"id": 9, "user_id": 1, "session_id": 3, "audio_filename": ""},
+        ),
+        patch(
+            "lifelog.routes.dashboard.reset_session_for_reprocessing",
+            new_callable=AsyncMock,
+        ) as mock_reset,
+    ):
+        response = TestClient(_app_with_mocks()).post("/recording/9/reprocess")
+    assert response.status_code == 400
+    assert "no longer available" in response.json()["detail"]
+    mock_reset.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_reprocess_allows_recording_with_audio():
+    with (
+        patch("lifelog.database.pool", _make_pool(AsyncMock())),
+        patch(
+            "lifelog.routes.dashboard.get_recording",
+            new_callable=AsyncMock,
+            return_value={
+                "id": 9,
+                "user_id": 1,
+                "session_id": 3,
+                "audio_filename": "a.enc",
+            },
+        ),
+        patch(
+            "lifelog.routes.dashboard.reset_session_for_reprocessing",
+            new_callable=AsyncMock,
+            return_value=True,
+        ),
+    ):
+        response = TestClient(_app_with_mocks()).post("/recording/9/reprocess")
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "session_id": 3}

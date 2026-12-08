@@ -4,6 +4,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import os
 import time
 from datetime import UTC, date, datetime, timedelta
 
@@ -1938,7 +1939,6 @@ async def _finalize_completed_sessions() -> None:
                 )
 
             await db.mark_session_processed(session["id"])
-            await _cleanup_raw_audio(session["id"])
 
             # ── Speaker re-identification ──
             # Re-ID only the current session's recordings. The corpus-wide
@@ -2043,26 +2043,10 @@ async def _apply_stored_labels(user: dict, speaker_id: int, matches: list[dict])
     return updated_recordings
 
 
-async def _cleanup_raw_audio(session_id: int) -> None:
-    """Delete session_utterance audio files 24h after session is processed."""
-    processed_at = await db.get_session_processed_at(session_id)
-    if not processed_at:
-        return
-    cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=24)
-    if processed_at > cutoff:
-        return  # less than 24h since processed
-    files = await db.get_audio_files_for_session(session_id)
-    deleted = 0
-    for fname in files:
-        if audio_crypto.delete_audio(fname):
-            deleted += 1
-    if deleted:
-        logger.info("cleanup_raw_audio_deleted", session_id=session_id, count=deleted)
-
-
 async def _cleanup_user_audio(user_id: int) -> None:
     """Enforce audio_retention_days and audio_storage_limit_gb for one user."""
-    # Age-based cleanup
+    # Age-based cleanup: delete the FILES and CLEAR the DB references so
+    # playback degrades explicitly instead of 404ing on missing files (#174).
     if settings.audio_retention_days > 0:
         cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(
             days=settings.audio_retention_days
@@ -2077,6 +2061,8 @@ async def _cleanup_user_audio(user_id: int) -> None:
             files = await db.get_audio_files_for_session(session["id"])
             for fname in files:
                 audio_crypto.delete_audio(fname)
+            await db.clear_session_audio_refs(session["id"])
+            await db.delete_session_utterances(session["id"])
             logger.info(
                 "cleanup_age_deleted_session",
                 user_id=user_id,
@@ -2108,8 +2094,43 @@ async def _cleanup_user_audio(user_id: int) -> None:
                     )
 
 
+DANGLING_AUDIO_GRACE_HOURS = 48
+
+
+async def _cleanup_dangling_audio_files() -> None:
+    """Delete audio files on disk that no DB row references anymore.
+
+    Sources of danglers: server restarts mid-queue (drained items' files),
+    the #198 transcript-dedupe repair (per-chunk manifest rows removed while
+    their files remained), and crashed uploads. A 48h grace period spares
+    in-flight uploads whose rows haven't been written yet (#174)."""
+    referenced = await db.get_all_referenced_audio_filenames()
+    storage = audio_crypto.storage_path
+    cutoff = time.time() - DANGLING_AUDIO_GRACE_HOURS * 3600
+    deleted = 0
+    for fname in os.listdir(storage):
+        if not fname.endswith(".enc") or fname in referenced:
+            continue
+        path = os.path.join(storage, fname)
+        try:
+            if os.path.getmtime(path) >= cutoff:
+                continue  # in-flight — grace period
+            os.remove(path)
+            deleted += 1
+        except OSError:
+            continue
+    if deleted:
+        logger.info(
+            "dangling_audio_files_deleted",
+            count=deleted,
+            grace_hours=DANGLING_AUDIO_GRACE_HOURS,
+        )
+
+
 async def _cleanup_audio() -> None:
-    """Enforce audio_retention_days and audio_storage_limit_gb per user."""
+    """Enforce audio_retention_days and audio_storage_limit_gb per user, and
+    purge dangling audio files."""
+    await _cleanup_dangling_audio_files()
     if settings.audio_retention_days == 0 and settings.audio_storage_limit_gb == 0:
         return
     async with db.pool.acquire() as conn:

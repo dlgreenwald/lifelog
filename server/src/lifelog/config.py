@@ -44,7 +44,9 @@ class Settings(BaseSettings):
     # Photo storage
     photos_storage_path: str = "/data/photos"
     audio_storage_limit_gb: float = 0  # 0 = no limit
-    audio_retention_days: int = 0  # 0 = no limit
+    audio_retention_days: int = (
+        7  # 0 = no limit; per #174 (was intended 24h, widened to 7d)
+    )
 
     # Meilisearch
     meili_host: str = "http://meilisearch:7700"

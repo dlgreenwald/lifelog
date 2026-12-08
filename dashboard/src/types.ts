@@ -27,6 +27,7 @@ export interface Recording {
   calendar: CalendarEvent[] | null;
   notes: string | null;
   conversation_changes: ConversationChange[] | null;
+  /** Present while the audio file survives retention (#174); absent/empty = reprocess impossible. */
   audio_filename: string | null;
   category?: string;
   session_id?: number | null;
