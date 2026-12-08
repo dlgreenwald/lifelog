@@ -88,6 +88,20 @@ class _MockConn:
         return False
 
 
+def _sequence_fetchrow(conn, rows):
+    """fetchrow that returns successive rows from a list (None when exhausted)
+    and records calls on the mock conn like _MockConn.fetchrow does."""
+    state = {"i": 0}
+
+    async def fetchrow(*args, **kwargs):
+        conn.calls.append(("fetchrow", args, kwargs))
+        i = state["i"]
+        state["i"] += 1
+        return rows[i] if i < len(rows) else None
+
+    return fetchrow
+
+
 def _store_with(conn):
     from speaker_id.store import VoiceprintStore
 
@@ -100,135 +114,67 @@ def _store_with(conn):
 
 @pytest.mark.asyncio
 async def test_match_and_absorb_resolves_best_speaker():
-    store = _store_with(
-        _MockConn(
-            fetchrow={"embedding": "[1.0, 0.0]", "weight": 2.0, "sample_count": 2}
-        )
+    """The pgvector match returns the best candidate above the threshold."""
+    # one row serves both fetchrows: the SQL match AND the absorb's
+    # FOR UPDATE centroid lock (weight=1.0 triggers the absorb path)
+    conn = _MockConn(
+        fetchrow={
+            "speaker_id": 7,
+            "name": "Alice",
+            "is_self": False,
+            "similarity": 1.0,
+            "embedding": "[1.0, 0.0]",
+            "weight": 2.0,
+            "sample_count": 2,
+        }
     )
-    with patch.object(store, "fetch_user_speakers", new_callable=AsyncMock) as fetch:
-        fetch.return_value = [
-            {
-                "speaker_id": 7,
-                "name": "Alice",
-                "is_self": False,
-                "embedding": "[1.0, 0.0]",
-                "sample_count": 2,
-                "weight": 2.0,
-            },
-            {
-                "speaker_id": 8,
-                "name": "Bob",
-                "is_self": False,
-                "embedding": "[0.0, 1.0]",
-                "sample_count": 1,
-                "weight": 1.0,
-            },
-        ]
-        result = await store.match_and_absorb(1, [1.0, 0.0], weight=1.0)
+    store = _store_with(conn)
+    result = await store.match_and_absorb(1, [1.0, 0.0], weight=1.0)
     assert result["speaker_id"] == 7
     assert result["name"] == "Alice"
     assert result["similarity"] == 1.0
+    match_sql = conn.calls[0][1][0]
+    assert "1 - (vp.embedding <=> $1::vector) >= $3" in match_sql
+    assert "ORDER BY vp.embedding <=> $1::vector" in match_sql
 
 
 @pytest.mark.asyncio
-async def test_match_and_absorb_below_match_threshold_returns_none():
-    store = _store_with(_MockConn())
-    with patch.object(store, "fetch_user_speakers", new_callable=AsyncMock) as fetch:
-        fetch.return_value = [
-            {
-                "speaker_id": 7,
-                "name": "Alice",
-                "is_self": False,
-                "embedding": "[1.0, 0.0]",
-                "sample_count": 2,
-                "weight": 2.0,
-            },
-        ]
-        # Orthogonal to the only print: below the 0.75 match threshold
-        result = await store.match_and_absorb(1, [0.0, 1.0])
-    assert result is None
-
-
-@pytest.mark.asyncio
-async def test_match_only_group_above_absorb_threshold_never_touches_centroid():
-    """Regression (2026-12-08): a group below the enrollment minimums
-    (weight=None) that scores >= absorb_threshold must MATCH without
-    absorbing — the absorb block previously entered with weight=None and
-    crashed the resolve endpoint with a TypeError."""
-    conn = _MockConn()
+async def test_match_and_absorb_no_candidate_above_threshold_returns_none():
+    """No row at/above similarity_threshold → None (no match)."""
+    conn = _MockConn(fetchrow=None)
     store = _store_with(conn)
-    with patch.object(store, "fetch_user_speakers", new_callable=AsyncMock) as fetch:
-        fetch.return_value = [
-            {
-                "speaker_id": 7,
-                "name": "Alice",
-                "is_self": False,
-                "embedding": "[1.0, 0.0]",
-                "sample_count": 2,
-                "weight": 2.0,
-            },
-        ]
-        # Identical to the print (similarity 1.0 >= absorb_threshold) but
-        # weight=None: match-only, the centroid must be untouched.
-        result = await store.match_and_absorb(1, [1.0, 0.0], weight=None)
-    assert result["speaker_id"] == 7
-    assert result["similarity"] == 1.0
-    # No absorb transaction ran against the centroid
-    assert not any(kind == "execute" for kind, _, _ in conn.calls)
+    result = await store.match_and_absorb(1, [0.0, 1.0], weight=None)
+    assert result is None
 
 
 @pytest.mark.asyncio
 async def test_match_and_absorb_high_confidence_updates_centroid():
     """A match above absorb_threshold blends the centroid and bumps counts (#162)."""
-    conn = _MockConn(
-        fetchrow={"embedding": "[1.0, 0.0]", "weight": 2.0, "sample_count": 2}
-    )
+    match_row = {"speaker_id": 7, "name": "Alice", "is_self": False, "similarity": 1.0}
+    centroid_row = {"embedding": "[1.0, 0.0]", "weight": 2.0, "sample_count": 2}
+    conn = _MockConn()
+    # first fetchrow = the SQL match, second = the FOR UPDATE centroid lock
+    conn.fetchrow = _sequence_fetchrow(conn, [match_row, centroid_row])
     store = _store_with(conn)
-    with patch.object(store, "fetch_user_speakers", new_callable=AsyncMock) as fetch:
-        fetch.return_value = [
-            {
-                "speaker_id": 7,
-                "name": "Alice",
-                "is_self": False,
-                "embedding": "[1.0, 0.0]",
-                "sample_count": 2,
-                "weight": 2.0,
-            },
-        ]
-        result = await store.match_and_absorb(1, [1.0, 0.0], weight=1.0)
+    result = await store.match_and_absorb(1, [1.0, 0.0], weight=1.0)
     assert result["speaker_id"] == 7
-    # The centroid absorb must have run: blended UPDATE with the sample's
-    # duration weight as the 4th bind parameter (#162 duration-weighted mean)
     update_sql, update_args = next(
         (args[0], args) for kind, args, _ in conn.calls if kind == "execute"
     )
     assert "weight = weight + $4" in update_sql
     assert "sample_count = sample_count + 1" in update_sql
     assert update_args[3] == 1.0
-    assert "FOR UPDATE" in next(
-        args[0] for kind, args, _ in conn.calls if kind == "fetchrow"
-    )
+    assert "FOR UPDATE" in conn.calls[1][1][0]
 
 
 @pytest.mark.asyncio
 async def test_match_and_absorb_below_absorb_threshold_skips_update():
-    """Match above 0.75 but below 0.85 resolves the label without touching the centroid."""
-    conn = _MockConn()
+    """Match above match (0.75) but below absorb (0.85) resolves the label
+    without touching the centroid."""
+    match_row = {"speaker_id": 7, "name": "Alice", "is_self": False, "similarity": 0.8}
+    conn = _MockConn(fetchrow=match_row)
     store = _store_with(conn)
-    with patch.object(store, "fetch_user_speakers", new_callable=AsyncMock) as fetch:
-        fetch.return_value = [
-            {
-                "speaker_id": 7,
-                "name": "Alice",
-                "is_self": False,
-                "embedding": "[1.0, 0.0]",
-                "sample_count": 2,
-                "weight": 2.0,
-            },
-        ]
-        # ~0.893 similarity to [1,0] — above match (0.75), below absorb (0.85)? No:
-        # pick a vector at ~0.8: [0.8, 0.6] normalized
-        result = await store.match_and_absorb(1, [0.8, 0.6], weight=1.0)
+    result = await store.match_and_absorb(1, [0.8, 0.6], weight=1.0)
     assert result["speaker_id"] == 7
     assert not any(kind == "execute" for kind, _, _ in conn.calls)
 
@@ -236,21 +182,12 @@ async def test_match_and_absorb_below_absorb_threshold_skips_update():
 @pytest.mark.asyncio
 async def test_match_without_weight_never_absorbs():
     """No weight (non-eligible group) → match-only: clips below the enrollment
-    minimums may resolve a label but never enter the VP (#162 policy)."""
-    conn = _MockConn()
+    minimums may resolve a label but never enter the VP (#162 policy).
+    Regression: the absorb block used to enter with weight=None and crash."""
+    match_row = {"speaker_id": 7, "name": "Alice", "is_self": False, "similarity": 1.0}
+    conn = _MockConn(fetchrow=match_row)
     store = _store_with(conn)
-    with patch.object(store, "fetch_user_speakers", new_callable=AsyncMock) as fetch:
-        fetch.return_value = [
-            {
-                "speaker_id": 7,
-                "name": "Alice",
-                "is_self": False,
-                "embedding": "[1.0, 0.0]",
-                "sample_count": 2,
-                "weight": 2.0,
-            },
-        ]
-        result = await store.match_and_absorb(1, [1.0, 0.0], weight=None)
+    result = await store.match_and_absorb(1, [1.0, 0.0], weight=None)
     assert result["speaker_id"] == 7
     assert result["similarity"] == 1.0
     assert not any(kind == "execute" for kind, _, _ in conn.calls)
@@ -729,7 +666,6 @@ class TestRecordingEmbeddingStore:
 
         centroid = "[" + ",".join("1.0" for _ in range(192)) + "]"
         same = "[" + ",".join("0.99" for _ in range(192)) + "]"
-        far = "[" + ",".join("-1.0" for _ in range(192)) + "]"
 
         async def fetchrow(query, *args, **kwargs):
             assert "voiceprints" in query
@@ -738,18 +674,15 @@ class TestRecordingEmbeddingStore:
         async def fetch(query, *args, **kwargs):
             assert "recording_embeddings" in query
             assert "speaker_id IS NULL" in query  # only claimable rows
+            # the SQL-side cosine filter (pgvector <=>) does the thresholding
+            assert "1 - (embedding <=> $2::vector) >= $3" in query
             return [
                 {
                     "recording_id": 555,
                     "label_key": "0:S1",
                     "embedding": same,
                     "duration": 30.0,
-                },
-                {
-                    "recording_id": 556,
-                    "label_key": "1:S2",
-                    "embedding": far,
-                    "duration": 30.0,
+                    "similarity": 0.995,
                 },
             ]
 

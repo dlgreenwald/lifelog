@@ -82,6 +82,12 @@ class VoiceprintStore:
     ) -> dict | None:
         """Match against the user's prints; absorb enrollment-quality matches.
 
+        Matching runs in Postgres via pgvector's cosine-distance operator
+        (``<=>``) as an EXACT scan (no ANN index) — deterministic and
+        identical to brute-force cosine, with the math in C. Only
+        candidates at or above ``similarity_threshold`` are returned, best
+        first.
+
         Returns {speaker_id, name, similarity} for a match (absorbed or not),
         or None. The centroid only absorbs **enrollment-quality samples**: the
         caller passes ``weight`` only when the group meets the enrollment
@@ -91,16 +97,26 @@ class VoiceprintStore:
         updates; weight units are seconds of non-overlap audio (capped) for
         service-written rows, legacy print counts for backfilled rows.
         """
-        candidates = await self.fetch_user_speakers(user_id)
-        best: dict | None = None
-        best_score = -1.0
-        for cand in candidates:
-            score = _cosine(embedding, _parse_vector(cand["embedding"]))
-            if score > best_score:
-                best_score = score
-                best = cand
-        if best is None or best_score < settings.similarity_threshold:
+        vec_literal = _vector_literal(embedding)
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                SELECT vp.speaker_id, s.name, s.is_self,
+                       1 - (vp.embedding <=> $1::vector) AS similarity
+                FROM voiceprints vp JOIN speakers s ON s.id = vp.speaker_id
+                WHERE vp.user_id = $2
+                  AND 1 - (vp.embedding <=> $1::vector) >= $3
+                ORDER BY vp.embedding <=> $1::vector
+                LIMIT 1
+                """,
+                vec_literal,
+                user_id,
+                settings.similarity_threshold,
+            )
+        if row is None:
             return None
+        best = dict(row)
+        best_score = float(best["similarity"])
 
         if weight is not None and best_score >= settings.absorb_threshold:
             async with self.pool.acquire() as conn, conn.transaction():
@@ -379,25 +395,26 @@ class VoiceprintStore:
                 stored = await conn.fetch(
                     """
                     SELECT recording_id, label_key,
-                           embedding::text AS embedding, duration
+                           embedding::text AS embedding, duration,
+                           1 - (embedding <=> $2::vector) AS similarity
                     FROM recording_embeddings
                     WHERE user_id = $1 AND speaker_id IS NULL
+                      AND 1 - (embedding <=> $2::vector) >= $3
                     """,
                     user_id,
+                    _vector_literal(centroid),
+                    settings.similarity_threshold,
                 )
             matches: list[dict[str, Any]] = []
             absorbed_weight = 0.0
             absorbed_sum = [0.0] * len(centroid)
             for row in stored:
                 vec = _parse_vector(row["embedding"])
-                score = _cosine(centroid, vec)
-                if score < settings.similarity_threshold:
-                    continue
                 matches.append(
                     {
                         "recording_id": row["recording_id"],
                         "label_key": row["label_key"],
-                        "similarity": round(score, 4),
+                        "similarity": round(float(row["similarity"]), 4),
                         "speaker_id": speaker_id,
                         "name": name,
                     }
