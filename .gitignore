@@ -185,3 +185,4 @@ hardware/*.erc
 hardware/*_sklib*.py
 # KiCad per-user project settings
 *.kicad_prl
+scripts/rerun_pass2.py
