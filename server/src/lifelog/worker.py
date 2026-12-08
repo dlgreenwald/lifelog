@@ -269,23 +269,28 @@ async def _session_worker(session_id: int) -> None:
                     segments = event.get("segments", [])
 
         try:
-            await db.append_session_utterance(
+            # Live path: one row per chunk as the audio manifest, with only
+            # the newest row carrying the transcript JSON (transcription-live
+            # returns the full session buffer per chunk — storing it per row
+            # duplicated it 88× over, session 3936, #198). Older rows keep
+            # their audio_filename for the full-job audio assembly.
+            row_id = await db.insert_live_utterance(
                 session_id,
                 utt_id,
                 audio_fn,
                 {"segments": segments},
-                [],
                 utterance_timestamp=utterance_time,
             )
             logger.info(
                 "session_worker_row_inserted",
                 session_id=session_id,
                 utterance_id=utt_id,
+                row_id=row_id,
                 segment_count=len(segments),
             )
         except Exception:
             logger.exception(
-                "session_worker_append_error",
+                "session_worker_insert_error",
                 session_id=session_id,
                 utterance_id=utt_id,
             )

@@ -1359,6 +1359,55 @@ async def reset_session_for_reprocessing(session_id: int) -> bool:
         return True
 
 
+async def insert_live_utterance(
+    session_id: int,
+    utterance_id: int,
+    audio_filename: str,
+    transcript: dict,
+    utterance_timestamp: datetime | None = None,
+) -> int:
+    """Live path: one row per chunk as the AUDIO MANIFEST, but only the
+    newest row carries the transcript JSON.
+
+    transcription-live returns the full running transcript buffer for every
+    chunk; storing it per row duplicated hundreds of KB per session
+    (#198 — session 3936 held 88 identical 16.5 KB transcripts). The rows must
+    survive because the full-job audio assembly reads their
+    ``audio_filename`` in time order (get_job_audio), so older rows are
+    demoted to manifest-only (transcript NULL) instead of deleted.
+
+    Returns the new row id.
+    """
+    async with pool.acquire() as conn, conn.transaction():
+        row = await conn.fetchrow(
+            """
+                INSERT INTO session_utterances
+                    (session_id, utterance_id, audio_filename, transcript,
+                     named_segments, created_at)
+                VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, COALESCE($6, NOW()))
+                RETURNING id
+                """,
+            session_id,
+            utterance_id,
+            audio_filename,
+            json.dumps(transcript),
+            json.dumps([]),
+            utterance_timestamp,
+        )
+        await conn.execute(
+            """
+                UPDATE session_utterances
+                SET transcript = NULL
+                WHERE session_id = $1
+                  AND id <> $2
+                  AND transcript IS NOT NULL
+                """,
+            session_id,
+            row["id"],
+        )
+        return row["id"]
+
+
 async def append_session_utterance(
     session_id: int,
     utterance_id: int,
@@ -1700,16 +1749,40 @@ async def fail_transcription_job(job_id: int, error: str) -> bool:
 async def update_session_utterances_transcript_by_session(
     session_id: int, transcript: dict
 ) -> None:
-    """Update transcript for all utterances in a session (offline sessions)."""
-    async with pool.acquire() as conn:
-        await conn.execute(
+    """Write the final transcript to the session's LATEST row; demote older
+    rows to manifest-only (transcript NULL).
+
+    Older rows must survive as the audio manifest (get_job_audio reads their
+    ``audio_filename`` in time order), and storing the full final transcript
+    on every row re-inflates the storage the live-path demotion just fixed
+    (#198)."""
+    async with pool.acquire() as conn, conn.transaction():
+        row = await conn.fetchrow(
             """
-            UPDATE session_utterances SET transcript = $2::jsonb
-            WHERE session_id = $1
-            """,
+                UPDATE session_utterances SET transcript = $2::jsonb
+                WHERE id = (
+                    SELECT id FROM session_utterances
+                    WHERE session_id = $1
+                    ORDER BY created_at DESC
+                    LIMIT 1
+                )
+                RETURNING id
+                """,
             session_id,
-            transcript,
+            json.dumps(transcript),
         )
+        if row is not None:
+            await conn.execute(
+                """
+                    UPDATE session_utterances
+                    SET transcript = NULL
+                    WHERE session_id = $1
+                      AND id <> $2
+                      AND transcript IS NOT NULL
+                    """,
+                session_id,
+                row["id"],
+            )
 
 
 async def get_speaker_segments_for_recording(recording_id: int) -> list[dict]:

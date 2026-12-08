@@ -878,3 +878,38 @@ async def test_delete_conversation_uses_supported_client_api():
     mock_index.delete_documents.assert_called_once_with(
         filter="user_id = 1 AND conversation_id = 99"
     )
+
+
+@pytest.mark.asyncio
+async def test_insert_live_utterance_inserts_and_demotes_older_transcripts(mock_conn):
+    """Live path (#198): one row per chunk as the AUDIO MANIFEST, but only
+    the newest row carries the transcript JSON — older rows are demoted to
+    transcript NULL (their audio_filename feeds the full-job audio
+    assembly)."""
+    from lifelog.database import insert_live_utterance
+
+    mock_conn.fetchrow.return_value = {"id": 7}
+    pool = _make_mock_pool(mock_conn)
+    with patch("lifelog.database.pool", pool):
+        row_id = await insert_live_utterance(1, 99, "chunk.enc", {"segments": []}, None)
+    assert row_id == 7
+    insert_sql = mock_conn.fetchrow.call_args.args[0]
+    assert "INSERT INTO session_utterances" in insert_sql
+    demote_sql = mock_conn.execute.call_args.args[0]
+    assert "SET transcript = NULL" in demote_sql
+    assert "id <> $2" in demote_sql
+    assert "transcript IS NOT NULL" in demote_sql
+
+
+@pytest.mark.asyncio
+async def test_insert_live_utterance_demote_scoped_to_session(mock_conn):
+    """The demotion must not touch other sessions' transcript rows."""
+    from lifelog.database import insert_live_utterance
+
+    mock_conn.fetchrow.return_value = {"id": 7}
+    pool = _make_mock_pool(mock_conn)
+    with patch("lifelog.database.pool", pool):
+        await insert_live_utterance(1, 99, "chunk.enc", {"segments": []}, None)
+    demote_args = mock_conn.execute.call_args.args
+    assert demote_args[1] == 1  # session_id scoping param
+    assert demote_args[2] == 7  # the new row id exclusion

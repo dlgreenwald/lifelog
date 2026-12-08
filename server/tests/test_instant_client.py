@@ -82,7 +82,7 @@ class TestInstantDegrade:
 
         task = asyncio.create_task(w._session_worker(session_id))
         for _ in range(200):
-            if mock_db.append_session_utterance.await_count:
+            if mock_db.insert_live_utterance.await_count:
                 break
             await asyncio.sleep(0.01)
         task.cancel()
@@ -110,15 +110,15 @@ class TestInstantDegrade:
             patch("lifelog.worker.instant_wait_for_event", new_callable=AsyncMock),
             patch("lifelog.worker.db") as mock_db,
         ):
-            mock_db.append_session_utterance = AsyncMock()
+            mock_db.insert_live_utterance = AsyncMock(return_value=1)
             mock_db.create_session_quick_job = AsyncMock()
             await self._run_worker_until_append(7, mock_db)
 
         # Retried once (reconnect + feed again)
         assert mock_open.await_count == 2
         # Row stored with empty transcript so finalize can transcribe it
-        mock_db.append_session_utterance.assert_awaited_once()
-        args = mock_db.append_session_utterance.await_args.args
+        mock_db.insert_live_utterance.assert_awaited_once()
+        args = mock_db.insert_live_utterance.await_args.args
         assert args[0] == 7
         assert args[1] == 5
         assert args[3] == {"segments": []}
@@ -143,13 +143,13 @@ class TestInstantDegrade:
             ) as mock_wait,
             patch("lifelog.worker.db") as mock_db,
         ):
-            mock_db.append_session_utterance = AsyncMock()
+            mock_db.insert_live_utterance = AsyncMock(return_value=1)
             mock_db.create_session_quick_job = AsyncMock()
             await self._run_worker_until_append(8, mock_db)
 
         assert mock_wait.await_count == 2  # one retry after the first timeout
-        mock_db.append_session_utterance.assert_awaited_once()
-        args = mock_db.append_session_utterance.await_args.args
+        mock_db.insert_live_utterance.assert_awaited_once()
+        args = mock_db.insert_live_utterance.await_args.args
         assert args[0] == 8
         assert args[3] == {"segments": []}
         mock_db.create_session_quick_job.assert_not_called()
