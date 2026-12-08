@@ -16,6 +16,12 @@ dependencies = [
     "python-multipart>=0.0.6",
     "soundfile>=0.12.1",
     "asyncpg>=0.29.0",
+    # Security floors (pip-audit gate, 2026-12-08): transitive deps resolved to
+    # vulnerable versions on fresh venvs — keep at or above the fixed releases.
+    "filelock>=4.3.0",
+    "msgpack>=1.2.3",
+    "certifi>=2026.10.18",
+    "setuptools>=84.1.0",
 ]
 
 [project.optional-dependencies]
