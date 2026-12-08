@@ -18,6 +18,7 @@ interface UploadModalProps {
 }
 
 const ACCEPTED_EXTENSIONS = '.m4a,.mp3,.wav,.3gp,.aac,.amr,.ogg,.opus,.flac,.caf';
+const ACCEPTED_IMAGE_EXTENSIONS = 'image/*,.heic,.heif';
 
 function toDatetimeLocal(date: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0');
@@ -36,10 +37,13 @@ function datetimeLocalToEpoch(value: string): number {
 
 export default function UploadModal({ open, onOpenChange, onUploaded }: UploadModalProps) {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [selectedImages, setSelectedImages] = useState<File[]>([]);
   const [recordedAt, setRecordedAt] = useState<string>(toDatetimeLocal(new Date()));
   const [isDragging, setIsDragging] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Summary of a partially-failed photo batch; keeps the modal open so it is visible. */
+  const [photoSummary, setPhotoSummary] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -75,32 +79,64 @@ export default function UploadModal({ open, onOpenChange, onUploaded }: UploadMo
     fileInputRef.current?.click();
   }, []);
 
+  const handleImagesChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    setSelectedImages(Array.from(e.target.files ?? []));
+    setError(null);
+  }, []);
+
   const handleSubmit = useCallback(async () => {
     if (!selectedFile) {
       setError('Please select an audio file.');
       return;
     }
     setError(null);
+    setPhotoSummary(null);
     setIsUploading(true);
     try {
       const recordedAtEpoch = datetimeLocalToEpoch(recordedAt);
       await api.uploadRecording(selectedFile, recordedAtEpoch);
+
+      // Upload photos after the recording succeeds. One image failing must
+      // not abort the others; collect results and summarize.
+      let photoSummary: string | null = null;
+      if (selectedImages.length > 0) {
+        const capturedAt = Math.floor(Date.now() / 1000);
+        let uploaded = 0;
+        for (const image of selectedImages) {
+          try {
+            await api.uploadPhoto(image, capturedAt);
+            uploaded += 1;
+          } catch {
+            // Keep going with the remaining images.
+          }
+        }
+        if (uploaded < selectedImages.length) {
+          photoSummary = `${uploaded}/${selectedImages.length} photos uploaded`;
+        }
+      }
+
       setSelectedFile(null);
+      setSelectedImages([]);
       setRecordedAt(toDatetimeLocal(new Date()));
-      onOpenChange(false);
+      setPhotoSummary(photoSummary);
       onUploaded?.();
+      if (!photoSummary) {
+        onOpenChange(false);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Upload failed.');
     } finally {
       setIsUploading(false);
     }
-  }, [selectedFile, recordedAt, onOpenChange, onUploaded]);
+  }, [selectedFile, selectedImages, recordedAt, onOpenChange, onUploaded]);
 
   const handleOpenChange = useCallback((nextOpen: boolean) => {
     if (!nextOpen) {
       // Reset state when closing
       setSelectedFile(null);
+      setSelectedImages([]);
       setError(null);
+      setPhotoSummary(null);
       setIsDragging(false);
       setRecordedAt(toDatetimeLocal(new Date()));
     }
@@ -190,6 +226,34 @@ export default function UploadModal({ open, onOpenChange, onUploaded }: UploadMo
               </>
             )}
           </div>
+
+          {/* Photos (optional) */}
+          <div className="space-y-1.5">
+            <label htmlFor="photos-input" className="text-sm font-medium">
+              Photos (optional)
+            </label>
+            <Input
+              id="photos-input"
+              type="file"
+              multiple
+              accept={ACCEPTED_IMAGE_EXTENSIONS}
+              onChange={handleImagesChange}
+              className="text-sm text-muted-foreground file:mr-3 file:cursor-pointer file:rounded-md file:border-0 file:bg-muted file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-foreground"
+            />
+            <p className="text-xs text-muted-foreground">
+              Attach photos to this recording. HEIC is converted on the server.
+            </p>
+            {selectedImages.length > 0 && (
+              <p className="text-xs font-medium" data-testid="photos-selected">
+                {selectedImages.length} photo{selectedImages.length === 1 ? '' : 's'} selected
+                {` (${selectedImages.map((img) => img.name).join(', ')})`}
+              </p>
+            )}
+          </div>
+
+          {photoSummary && (
+            <p className="text-sm text-destructive" role="status">{photoSummary}</p>
+          )}
 
           {error && (
             <p className="text-sm text-destructive">{error}</p>

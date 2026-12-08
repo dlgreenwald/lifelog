@@ -27,6 +27,7 @@ vi.mock('@/components/ui/dialog', () => ({
 vi.mock('../api/client', () => ({
   api: {
     uploadRecording: vi.fn(),
+    uploadPhoto: vi.fn(),
   },
 }));
 
@@ -39,6 +40,19 @@ function setFileInput(input: HTMLInputElement, file: File) {
     configurable: true,
   });
   fireEvent.change(input);
+}
+
+// The photos input accepts 0..n images (multiple)
+function setImagesInput(input: HTMLInputElement, files: File[]) {
+  Object.defineProperty(input, 'files', {
+    value: files,
+    configurable: true,
+  });
+  fireEvent.change(input);
+}
+
+function getImagesInput(): HTMLInputElement {
+  return document.querySelector('input[accept="image/*,.heic,.heif"]') as HTMLInputElement;
 }
 
 describe('UploadModal', () => {
@@ -196,5 +210,98 @@ describe('UploadModal', () => {
     renderModal(false);
     expect(screen.queryByTestId('dialog')).not.toBeInTheDocument();
     expect(screen.queryByText('Upload Recording')).not.toBeInTheDocument();
+  });
+
+  it('shows count of selected images', async () => {
+    renderModal();
+    const images = getImagesInput();
+    setImagesInput(images, [
+      new File(['a'], 'IMG_0001.heic', { type: 'image/heic' }),
+      new File(['b'], 'IMG_0002.jpg', { type: 'image/jpeg' }),
+    ]);
+    await waitFor(() => {
+      expect(screen.getByTestId('photos-selected')).toHaveTextContent(
+        '2 photos selected (IMG_0001.heic, IMG_0002.jpg)'
+      );
+    });
+  });
+
+  it('uploads each selected image via uploadPhoto with capturedAt after the recording', async () => {
+    const user = userEvent.setup();
+    renderModal();
+    const file = new File(['abc'], 'recording.m4a', { type: 'audio/m4a' });
+    setFileInput(document.querySelector('input[type="file"]') as HTMLInputElement, file);
+    setImagesInput(getImagesInput(), [
+      new File(['a'], 'IMG_0001.heic', { type: 'image/heic' }),
+      new File(['b'], 'IMG_0002.jpg', { type: 'image/jpeg' }),
+      new File(['c'], 'IMG_0003.png', { type: 'image/png' }),
+    ]);
+    await waitFor(() => {
+      expect(screen.getByTestId('photos-selected')).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole('button', { name: /upload/i }));
+    await waitFor(() => {
+      expect(mockApi.uploadRecording).toHaveBeenCalledTimes(1);
+      expect(mockApi.uploadPhoto).toHaveBeenCalledTimes(3);
+    });
+    const [sentFile, capturedAt] = mockApi.uploadPhoto.mock.calls[0] as [File, number];
+    expect(sentFile.name).toBe('IMG_0001.heic');
+    expect(typeof capturedAt).toBe('number');
+    expect(capturedAt).toBeGreaterThan(0);
+    expect(mockApi.uploadPhoto.mock.calls.map((c) => (c[0] as File).name)).toEqual([
+      'IMG_0001.heic',
+      'IMG_0002.jpg',
+      'IMG_0003.png',
+    ]);
+    // All images succeeded — modal closes as usual
+    await waitFor(() => {
+      expect(mockApi.uploadRecording.mock.calls[0]![1]).toBeGreaterThan(0);
+    });
+  });
+
+  it('uploads remaining images when one fails and shows a summary; recording still succeeds', async () => {
+    const onOpenChange = vi.fn();
+    const onUploaded = vi.fn();
+    mockApi.uploadRecording.mockResolvedValueOnce({ status: 'ok', session_id: 1, recording_id: 2 });
+    mockApi.uploadPhoto.mockResolvedValueOnce({ photo_id: 1 });
+    mockApi.uploadPhoto.mockRejectedValueOnce(new Error('Photo upload failed: 415 Unsupported Media Type'));
+    mockApi.uploadPhoto.mockResolvedValueOnce({ photo_id: 3 });
+    const user = userEvent.setup();
+    render(
+      <UploadModal open={true} onOpenChange={onOpenChange} onUploaded={onUploaded} />
+    );
+    const file = new File(['abc'], 'recording.m4a', { type: 'audio/m4a' });
+    setFileInput(document.querySelector('input[type="file"]') as HTMLInputElement, file);
+    setImagesInput(getImagesInput(), [
+      new File(['a'], 'IMG_0001.heic', { type: 'image/heic' }),
+      new File(['b'], 'IMG_0002.jpg', { type: 'image/jpeg' }),
+      new File(['c'], 'IMG_0003.png', { type: 'image/png' }),
+    ]);
+    await user.click(screen.getByRole('button', { name: /upload/i }));
+    await waitFor(() => {
+      // The failing image did not abort the others
+      expect(mockApi.uploadPhoto).toHaveBeenCalledTimes(3);
+      expect(mockApi.uploadRecording).toHaveBeenCalledTimes(1);
+      expect(onUploaded).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByText('2/3 photos uploaded')).toBeInTheDocument();
+    // Recording succeeded — modal is not closed as a failed upload
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+  });
+
+  it('does not upload photos when the recording upload fails', async () => {
+    const user = userEvent.setup();
+    mockApi.uploadRecording.mockRejectedValueOnce(new Error('Server error'));
+    renderModal();
+    const file = new File(['abc'], 'recording.m4a', { type: 'audio/m4a' });
+    setFileInput(document.querySelector('input[type="file"]') as HTMLInputElement, file);
+    setImagesInput(getImagesInput(), [
+      new File(['a'], 'IMG_0001.heic', { type: 'image/heic' }),
+    ]);
+    await user.click(screen.getByRole('button', { name: /upload/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Server error')).toBeInTheDocument();
+    });
+    expect(mockApi.uploadPhoto).not.toHaveBeenCalled();
   });
 });

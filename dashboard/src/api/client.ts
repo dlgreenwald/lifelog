@@ -68,6 +68,28 @@ export const api = {
     const blob = await resp.blob();
     return URL.createObjectURL(blob);
   },
+  uploadPhoto: async (file: File, capturedAt?: number): Promise<{ photo_id: number; duplicate?: boolean }> => {
+    const formData = new FormData();
+    formData.append('file', file);
+    if (capturedAt !== undefined) {
+      formData.append('captured_at', String(capturedAt));
+    }
+    // Omit Content-Type so the browser sets the multipart boundary.
+    const headers: Record<string, string> = {};
+    if (_getToken) {
+      const token = await _getToken();
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+    }
+    const response = await fetch(`${API_BASE}/photos`, {
+      method: 'POST',
+      headers,
+      body: formData,
+    });
+    if (!response.ok) {
+      throw new Error(`Photo upload failed: ${response.statusText}`);
+    }
+    return response.json();
+  },
   getCalendar: (year: number, month: number) =>
     fetchApi(`/dashboard/calendar/${year}/${month}`),
   getRecordings: (date: string, category?: string) =>
