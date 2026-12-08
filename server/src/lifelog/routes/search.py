@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, Query
 from lifelog import ingest
 from lifelog import search as search_module
 from lifelog.auth import validate_oidc_token
+from lifelog.database import count_photos_for_recordings
 
 # Raw Meilisearch hits fetched per query before conversation dedup + slicing.
 # Effectively the whole corpus for a personal life-log (observed: real queries
@@ -88,6 +89,7 @@ async def search_route(
     hits = _consolidate_by_conversation(
         result["hits"], phrase=q.strip().strip('"').strip("'")
     )
+    await _enrich_with_photos(user["id"], hits)
     return {
         "hits": hits[offset : offset + limit],
         "total": len(hits),
@@ -97,6 +99,27 @@ async def search_route(
         "query": q,
         "allStopWords": False,
     }
+
+
+async def _enrich_with_photos(user_id: int, hits: list[dict]) -> None:
+    """Attach ``has_photos``/``photo_count`` to hits whose recording has
+    photos associated by the #151 captured_at-in-window rule (query-time,
+    one set-based query — the Meili index carries no time-of-day data, and
+    an index attribute would need reindex wiring on every photo
+    upload/delete). Hits are mutated in place; the badge renders on every
+    consolidated hit of a conversation, and the card's existing navigation
+    to recording detail is where the photos are shown."""
+    conversation_ids = sorted({h["conversation_id"] for h in hits})
+    if not conversation_ids:
+        return
+    photo_counts = await count_photos_for_recordings(user_id, conversation_ids)
+    if not photo_counts:
+        return
+    for hit in hits:
+        count = photo_counts.get(hit["conversation_id"])
+        if count:
+            hit["has_photos"] = True
+            hit["photo_count"] = count
 
 
 def _count_matches(matches: dict | None) -> int:

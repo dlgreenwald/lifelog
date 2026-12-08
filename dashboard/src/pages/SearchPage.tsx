@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { faSearch, faFilter, faX } from '@fortawesome/free-solid-svg-icons';
+import { faSearch, faFilter, faX, faCamera } from '@fortawesome/free-solid-svg-icons';
 import { api } from '../api/client';
 import type { SearchHit, SearchResponse, Facets } from '../types';
 import { Button } from '@/components/ui/button';
@@ -522,6 +522,15 @@ function SearchHitCard({
         {totalMatches > 1 && (
           <span className="text-xs bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200 px-1.5 py-0.5 rounded-full">
             {totalMatches} matches
+          </span>
+        )}
+        {hit.has_photos && (
+          <span
+            className="text-xs bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200 px-1.5 py-0.5 rounded-full"
+            title={`${hit.photo_count ?? 0} photo${hit.photo_count === 1 ? '' : 's'} captured during this conversation — visible in recording detail`}
+          >
+            <FontAwesomeIcon icon={faCamera} className="mr-1" />
+            {hit.photo_count ?? ''}
           </span>
         )}
         {hit.title && (

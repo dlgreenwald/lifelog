@@ -7,7 +7,7 @@ using a mocked Meilisearch layer.
 """
 
 import asyncio
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from lifelog.routes import search as search_routes
 from lifelog.routes.search import (
@@ -114,14 +114,23 @@ def test_consolidate_merges_matches_and_badge_is_display_only():
 # ── Route-level: stop-word short-circuit + fetch-window pagination ──
 
 
-def _run_route(q, limit=20, offset=0, raw_hits=None):
-    """Call search_route directly with a canned Meilisearch response."""
+def _run_route(q, limit=20, offset=0, raw_hits=None, photo_counts=None):
+    """Call search_route directly with a canned Meilisearch response and a
+    mocked photo-count lookup (default: no photos anywhere)."""
     raw = {
         "hits": raw_hits or [],
         "estimatedTotalHits": len(raw_hits or []),
         "processingTimeMs": 3,
     }
-    with patch.object(search_routes.search_module, "search", return_value=raw) as m:
+    with (
+        patch.object(search_routes.search_module, "search", return_value=raw) as m,
+        patch.object(
+            search_routes,
+            "count_photos_for_recordings",
+            new_callable=AsyncMock,
+            return_value=photo_counts or {},
+        ),
+    ):
         result = asyncio.run(
             search_route(
                 q=q,
@@ -264,7 +273,15 @@ def test_route_strips_quotes_from_phrase():
         "estimatedTotalHits": 1,
         "processingTimeMs": 2,
     }
-    with patch.object(search_routes.search_module, "search", return_value=raw):
+    with (
+        patch.object(search_routes.search_module, "search", return_value=raw),
+        patch.object(
+            search_routes,
+            "count_photos_for_recordings",
+            new_callable=AsyncMock,
+            return_value={},
+        ),
+    ):
         result = asyncio.run(
             search_route(
                 q='"fell off the truck"',
@@ -282,3 +299,57 @@ def test_route_strips_quotes_from_phrase():
     assert result["total"] == 1
     positions = result["hits"][0]["_matchesPosition"]["text"]
     assert {"start": 5, "length": 18} in positions
+
+
+# ── Photo enrichment (#1: search results indicate photos) ──
+
+
+def test_search_enriches_hits_with_photo_counts():
+    """Hits whose recording has window-associated photos get has_photos +
+    photo_count; the count lookup receives the DISTINCT consolidated
+    conversation ids, not one per hit doc."""
+    raw = [
+        hit(11, "transcript", "a", {"text": [{"start": 0, "length": 3}]}),
+        hit(11, "summary", "b", {"summary": [{"start": 0, "length": 3}]}),
+        hit(22, "transcript", "c", {"text": [{"start": 0, "length": 3}]}),
+    ]
+    result, _ = _run_route("truck", raw_hits=raw, photo_counts={11: 2})
+    assert len(result["hits"]) == 2  # conv 11's two docs consolidated
+    assert result["hits"][0]["has_photos"] is True
+    assert result["hits"][0]["photo_count"] == 2
+    assert "has_photos" not in result["hits"][1]
+    assert "photo_count" not in result["hits"][1]
+
+
+def test_search_without_photos_leaves_hits_unenriched():
+    raw = [hit(11, "transcript", "a", {"text": [{"start": 0, "length": 3}]})]
+    result, _ = _run_route("truck", raw_hits=raw, photo_counts={})
+    assert "has_photos" not in result["hits"][0]
+    assert "photo_count" not in result["hits"][0]
+
+
+def test_search_photo_lookup_skipped_for_empty_result():
+    """No hits → no DB photo-count query at all."""
+    raw = {"hits": [], "estimatedTotalHits": 0, "processingTimeMs": 1}
+    with (
+        patch.object(search_routes.search_module, "search", return_value=raw),
+        patch.object(
+            search_routes, "count_photos_for_recordings", new_callable=AsyncMock
+        ) as mock_counts,
+    ):
+        result = asyncio.run(
+            search_route(
+                q="truck",
+                kind=None,
+                status=None,
+                speaker=None,
+                date_from=None,
+                date_to=None,
+                participants=None,
+                limit=5,
+                offset=0,
+                user={"id": 1},
+            )
+        )
+    assert result["hits"] == []
+    mock_counts.assert_not_called()

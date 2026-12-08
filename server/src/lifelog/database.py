@@ -2387,3 +2387,51 @@ async def get_photos_for_recording(
                 window_end,
             )
         return [dict(row) for row in rows]
+
+
+async def count_photos_for_recordings(
+    user_id: int, recording_ids: list[int]
+) -> dict[int, int]:
+    """Photo counts per recording, using the SAME time-window association as
+    :func:`get_photos_for_recording` (audio range with timestamp / session-end
+    fallbacks, plus the sibling-partition exclusion guard) — set-based so
+    search-result enrichment is one query instead of one per hit.
+
+    Returns ``{recording_id: photo_count}`` for recordings that have at least
+    one associated photo; recordings with no photos (or no resolvable window)
+    are absent from the mapping.
+    """
+    if not recording_ids:
+        return {}
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """WITH rec AS (
+                   SELECT r.id,
+                          COALESCE(r.audio_range_start, r.timestamp) AS ws,
+                          COALESCE(r.audio_range_end, s.ended_at,
+                                   COALESCE(r.audio_range_start, r.timestamp)
+                                   + interval '1 hour') AS we,
+                          r.session_id
+                   FROM recordings r
+                   LEFT JOIN sessions s ON s.id = r.session_id
+                   WHERE r.user_id = $1 AND r.id = ANY($2::int[])
+               )
+               SELECT rec.id AS recording_id, COUNT(p.id) AS photo_count
+               FROM rec
+               LEFT JOIN photos p
+                      ON p.user_id = $1
+                     AND p.captured_at >= rec.ws AND p.captured_at < rec.we
+                     AND NOT EXISTS (
+                         SELECT 1 FROM recordings r2
+                         WHERE r2.session_id = rec.session_id AND r2.id <> rec.id
+                           AND r2.audio_range_start IS NOT NULL
+                           AND p.captured_at >= r2.audio_range_start
+                           AND p.captured_at < COALESCE(r2.audio_range_end, rec.we)
+                     )
+               WHERE rec.ws IS NOT NULL AND rec.we IS NOT NULL
+               GROUP BY rec.id
+               HAVING COUNT(p.id) > 0""",
+            user_id,
+            recording_ids,
+        )
+        return {row["recording_id"]: row["photo_count"] for row in rows}

@@ -809,3 +809,38 @@ async def test_get_unknown_speakers_ignores_permanent_short_labels(mock_conn):
         await get_unknown_speakers(1)
     sql = mock_conn.fetch.call_args.args[0]
     assert ">= 0.5" in sql
+
+
+@pytest.mark.asyncio
+async def test_count_photos_for_recordings_sql_contract(mock_conn):
+    """The set-based photo-count query replicates get_photos_for_recording's
+    association: audio-range window with timestamp/session-end fallbacks,
+    sibling-partition exclusion guard, user scoping, and the empty-input
+    short-circuit (no DB round-trip)."""
+    from lifelog import database
+
+    mock_conn.fetch.return_value = [
+        {"recording_id": 7, "photo_count": 3},
+    ]
+    with patch.object(database, "pool") as mock_pool:
+        mock_pool.acquire.return_value = MockPoolConnection(mock_conn)
+
+        counts = await database.count_photos_for_recordings(1, [7, 9])
+        assert counts == {7: 3}
+
+        sql = mock_conn.fetch.call_args.args[0]
+        # Same association semantics as get_photos_for_recording.
+        assert "COALESCE(r.audio_range_start, r.timestamp)" in sql
+        assert "COALESCE(r.audio_range_end, s.ended_at" in sql
+        assert "interval '1 hour'" in sql
+        assert "NOT EXISTS" in sql and "r2.session_id = rec.session_id" in sql
+        assert "p.captured_at >= rec.ws AND p.captured_at < rec.we" in sql
+        assert "r.user_id = $1" in sql
+        # ids passed as an array, user as $1
+        assert mock_conn.fetch.call_args.args[1] == 1
+        assert mock_conn.fetch.call_args.args[2] == [7, 9]
+
+        # Empty input: short-circuit, no query.
+        mock_conn.fetch.reset_mock()
+        assert await database.count_photos_for_recordings(1, []) == {}
+        mock_conn.fetch.assert_not_called()
