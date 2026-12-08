@@ -2327,6 +2327,42 @@ async def clear_session_audio_refs(session_id: int) -> None:
         )
 
 
+async def get_untranscribed_live_utterances(session_id: int) -> list[dict]:
+    """Live rows whose transcript is still NULL — the manifest rows stored
+    untranscribed while instant transcription was down (deploy race / model
+    crash). Their audio files survive; catch-up replay feeds them back
+    through the reopened WS to backfill their transcripts live."""
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT id, utterance_id, audio_filename
+            FROM session_utterances
+            WHERE session_id = $1
+              AND transcript IS NULL
+              AND audio_filename != ''
+            ORDER BY id
+            """,
+            session_id,
+        )
+        return [dict(r) for r in rows]
+
+
+async def update_live_utterance_transcript(row_id: int, transcript: dict) -> None:
+    """Backfill a manifest-only live row with its transcript (catch-up
+    replay). Guarded to transcript IS NULL so finalize write-backs and the
+    newest-row-wins demotion are never clobbered."""
+    async with pool.acquire() as conn:
+        await conn.execute(
+            """
+            UPDATE session_utterances
+            SET transcript = $2::jsonb
+            WHERE id = $1 AND transcript IS NULL
+            """,
+            row_id,
+            json.dumps(transcript),
+        )
+
+
 async def delete_session_utterances(session_id: int) -> None:
     """Drop the session's `session_utterances` rows (the per-chunk audio
     manifest) once its audio files are purged (retention #174).

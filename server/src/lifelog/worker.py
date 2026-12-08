@@ -133,6 +133,58 @@ _session_item_events: dict[tuple[int, int], asyncio.Event] = {}
 _last_cleanup: float = 0.0
 
 
+async def _replay_untranscribed_live(
+    session_id: int, user_id: int, timeout: float
+) -> None:
+    """Backfill transcripts for rows stored while instant was down.
+
+    The device uploads a cumulative audio-so-far buffer per chunk, so each
+    replayed row's event re-emits the full running transcript INCLUDING all
+    previously replayed rows (#198 contract: the transcript grows per chunk).
+    Writing it per row would duplicate the buffer across rows — only the
+    FINAL replayed row carries the transcript (newest-row-wins); the
+    intermediate rows stay NULL manifest-only, and the next normal insert
+    demotes even that row once a fuller buffer lands. Fail-open per row: a
+    row that can't be replayed stays NULL and finalize still transcribes it.
+    """
+    rows = await db.get_untranscribed_live_utterances(session_id)
+    if not rows:
+        return
+    secrets = await get_user_secret(user_id)
+    if not secrets:
+        logger.warning("instant_replay_no_user_secret", user_id=user_id)
+        return
+    fed = 0
+    last_nonempty: tuple[int, list] | None = None
+    for row in rows:
+        try:
+            audio = audio_crypto.decrypt_audio(
+                row["audio_filename"],
+                secrets["encryption_secret"],
+                bytes(secrets["key_salt"]),
+            )
+            await instant_feed_audio(session_id, audio)
+            event = await instant_wait_for_event(session_id, timeout=timeout)
+            fed += 1
+            if event and not event.get("is_silent") and event.get("segments"):
+                last_nonempty = (row["id"], event["segments"])
+        except Exception:
+            logger.exception(
+                "instant_replay_row_error",
+                session_id=session_id,
+                row_id=row["id"],
+            )
+    if last_nonempty is not None:
+        await db.update_live_utterance_transcript(*last_nonempty)
+    logger.info(
+        "instant_replay_done",
+        session_id=session_id,
+        fed=fed,
+        total=len(rows),
+        backfilled_row=last_nonempty[0] if last_nonempty else None,
+    )
+
+
 async def _session_worker(session_id: int) -> None:
     """Process session utterances one at a time.
 
@@ -170,11 +222,20 @@ async def _session_worker(session_id: int) -> None:
     last_key: str | None = None
     unchanged_since: datetime | None = None
 
+    # Never had a successful WS open? A transient startup failure (deploy
+    # race: the server resolves `transcription-live` DNS before the live
+    # service registers on the docker network) must not poison the whole
+    # session — retry the open whenever new audio arrives. A mid-session
+    # FEED failure (live model crash) keeps the degrade-forever behavior:
+    # reopen would succeed even with a broken model.
+    instant_never_opened = False
     try:
         await instant_open_session(session_id)
+        instant_never_opened = False
     except Exception:
         logger.exception("session_worker_ws_open_error", session_id=session_id)
-        # Degrade to transcript-at-finalize instead of dropping the queued audio.
+        instant_never_opened = True
+        # Degrade to transcript-at-finalize for now; retried below per item.
         instant_stopped = True
 
     while True:
@@ -213,6 +274,42 @@ async def _session_worker(session_id: int) -> None:
 
         # 4. Create DB row with the transcript (or empty if degraded/silent).
         segments: list[dict] = []
+
+        if instant_stopped and instant_never_opened:
+            # Retry a never-successful open on every new utterance — cheap
+            # (10s connect timeout, items arrive ~15s apart) and recovers the
+            # deploy DNS race within one item.
+            try:
+                await instant_open_session(session_id)
+                instant_stopped = False
+                instant_never_opened = False
+                logger.info(
+                    "session_worker_instant_recovered",
+                    session_id=session_id,
+                    utterance_id=utt_id,
+                )
+                # Catch-up replay: the live service is stateless per chunk, so
+                # audio stored while instant was down has NULL transcripts and
+                # the dashboard's live merge misses it until finalize. Re-feed
+                # those rows through the reopened WS and backfill their rows
+                # now. (Finalize still produces the authoritative transcript.)
+                try:
+                    await _replay_untranscribed_live(
+                        session_id,
+                        item["user_id"],
+                        timeout=transcription_timeout,
+                    )
+                except Exception:
+                    logger.exception(
+                        "session_worker_instant_replay_error",
+                        session_id=session_id,
+                    )
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "session_worker_instant_reopen_retry",
+                    session_id=session_id,
+                    utterance_id=utt_id,
+                )
 
         if not instant_stopped:
             # 2. Feed audio.  On failure, reconnect and retry once.
