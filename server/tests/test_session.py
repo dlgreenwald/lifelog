@@ -61,6 +61,10 @@ class TestSessionCRUD:
 
         assert result is not None
         assert result["id"] == 1
+        # live ingest must never attach to an offline session (#183 finding:
+        # a dashboard upload became the live-stream target and captured the
+        # device's chunks into the offline session)
+        assert "offline = false" in mock_conn.fetchrow.call_args.args[0]
 
     @pytest.mark.asyncio
     async def test_get_active_session_none(self, mock_conn):

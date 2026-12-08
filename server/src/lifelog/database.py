@@ -998,13 +998,19 @@ async def update_recording_summary(
 
 
 async def get_active_session(user_id: int) -> dict | None:
-    """Fetch most recent session with status='active' for a user."""
+    """Fetch the user's most recent active LIVE session.
+
+    Excludes offline sessions: live device chunks must never attach to an
+    offline session (a dashboard file upload would otherwise capture the
+    device's live stream into it — observed 2026-12-08). Offline sessions
+    are grouped and processed by the offline flow exclusively.
+    """
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
             """
             SELECT id, user_id, started_at, ended_at, status, created_at
             FROM sessions
-            WHERE user_id = $1 AND status = 'active'
+            WHERE user_id = $1 AND status = 'active' AND offline = false
             ORDER BY started_at DESC
             LIMIT 1
             """,
