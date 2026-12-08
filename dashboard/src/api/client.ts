@@ -2,6 +2,29 @@ import type { UserManager } from 'oidc-client-ts';
 
 const API_BASE = '/api/v1';
 
+/** Read a media file's playback duration via browser metadata (seconds).
+ *  Resolves undefined when the browser can't determine it — the upload
+ *  proceeds without duration_s in that case. */
+function audioDuration(file: File): Promise<number | undefined> {
+  const { promise, resolve } = Promise.withResolvers<number | undefined>();
+  const url = URL.createObjectURL(file);
+  const audio = new Audio();
+  const done = (value: number | undefined) => {
+    URL.revokeObjectURL(url);
+    resolve(value);
+  };
+  audio.addEventListener('loadedmetadata', () => {
+    const d = audio.duration;
+    done(Number.isFinite(d) && d > 0 ? d : undefined);
+  });
+  audio.addEventListener('error', () => done(undefined));
+  // Safety net: never block the upload on metadata
+  setTimeout(() => done(undefined), 3000);
+  audio.preload = 'metadata';
+  audio.src = url;
+  return promise;
+}
+
 let _getToken: (() => Promise<string | null>) | null = null;
 let _userManager: UserManager | null = null;
 
@@ -214,11 +237,18 @@ export const api = {
   reindexSearch: () => fetchApi('/search/reindex', { method: 'POST' }),
 
   uploadRecording: async (file: File, recordedAtEpoch: number, durationS?: number): Promise<{ status: string; session_id: number; recording_id: number }> => {
+    // Read the file's playback duration from browser metadata when the caller
+    // didn't supply one — lets the server create the offline session already
+    // ended (an uploaded file is not a live recording; no active window).
+    let duration = durationS;
+    if (duration === undefined) {
+      duration = await audioDuration(file);
+    }
     const formData = new FormData();
     formData.append('file', file);
     formData.append('recorded_at', String(recordedAtEpoch));
-    if (durationS !== undefined) {
-      formData.append('duration_s', String(durationS));
+    if (duration !== undefined && Number.isFinite(duration) && duration > 0) {
+      formData.append('duration_s', String(duration));
     }
     // fetchApi injects Content-Type: application/json by default when headers are set;
     // for FormData we must omit Content-Type so the browser sets the boundary.

@@ -22,6 +22,7 @@ def _app_with_mocks(user=None):
             "api_key": "test-key",
             "name": "Test",
             "encryption_secret": "secret-123",
+            "key_salt": b"salt",
         }
 
     app.dependency_overrides[validate_upload_auth] = fake_upload_auth
@@ -284,3 +285,94 @@ async def test_upload_accepts_chunk_at_max_size():
 
     assert response.status_code == 200
     assert response.json()["status"] == "chunk_stored"
+
+
+@pytest.mark.asyncio
+async def test_upload_offline_with_duration_creates_ended_session():
+    """Maintainer directive 2026-12-08: an uploaded file is not a live
+    recording — with duration_s the offline session is created ALREADY
+    ENDED (ended_at = recorded_at + duration), so the dashboard shows no
+    "active recording" window and the offline poll processes immediately."""
+    from datetime import UTC, datetime, timedelta
+
+    app = _app_with_mocks()
+    ended_calls = []
+
+    with (
+        patch(
+            "lifelog.routes.upload.database.get_active_offline_session",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+        patch(
+            "lifelog.routes.upload.database.create_offline_session",
+            new_callable=AsyncMock,
+            return_value=77,
+        ),
+        patch(
+            "lifelog.routes.upload.database.save_offline_recording",
+            new_callable=AsyncMock,
+            return_value=900,
+        ),
+        patch(
+            "lifelog.routes.upload.database.end_offline_session",
+            side_effect=lambda sid, ended_at: ended_calls.append((sid, ended_at)),
+        ),
+        patch("lifelog.routes.upload.audio_crypto.encrypt_audio", return_value="a.enc"),
+    ):
+        client = TestClient(app)
+        recorded_at = 1765113600  # some past epoch
+        response = client.post(
+            "/upload/offline",
+            files={"file": ("talk.m4a", b"audio-bytes", "audio/mp4")},
+            data={"recorded_at": str(recorded_at), "duration_s": "81"},
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "session_id": 77, "recording_id": 900}
+    # session 77 ended at recorded_at + duration_s
+    assert ended_calls == [
+        (
+            77,
+            datetime.fromtimestamp(recorded_at, tz=UTC).replace(tzinfo=None)
+            + timedelta(seconds=81),
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_upload_offline_without_duration_keeps_active_session():
+    """No duration_s (firmware bursts) → session stays active for grouping."""
+    app = _app_with_mocks()
+
+    with (
+        patch(
+            "lifelog.routes.upload.database.get_active_offline_session",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+        patch(
+            "lifelog.routes.upload.database.create_offline_session",
+            new_callable=AsyncMock,
+            return_value=78,
+        ),
+        patch(
+            "lifelog.routes.upload.database.save_offline_recording",
+            new_callable=AsyncMock,
+            return_value=901,
+        ),
+        patch(
+            "lifelog.routes.upload.database.end_offline_session",
+            new_callable=AsyncMock,
+        ) as mock_end,
+        patch("lifelog.routes.upload.audio_crypto.encrypt_audio", return_value="b.enc"),
+    ):
+        client = TestClient(app)
+        response = client.post(
+            "/upload/offline",
+            files={"file": ("burst.opus", b"opus-bytes", "audio/opus")},
+            data={"recorded_at": "1765113600"},
+        )
+
+    assert response.status_code == 200
+    mock_end.assert_not_awaited()
