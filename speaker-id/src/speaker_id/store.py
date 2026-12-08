@@ -102,7 +102,7 @@ class VoiceprintStore:
         if best is None or best_score < settings.similarity_threshold:
             return None
 
-        if best_score >= settings.absorb_threshold:
+        if weight is not None and best_score >= settings.absorb_threshold:
             async with self.pool.acquire() as conn, conn.transaction():
                 row = await conn.fetchrow(
                     """
@@ -245,6 +245,19 @@ class VoiceprintStore:
             )
             await conn.execute(
                 "DELETE FROM voiceprints WHERE speaker_id = $1 AND user_id = $2",
+                source_id,
+                user_id,
+            )
+            # Re-point the source's attributed per-recording embeddings to the
+            # target before removing the source row (FK constraint) — the
+            # attribution is real speech by the merged identity.
+            await conn.execute(
+                """
+                UPDATE recording_embeddings
+                SET speaker_id = $1
+                WHERE speaker_id = $2 AND user_id = $3
+                """,
+                target_id,
                 source_id,
                 user_id,
             )

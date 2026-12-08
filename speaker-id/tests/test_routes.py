@@ -150,6 +150,34 @@ async def test_match_and_absorb_below_match_threshold_returns_none():
 
 
 @pytest.mark.asyncio
+async def test_match_only_group_above_absorb_threshold_never_touches_centroid():
+    """Regression (2026-12-08): a group below the enrollment minimums
+    (weight=None) that scores >= absorb_threshold must MATCH without
+    absorbing — the absorb block previously entered with weight=None and
+    crashed the resolve endpoint with a TypeError."""
+    conn = _MockConn()
+    store = _store_with(conn)
+    with patch.object(store, "fetch_user_speakers", new_callable=AsyncMock) as fetch:
+        fetch.return_value = [
+            {
+                "speaker_id": 7,
+                "name": "Alice",
+                "is_self": False,
+                "embedding": "[1.0, 0.0]",
+                "sample_count": 2,
+                "weight": 2.0,
+            },
+        ]
+        # Identical to the print (similarity 1.0 >= absorb_threshold) but
+        # weight=None: match-only, the centroid must be untouched.
+        result = await store.match_and_absorb(1, [1.0, 0.0], weight=None)
+    assert result["speaker_id"] == 7
+    assert result["similarity"] == 1.0
+    # No absorb transaction ran against the centroid
+    assert not any(kind == "execute" for kind, _, _ in conn.calls)
+
+
+@pytest.mark.asyncio
 async def test_match_and_absorb_high_confidence_updates_centroid():
     """A match above absorb_threshold blends the centroid and bumps counts (#162)."""
     conn = _MockConn(
