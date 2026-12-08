@@ -138,14 +138,10 @@ async def _replay_untranscribed_live(
 ) -> None:
     """Backfill transcripts for rows stored while instant was down.
 
-    The device uploads a cumulative audio-so-far buffer per chunk, so each
-    replayed row's event re-emits the full running transcript INCLUDING all
-    previously replayed rows (#198 contract: the transcript grows per chunk).
-    Writing it per row would duplicate the buffer across rows — only the
-    FINAL replayed row carries the transcript (newest-row-wins); the
-    intermediate rows stay NULL manifest-only, and the next normal insert
-    demotes even that row once a fuller buffer lands. Fail-open per row: a
-    row that can't be replayed stays NULL and finalize still transcribes it.
+    The device uploads per-utterance delta chunks and the live service is
+    stateless per chunk, so each replayed row's event is THAT row's own
+    transcript — backfill each row in place. Fail-open per row: a row that
+    can't be replayed stays NULL and finalize still transcribes it.
     """
     rows = await db.get_untranscribed_live_utterances(session_id)
     if not rows:
@@ -155,7 +151,7 @@ async def _replay_untranscribed_live(
         logger.warning("instant_replay_no_user_secret", user_id=user_id)
         return
     fed = 0
-    last_nonempty: tuple[int, list] | None = None
+    backfilled = 0
     for row in rows:
         try:
             audio = audio_crypto.decrypt_audio(
@@ -167,21 +163,23 @@ async def _replay_untranscribed_live(
             event = await instant_wait_for_event(session_id, timeout=timeout)
             fed += 1
             if event and not event.get("is_silent") and event.get("segments"):
-                last_nonempty = (row["id"], event["segments"])
+                await db.update_live_utterance_transcript(
+                    row["id"],
+                    {"segments": event["segments"]},
+                )
+                backfilled += 1
         except Exception:
             logger.exception(
                 "instant_replay_row_error",
                 session_id=session_id,
                 row_id=row["id"],
             )
-    if last_nonempty is not None:
-        await db.update_live_utterance_transcript(*last_nonempty)
     logger.info(
         "instant_replay_done",
         session_id=session_id,
         fed=fed,
         total=len(rows),
-        backfilled_row=last_nonempty[0] if last_nonempty else None,
+        backfilled=backfilled,
     )
 
 
