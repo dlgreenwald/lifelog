@@ -151,6 +151,10 @@ export interface SearchHit {
   _matchesPosition?: Record<string, Array<{ start: number; length: number }>>;
   /** Total matches across all kinds (transcript + summary + todo + ...) */
   _totalMatches?: number;
+  /** True when the recording has photos associated by captured_at time window (#151) */
+  has_photos?: boolean;
+  /** Number of associated photos (only set when has_photos) */
+  photo_count?: number;
   /** Meilisearch _formatted response with highlighted field values */
   _formatted?: {
     text?: string;
