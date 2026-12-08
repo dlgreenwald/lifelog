@@ -2,7 +2,6 @@
 
 import asyncio
 import base64
-import re
 import time
 from datetime import UTC, datetime, timedelta
 
@@ -667,75 +666,11 @@ async def _reprocess_session(session: dict):
 
 
 async def _process_offline_session(session: dict) -> None:
-    """Fire transcription jobs for an ended offline session.
-
-    Does NOT block on LLM summarization — the poll loop's
-    _finalize_offline_session() picks it up when jobs complete.
-    """
+    """Queue full transcription jobs for an ended offline session."""
     try:
         await _reprocess_session(session)
     except Exception:
         logger.exception("offline_session_process_error", session_id=session["id"])
-
-
-async def _finalize_offline_session(session: dict) -> None:
-    """Finalize an offline session whose transcription jobs are complete.
-
-    Called by the poll loop when get_offline_sessions_for_finalization() returns
-    the session (transcription done, session_processed_at IS NULL).
-    Reuses the core _finalize logic by temporarily adjusting session status.
-    """
-    try:
-        jobs = await db.get_transcription_jobs(session["id"])
-        full_jobs = [job for job in jobs if (job.get("job_type") or "full") == "full"]
-        if not full_jobs:
-            logger.info("offline_finalize_no_full_jobs", session_id=session["id"])
-            return
-        pending_or_processing = [
-            job for job in full_jobs if job.get("status") in {"pending", "processing"}
-        ]
-        if pending_or_processing:
-            logger.info(
-                "offline_finalize_waiting_for_jobs",
-                session_id=session["id"],
-                waiting_count=len(pending_or_processing),
-            )
-            return
-        failed_jobs = [job for job in full_jobs if job.get("status") == "failed"]
-        if failed_jobs:
-            logger.warning(
-                "offline_finalize_has_failed_jobs",
-                session_id=session["id"],
-                failed_count=len(failed_jobs),
-            )
-        # Write transcripts from done jobs to session_utterances. If every job
-        # terminal-failed (retries exhausted) there is nothing to write — close
-        # the session below so finalize doesn't crash / retry it every hour.
-        done_jobs = [job for job in full_jobs if job.get("status") == "done"]
-        first = min((job["window_start"] for job in done_jobs), default=None)
-        transcript_segments = []
-        for job in sorted(full_jobs, key=lambda j: j.get("window_start") or _NAIVE_MIN):
-            if job.get("status") != "done":
-                continue
-            result = job.get("result")
-            if not result:
-                continue
-            offset = (job["window_start"] - first).total_seconds()
-            segments = _shifted_segments(result.get("segments", []), offset)
-            transcript_segments.extend(segments)
-        if transcript_segments:
-            await db.update_session_utterances_transcript_by_session(
-                session["id"], {"segments": transcript_segments}
-            )
-        # Mark session fully processed (sets session_processed_at)
-        await db.mark_session_processed(session["id"])
-        logger.info(
-            "offline_session_finalized",
-            session_id=session["id"],
-            segment_count=len(transcript_segments),
-        )
-    except Exception:
-        logger.exception("offline_finalize_error", session_id=session["id"])
 
 
 def _shifted_segments(segments: list[dict], offset: float) -> list[dict]:
@@ -1044,7 +979,6 @@ def _split_reason_before_partition(
     return max(candidates, key=lambda s: float(s["at_seconds"])).get("reason")
 
 
-RAW_LABEL_RE = re.compile(r"^SPEAKER_\d+$")
 # Minimum audio duration for a segment to be eligible for centroid enrollment.
 # Segments shorter than this are skipped. Additionally, any segment flagged
 # with ``overlap_with`` (indicating time overlap with a different speaker)
@@ -1119,11 +1053,20 @@ async def _reidentify_recording(user: dict, recording: dict) -> bool:
         if not isinstance(item, dict):
             continue
         chunk_idx = int(item.get("chunk_idx", -1))
-        raw = item.get("speaker") or item.get("name") or "Unknown"
+        # Grouping key: the segment's ORIGINAL raw label when preserved
+        # (raw_speaker), else its current label. Re-identification RESETS the
+        # whole conversation to raw labels and re-resolves every group
+        # (maintainer directive 2026-12-08) — including named segments whose
+        # speaker was deleted or merged.
+        raw = (
+            item.get("raw_speaker")
+            or item.get("speaker")
+            or item.get("name")
+            or "Unknown"
+        )
         item["_chunk_idx"] = chunk_idx
         item["_raw_label"] = raw
-        if raw == "Unknown" or RAW_LABEL_RE.match(raw):
-            groups.setdefault((chunk_idx, raw), []).append(item)
+        groups.setdefault((chunk_idx, raw), []).append(item)
         items.append(item)
 
     def _decrypt_group(audio_items: list[dict], user: dict) -> list[bytes]:
@@ -1390,6 +1333,27 @@ async def _finalize_completed_sessions() -> None:
                     pending_ids=[j["id"] for j in pending_or_processing],
                 )
                 continue
+            # Write the full-job transcripts back to session_utterances
+            # (maintainer directive 2026-12-08): the instant-stream text is
+            # replaced by the final diarized/speaker-labeled transcript, and
+            # offline uploads get their empty utterance transcripts filled —
+            # this is the daily summary's input source for ALL sessions.
+            done_jobs = [job for job in full_jobs if job.get("status") == "done"]
+            first = min((job["window_start"] for job in done_jobs), default=None)
+            transcript_segments = []
+            for job in sorted(
+                full_jobs, key=lambda j: j.get("window_start") or _NAIVE_MIN
+            ):
+                if job.get("status") != "done" or not job.get("result"):
+                    continue
+                offset = (job["window_start"] - first).total_seconds()
+                transcript_segments.extend(
+                    _shifted_segments(job["result"].get("segments", []), offset)
+                )
+            if transcript_segments:
+                await db.update_session_utterances_transcript_by_session(
+                    session["id"], {"segments": transcript_segments}
+                )
             failed_jobs = [job for job in full_jobs if job.get("status") == "failed"]
             if failed_jobs:
                 retry_count = session.get("retry_count") or 0
@@ -1408,7 +1372,10 @@ async def _finalize_completed_sessions() -> None:
                         logger.exception(
                             "session_reprocess_on_retry_error", session_id=session["id"]
                         )
-                    await db.mark_session_processed(session["id"])
+                    # The session stays 'ended': the finalize loop revisits it
+                    # (waiting for the re-queued job), then finalizes when the
+                    # retry succeeds. Marking processed here would dead-end
+                    # the session — nothing would ever finalize it.
                     continue
                 # Terminal failure — save an error recording with the failure reason
                 error_messages = (
@@ -1523,66 +1490,86 @@ async def _finalize_completed_sessions() -> None:
             # ── Pass A: windowed MEDIA/DIALOGUE classification (#159 two-pass) ──
             # Never raises: classifier errors default the whole session to
             # DIALOGUE (today's behaviour) inside classify_media_dialogue.
-            media_pass = classify_media_dialogue(
-                speaker_segments, llm_context=llm_context
-            )
-            dialogue_segments = media_pass["dialogue_segments"]
-            logger.info(
-                "media_stretch_map",
-                session_id=session["id"],
-                runs=media_pass["runs"],
-                seams=media_pass["seams"],
-            )
-
-            # ── Pass 1 (Pass B): topic splits on dialogue-only stretches ──
-            # Media stretches are excluded so LLM splits and the mechanical
-            # >=300s gap boundaries never fire inside audiobook/podcast/YouTube
-            # content; media runs are merged back into adjacent partitions
-            # afterwards.
-            all_media = not dialogue_segments and bool(media_pass["media_runs"])
-            if all_media:
-                # Entire session is media (audiobook/podcast/YouTube): skip the
-                # LLM entirely and record it as junk — Pass 2 otherwise misreads
-                # narration content as a work/personal conversation.
+            # NOSPLIT (uploaded conversations, sessions.offline=true): the
+            # user chose the file — the whole thing becomes ONE recording
+            # (no media pass, no topic splits, no media partitions).
+            if session.get("offline"):
                 logger.info(
-                    "all_media_session_skip_llm",
-                    session_id=session["id"],
-                    media_runs=len(media_pass["media_runs"]),
+                    "nosplit_session_single_partition", session_id=session["id"]
                 )
+                dialogue_named = _named_from_segments(speaker_segments)
                 topic_splits = []
                 merged_splits = []
-                final_partitions, media_partition_indices = attach_media_runs(
-                    [], media_pass["media_runs"]
-                )
+                media_pass = None
+                final_partitions = [speaker_segments]
+                media_partition_indices = set()
+                all_media = False
             else:
-                dialogue_named = _named_from_segments(dialogue_segments)
-                splits_result = detect_splits(dialogue_named, llm_context=llm_context)
-                topic_splits = splits_result.get("topic_splits", [])
+                media_pass = classify_media_dialogue(
+                    speaker_segments, llm_context=llm_context
+                )
+                dialogue_segments = media_pass["dialogue_segments"]
                 logger.info(
-                    "split_detection_complete",
+                    "media_stretch_map",
                     session_id=session["id"],
-                    splits=len(topic_splits),
+                    runs=media_pass["runs"],
+                    seams=media_pass["seams"],
                 )
 
-                # ── Build final partitions: union of LLM splits and >=300s gaps ──
-                gap_partitions = _partition_segments(dialogue_segments)
-                mechanical_starts = [p[0]["start"] for p in gap_partitions[1:]]
-                merged_splits = _merge_boundaries(topic_splits, mechanical_starts)
-                dialogue_partitions = _merge_fragment_partitions(
-                    _apply_topic_splits(dialogue_segments, merged_splits)
-                )
-                # Media stretches become their OWN not_meaningful partitions at
-                # every media<->dialogue seam; short runs still merge into the
-                # neighbor (fragment-guard semantics).
-                final_partitions, media_partition_indices = attach_media_runs(
-                    dialogue_partitions, media_pass["media_runs"]
-                )
+                # ── Pass 1 (Pass B): topic splits on dialogue-only stretches ──
+                # Media stretches are excluded so LLM splits and the mechanical
+                # >=300s gap boundaries never fire inside audiobook/podcast/YouTube
+                # content; media runs are merged back into adjacent partitions
+                # afterwards.
+                all_media = not dialogue_segments and bool(media_pass["media_runs"])
+                if all_media:
+                    # Entire session is media (audiobook/podcast/YouTube): skip the
+                    # LLM entirely and record it as junk — Pass 2 otherwise misreads
+                    # narration content as a work/personal conversation.
+                    logger.info(
+                        "all_media_session_skip_llm",
+                        session_id=session["id"],
+                        media_runs=len(media_pass["media_runs"]),
+                    )
+                    topic_splits = []
+                    merged_splits = []
+                    final_partitions, media_partition_indices = attach_media_runs(
+                        [], media_pass["media_runs"]
+                    )
+                else:
+                    dialogue_named = _named_from_segments(dialogue_segments)
+                    splits_result = detect_splits(
+                        dialogue_named, llm_context=llm_context
+                    )
+                    topic_splits = splits_result.get("topic_splits", [])
+                    logger.info(
+                        "split_detection_complete",
+                        session_id=session["id"],
+                        splits=len(topic_splits),
+                    )
+
+                    # ── Build final partitions: union of LLM splits and >=300s gaps ──
+                    gap_partitions = _partition_segments(dialogue_segments)
+                    mechanical_starts = [p[0]["start"] for p in gap_partitions[1:]]
+                    merged_splits = _merge_boundaries(topic_splits, mechanical_starts)
+                    dialogue_partitions = _merge_fragment_partitions(
+                        _apply_topic_splits(dialogue_segments, merged_splits)
+                    )
+                    # Media stretches become their OWN not_meaningful partitions at
+                    # every media<->dialogue seam; short runs still merge into the
+                    # neighbor (fragment-guard semantics).
+                    final_partitions, media_partition_indices = attach_media_runs(
+                        dialogue_partitions, media_pass["media_runs"]
+                    )
+            media_runs_count = (
+                len(media_pass["media_runs"]) if media_pass is not None else 0
+            )
             logger.info(
                 "partitions_built",
                 session_id=session["id"],
                 llm_splits=len(topic_splits),
                 mechanical_boundaries=len(merged_splits) - len(topic_splits),
-                media_runs=len(media_pass["media_runs"]),
+                media_runs=media_runs_count,
                 partition_count=len(final_partitions),
             )
 
@@ -2068,21 +2055,12 @@ async def worker_loop():
                         )
             except Exception:
                 logger.exception("idle_sessions_end_error")
-            # Offline sessions: ended offline sessions ready for transcription
-            for session in await db.get_ended_offline_sessions():
-                # Mark processed immediately so it is not re-selected on next poll
-                await db.mark_offline_session_processed(session["id"])
-                asyncio.create_task(_process_offline_session(session))
-            # Offline sessions with transcription done but not yet finalized
-            for session in await db.get_offline_sessions_for_finalization():
-                asyncio.create_task(_finalize_offline_session(session))
-            # Offline sessions marked processed but left with zero jobs — the
-            # mark-processed-then-spawn loss window (#64). Re-kick processing.
-            for session in await db.get_orphaned_offline_sessions():
-                logger.warning(
-                    "offline_session_orphaned_rekick", session_id=session["id"]
-                )
-                asyncio.create_task(_process_offline_session(session))
+            # Offline sessions (uploads, firmware bursts): once ended, the
+            # session-recovery sweep queues their full jobs and the unified
+            # core finalize below handles them — no separate offline
+            # finalizer (retired 2026-12-08; the mark-processed-then-spawn
+            # lifecycle it served is gone: duration-stamped uploads create
+            # already-ended sessions).
             try:
                 await _finalize_completed_sessions()
             except Exception:

@@ -1,6 +1,6 @@
 import asyncio
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import structlog
 from fastapi import APIRouter, Depends, Form, Header, HTTPException, UploadFile
@@ -381,6 +381,17 @@ async def upload_offline(
         session_id,
         recorded_at_dt,
     )
+
+    # A client that knows the file's duration (the dashboard modal sends it)
+    # gets an ALREADY-ENDED session: no "active recording" window in the
+    # dashboard (an uploaded file is not a live recording — maintainer
+    # directive 2026-12-08), and the offline poll processes it immediately
+    # instead of after the idle gap. Firmware bursts omit duration_s and keep
+    # the active-session grouping.
+    if duration_s is not None and duration_s > 0:
+        await database.end_offline_session(
+            session_id, recorded_at_dt + timedelta(seconds=duration_s)
+        )
 
     logger.info(
         "upload_offline",

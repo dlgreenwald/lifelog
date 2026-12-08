@@ -998,13 +998,19 @@ async def update_recording_summary(
 
 
 async def get_active_session(user_id: int) -> dict | None:
-    """Fetch most recent session with status='active' for a user."""
+    """Fetch the user's most recent active LIVE session.
+
+    Excludes offline sessions: live device chunks must never attach to an
+    offline session (a dashboard file upload would otherwise capture the
+    device's live stream into it — observed 2026-12-08). Offline sessions
+    are grouped and processed by the offline flow exclusively.
+    """
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
             """
             SELECT id, user_id, started_at, ended_at, status, created_at
             FROM sessions
-            WHERE user_id = $1 AND status = 'active'
+            WHERE user_id = $1 AND status = 'active' AND offline = false
             ORDER BY started_at DESC
             LIMIT 1
             """,
@@ -1115,69 +1121,6 @@ async def end_offline_session(session_id: int, ended_at: datetime) -> None:
             session_id,
             ended_at.replace(tzinfo=None),
         )
-
-
-async def get_ended_offline_sessions() -> list[dict]:
-    """Return ended offline sessions not yet processed, ordered by ended_at."""
-    async with pool.acquire() as conn:
-        rows = await conn.fetch(
-            """
-            SELECT id, user_id, started_at, ended_at
-            FROM sessions
-            WHERE status = 'ended' AND offline = true AND processed_at IS NULL
-            ORDER BY ended_at
-            """
-        )
-        return [dict(row) for row in rows]
-
-
-async def mark_offline_session_processed(session_id: int) -> None:
-    """Mark an offline session as processed so it is not re-selected."""
-    async with pool.acquire() as conn:
-        await conn.execute(
-            "UPDATE sessions SET status = 'processed', processed_at = NOW() WHERE id = $1",
-            session_id,
-        )
-
-
-async def get_offline_sessions_for_finalization() -> list[dict]:
-    """Offline sessions with transcription done but not yet finalized (session_processed_at IS NULL)."""
-    async with pool.acquire() as conn:
-        rows = await conn.fetch(
-            """
-            SELECT id, user_id, started_at, ended_at, retry_count
-            FROM sessions
-            WHERE status = 'processed' AND offline = true AND processed_at IS NOT NULL
-              AND session_processed_at IS NULL
-            ORDER BY processed_at
-            """
-        )
-        return [dict(row) for row in rows]
-
-
-async def get_orphaned_offline_sessions() -> list[dict]:
-    """Offline sessions marked processed but with zero transcription jobs.
-
-    Recovery for the loss window in #64: ``mark_offline_session_processed``
-    commits before the session-processing task is spawned, so a server
-    restart in between leaves a processed session with no jobs — it would
-    otherwise never be finalized (finalize requires full jobs; the hourly
-    loop only selects status='ended').
-    """
-    async with pool.acquire() as conn:
-        rows = await conn.fetch(
-            """
-            SELECT id, user_id, started_at, ended_at, retry_count
-            FROM sessions s
-            WHERE status = 'processed' AND offline = true
-              AND processed_at IS NOT NULL AND session_processed_at IS NULL
-              AND NOT EXISTS (
-                  SELECT 1 FROM transcription_jobs j WHERE j.session_id = s.id
-              )
-            ORDER BY processed_at
-            """
-        )
-        return [dict(row) for row in rows]
 
 
 async def check_and_end_inactive_session(session_id: int) -> bool:
@@ -2051,7 +1994,7 @@ async def get_sessions_for_reprocessing(user_id: int | None = None) -> list[dict
             rows = await conn.fetch(
                 """
                 SELECT s.id, s.user_id, s.started_at, s.ended_at, s.retry_count,
-                       s.finalize_error_count
+                       s.finalize_error_count, s.offline
                 FROM sessions s
                 WHERE s.status = 'ended'
                   AND NOT EXISTS (
@@ -2080,7 +2023,7 @@ async def get_sessions_for_finalization(user_id: int | None = None) -> list[dict
             rows = await conn.fetch(
                 """
                 SELECT s.id, s.user_id, s.started_at, s.ended_at, s.retry_count,
-                       s.finalize_error_count
+                       s.finalize_error_count, s.offline
                 FROM sessions s
                 WHERE s.status = 'ended'
                   AND s.user_id = $1
@@ -2097,7 +2040,7 @@ async def get_sessions_for_finalization(user_id: int | None = None) -> list[dict
             rows = await conn.fetch(
                 """
                 SELECT s.id, s.user_id, s.started_at, s.ended_at, s.retry_count,
-                       s.finalize_error_count
+                       s.finalize_error_count, s.offline
                 FROM sessions s
                 WHERE s.status = 'ended'
                   AND EXISTS (

@@ -1,26 +1,49 @@
 """Mock integration tests for photo upload/read routes."""
 
+import io
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from lifelog.auth import validate_oidc_token
 from lifelog.routes.photos import MAX_PHOTO_SIZE, router, validate_upload_auth
 
 NOW = 1_700_000_000
+TEST_TZ = "America/New_York"
 
 JPEG = b"\xff\xd8\xff\xe0" + b"fake-jpeg-data"
 PNG = b"\x89PNG\r\n\x1a\n" + b"fake-png-data"
 WEBP = b"RIFF\x00\x00\x00\x00WEBP" + b"fake-webp-data"
-HEIC = b"\x00\x00\x00\x18ftypheic\x00" + b"fake-heic-data"
 AVIF = b"\x00\x00\x00\x18ftypavif\x00" + b"fake-avif-data"
 
 
 def _naive_utc(epoch: int) -> datetime:
     return datetime.fromtimestamp(epoch, tz=UTC).replace(tzinfo=None)
+
+
+def _local_epoch(naive: datetime, tz_name: str = TEST_TZ) -> int:
+    """Epoch seconds for a device-local wall-clock time in the given zone."""
+    return int(naive.replace(tzinfo=ZoneInfo(tz_name)).timestamp())
+
+
+def _real_heic(
+    exif_original: str | None = None, exif_datetime: str | None = None
+) -> bytes:
+    """Build a tiny real HEIC (via pillow-heif) so no binary blobs are committed."""
+    img = Image.new("RGB", (4, 4), (180, 60, 60))
+    exif = img.getexif()
+    if exif_datetime:
+        exif[306] = exif_datetime
+    if exif_original:
+        exif.get_ifd(0x8769)[36867] = exif_original
+    buf = io.BytesIO()
+    img.save(buf, format="HEIF", exif=exif)
+    return buf.getvalue()
 
 
 def _app(user_id: int = 1):
@@ -58,6 +81,11 @@ async def test_photo_upload_ok():
     with (
         patch("lifelog.routes.photos._current_epoch", return_value=NOW),
         patch(
+            "lifelog.routes.photos.get_user_settings",
+            new_callable=AsyncMock,
+            return_value={"timezone": TEST_TZ},
+        ),
+        patch(
             "lifelog.routes.photos.get_photo_by_hash", new_callable=AsyncMock
         ) as mock_hash,
         patch("lifelog.routes.photos.save_photo", new_callable=AsyncMock) as mock_save,
@@ -91,6 +119,11 @@ async def test_photo_upload_rejects_non_image():
     with (
         patch("lifelog.routes.photos._current_epoch", return_value=NOW),
         patch(
+            "lifelog.routes.photos.get_user_settings",
+            new_callable=AsyncMock,
+            return_value={"timezone": TEST_TZ},
+        ),
+        patch(
             "lifelog.routes.photos.photo_crypto.encrypt_photo", return_value="uuid.enc"
         ) as mock_encrypt,
     ):
@@ -111,7 +144,14 @@ async def test_photo_upload_rejects_oversized():
     app = _app()
     big = b"\xff\xd8\xff" + b"x" * MAX_PHOTO_SIZE
 
-    with patch("lifelog.routes.photos._current_epoch", return_value=NOW):
+    with (
+        patch("lifelog.routes.photos._current_epoch", return_value=NOW),
+        patch(
+            "lifelog.routes.photos.get_user_settings",
+            new_callable=AsyncMock,
+            return_value={"timezone": TEST_TZ},
+        ),
+    ):
         client = TestClient(app)
         response = client.post(
             "/photos",
@@ -127,7 +167,14 @@ async def test_photo_upload_rejects_invalid_captured_at():
     """captured_at must be positive and not in the far future."""
     app = _app()
 
-    with patch("lifelog.routes.photos._current_epoch", return_value=NOW):
+    with (
+        patch("lifelog.routes.photos._current_epoch", return_value=NOW),
+        patch(
+            "lifelog.routes.photos.get_user_settings",
+            new_callable=AsyncMock,
+            return_value={"timezone": TEST_TZ},
+        ),
+    ):
         client = TestClient(app)
         for bad in ("0", "-5", str(NOW + 10_000)):
             response = client.post(
@@ -145,6 +192,11 @@ async def test_photo_upload_duplicate_skips_storage():
 
     with (
         patch("lifelog.routes.photos._current_epoch", return_value=NOW),
+        patch(
+            "lifelog.routes.photos.get_user_settings",
+            new_callable=AsyncMock,
+            return_value={"timezone": TEST_TZ},
+        ),
         patch(
             "lifelog.routes.photos.get_photo_by_hash", new_callable=AsyncMock
         ) as mock_hash,
@@ -174,16 +226,20 @@ async def test_photo_upload_duplicate_skips_storage():
         (JPEG, "image/jpeg"),
         (PNG, "image/png"),
         (WEBP, "image/webp"),
-        (HEIC, "image/heic"),
         (AVIF, "image/avif"),
     ],
 )
 async def test_photo_upload_accepts_formats(payload, expected_ct):
-    """JPEG, PNG, WebP, HEIC, and AVIF are all sniffed and accepted."""
+    """JPEG, PNG, WebP, and AVIF are all sniffed and accepted as-is."""
     app = _app()
 
     with (
         patch("lifelog.routes.photos._current_epoch", return_value=NOW),
+        patch(
+            "lifelog.routes.photos.get_user_settings",
+            new_callable=AsyncMock,
+            return_value={"timezone": TEST_TZ},
+        ),
         patch(
             "lifelog.routes.photos.get_photo_by_hash", new_callable=AsyncMock
         ) as mock_hash,
@@ -203,6 +259,189 @@ async def test_photo_upload_accepts_formats(payload, expected_ct):
 
     assert response.status_code == 200
     assert mock_save.call_args.args[3] == expected_ct
+
+
+@pytest.mark.asyncio
+async def test_photo_upload_heic_transcoded_to_jpeg():
+    """A real HEIC upload is transcoded and stored as browser-renderable JPEG."""
+    app = _app()
+    heic = _real_heic()
+
+    with (
+        patch("lifelog.routes.photos._current_epoch", return_value=NOW),
+        patch(
+            "lifelog.routes.photos.get_user_settings",
+            new_callable=AsyncMock,
+            return_value={"timezone": TEST_TZ},
+        ),
+        patch(
+            "lifelog.routes.photos.get_photo_by_hash", new_callable=AsyncMock
+        ) as mock_hash,
+        patch("lifelog.routes.photos.save_photo", new_callable=AsyncMock) as mock_save,
+        patch(
+            "lifelog.routes.photos.photo_crypto.encrypt_photo", return_value="uuid.enc"
+        ) as mock_encrypt,
+    ):
+        mock_hash.return_value = None
+        mock_save.return_value = {"id": 9, "duplicate": False}
+        client = TestClient(app)
+        response = client.post(
+            "/photos",
+            files={"file": ("photo.heic", heic, "image/heic")},
+            data={"captured_at": str(NOW)},
+        )
+
+    assert response.status_code == 200
+    stored = mock_encrypt.call_args.args[0]
+    img = Image.open(io.BytesIO(stored))
+    assert img.format == "JPEG"
+    assert mock_save.call_args.args[3] == "image/jpeg"
+
+
+@pytest.mark.asyncio
+async def test_photo_upload_client_captured_at_beats_exif():
+    """Client-provided captured_at WINS over EXIF (maintainer directive
+    2026-12-08): a client that sends one is asserting intent — the upload
+    modal stamps photos into the recording's window."""
+    app = _app()
+    heic = _real_heic(exif_original="2023:11:14 10:00:00")
+    client_epoch = NOW - 3600
+    expected = _naive_utc(client_epoch)
+
+    with (
+        patch("lifelog.routes.photos._current_epoch", return_value=NOW),
+        patch(
+            "lifelog.routes.photos.get_user_settings",
+            new_callable=AsyncMock,
+            return_value={"timezone": TEST_TZ},
+        ),
+        patch(
+            "lifelog.routes.photos.get_photo_by_hash", new_callable=AsyncMock
+        ) as mock_hash,
+        patch("lifelog.routes.photos.save_photo", new_callable=AsyncMock) as mock_save,
+        patch(
+            "lifelog.routes.photos.photo_crypto.encrypt_photo", return_value="uuid.enc"
+        ),
+    ):
+        mock_hash.return_value = None
+        mock_save.return_value = {"id": 10, "duplicate": False}
+        client = TestClient(app)
+        response = client.post(
+            "/photos",
+            files={"file": ("photo.heic", heic, "image/heic")},
+            data={"captured_at": str(client_epoch)},  # client intent wins
+        )
+
+    assert response.status_code == 200
+    assert mock_save.call_args.args[1] == expected
+
+
+@pytest.mark.asyncio
+async def test_photo_upload_heic_captured_at_falls_back_to_datetime_tag():
+    """EXIF DateTime (306) supplies capture time when DateTimeOriginal is absent."""
+    app = _app()
+    heic = _real_heic(exif_datetime="2023:11:14 11:30:00")
+    expected = _naive_utc(_local_epoch(datetime(2023, 11, 14, 11, 30)))
+
+    with (
+        patch("lifelog.routes.photos._current_epoch", return_value=NOW),
+        patch(
+            "lifelog.routes.photos.get_user_settings",
+            new_callable=AsyncMock,
+            return_value={"timezone": TEST_TZ},
+        ),
+        patch(
+            "lifelog.routes.photos.get_photo_by_hash", new_callable=AsyncMock
+        ) as mock_hash,
+        patch("lifelog.routes.photos.save_photo", new_callable=AsyncMock) as mock_save,
+        patch(
+            "lifelog.routes.photos.photo_crypto.encrypt_photo", return_value="uuid.enc"
+        ),
+    ):
+        mock_hash.return_value = None
+        mock_save.return_value = {"id": 11, "duplicate": False}
+        client = TestClient(app)
+        response = client.post(
+            "/photos",
+            files={"file": ("photo.heic", heic, "image/heic")},
+            # no captured_at → EXIF fallback (DateTime 306 tag)
+        )
+
+    assert response.status_code == 200
+    assert mock_save.call_args.args[1] == expected
+
+
+@pytest.mark.asyncio
+async def test_photo_upload_heic_without_exif_or_captured_at_is_422():
+    """HEIC without EXIF and without captured_at is rejected."""
+    app = _app()
+    heic = _real_heic()
+
+    with (
+        patch("lifelog.routes.photos._current_epoch", return_value=NOW),
+        patch(
+            "lifelog.routes.photos.get_user_settings",
+            new_callable=AsyncMock,
+            return_value={"timezone": TEST_TZ},
+        ),
+        patch("lifelog.routes.photos.get_photo_by_hash", new_callable=AsyncMock),
+        patch("lifelog.routes.photos.save_photo", new_callable=AsyncMock) as mock_save,
+    ):
+        client = TestClient(app)
+        response = client.post(
+            "/photos", files={"file": ("photo.heic", heic, "image/heic")}
+        )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "captured_at required"
+    mock_save.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_photo_upload_heic_future_exif_is_422():
+    """An absurd (far-future) EXIF capture time is rejected like captured_at."""
+    app = _app()
+    heic = _real_heic(exif_original="2100:01:01 00:00:00")
+
+    with (
+        patch("lifelog.routes.photos._current_epoch", return_value=NOW),
+        patch(
+            "lifelog.routes.photos.get_user_settings",
+            new_callable=AsyncMock,
+            return_value={"timezone": TEST_TZ},
+        ),
+        patch("lifelog.routes.photos.save_photo", new_callable=AsyncMock) as mock_save,
+    ):
+        client = TestClient(app)
+        response = client.post(
+            "/photos", files={"file": ("photo.heic", heic, "image/heic")}
+        )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "captured_at is in the future"
+    mock_save.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_photo_upload_png_requires_captured_at():
+    """PNG carries no EXIF capture time here, so captured_at is required."""
+    app = _app()
+
+    with (
+        patch("lifelog.routes.photos._current_epoch", return_value=NOW),
+        patch(
+            "lifelog.routes.photos.get_user_settings",
+            new_callable=AsyncMock,
+            return_value={"timezone": TEST_TZ},
+        ),
+        patch("lifelog.routes.photos.save_photo", new_callable=AsyncMock) as mock_save,
+    ):
+        client = TestClient(app)
+        response = client.post("/photos", files={"file": ("p.png", PNG, "image/png")})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "captured_at required"
+    mock_save.assert_not_called()
 
 
 @pytest.mark.asyncio

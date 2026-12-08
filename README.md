@@ -31,6 +31,7 @@ Wear a small recorder, forget about it, and review your days through a web dashb
 - **Category filtering** — Filter recordings by work, personal, or other
 - **Daily summaries** — LLM-generated Work/Personal breakdowns per day
 - **Speaker labeling** — Label unknown speakers once, retroactively re-identifies across all past recordings
+- **Recording & photo upload** — Upload a conversation file (M4A/MP3/Opus…) plus any number of photos (JPEG/PNG/WebP/HEIC — HEIC is transcoded server-side) from the dashboard; photos are stamped into the recording's time window and attached automatically; uploaded conversations are transcribed and summarized as a single recording
 - **TODO & decision tracking** — Automatically extracted from conversations
 - **Multi-service architecture** — Orchestrator + GPU services, scalable and distributable
 
