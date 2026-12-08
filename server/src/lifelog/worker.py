@@ -1409,7 +1409,13 @@ async def _finalize_completed_sessions() -> None:
                         logger.exception(
                             "session_reprocess_on_retry_error", session_id=session["id"]
                         )
-                    await db.mark_session_processed(session["id"])
+                    # LIVE sessions only: mark processed so the finalize loop
+                    # doesn't re-fire while the re-queued job runs. OFFLINE
+                    # sessions must stay open — the offline finalizer revisits
+                    # them (session_processed_at IS NULL) once the re-queued
+                    # job completes, and marks processed there.
+                    if not session.get("offline"):
+                        await db.mark_session_processed(session["id"])
                     continue
                 # Terminal failure — save an error recording with the failure reason
                 error_messages = (

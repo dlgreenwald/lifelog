@@ -2442,6 +2442,68 @@ class TestLateArrivalContainment:
         mock_db.schedule_session_refinalize.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_offline_failed_retry_keeps_session_for_offline_finalizer(self):
+        """#184: when the core finalize schedules a transcription retry for an
+        OFFLINE session, it must NOT mark it processed — the offline finalizer
+        revisits it (session_processed_at IS NULL) once the re-queued job
+        completes, and marks processed there."""
+        from lifelog.worker import _finalize_completed_sessions
+
+        session = {
+            "id": 1,
+            "user_id": 1,
+            "started_at": datetime(2026, 9, 28, 10, 0, 0, tzinfo=UTC),
+            "ended_at": datetime(2026, 9, 28, 10, 30, 0, tzinfo=UTC),
+            "retry_count": 0,
+            "offline": True,
+        }
+        jobs = [
+            {
+                "id": 10,
+                "session_id": 1,
+                "job_type": "full",
+                "status": "failed",
+                "window_start": datetime(2026, 9, 28, 10, 0, 0, tzinfo=UTC),
+                "window_end": datetime(2026, 9, 28, 10, 30, 0, tzinfo=UTC),
+                "error": "CUDA OOM",
+            }
+        ]
+        with (
+            patch("lifelog.worker.db") as mock_db,
+            patch("lifelog.ingest.db", mock_db),
+            patch("lifelog.ingest.ingest_recording", new_callable=AsyncMock),
+            patch(
+                "lifelog.worker.get_user_secret",
+                new_callable=AsyncMock,
+                return_value={"id": 1, "encryption_secret": "s", "key_salt": b"salt"},
+            ),
+            patch(
+                "lifelog.worker.audio_crypto.encrypt_audio", return_value="segment.enc"
+            ),
+            patch("lifelog.worker._reidentify_recording", new_callable=AsyncMock),
+            patch("lifelog.worker._daily_reprocess_user", new_callable=AsyncMock),
+        ):
+            mock_db.get_sessions_for_finalization = AsyncMock(return_value=[session])
+            mock_db.get_transcription_jobs = AsyncMock(return_value=jobs)
+            mock_db.get_recording_audio_filenames = AsyncMock(return_value=["full.enc"])
+            mock_db.get_recording = AsyncMock(return_value=None)
+            mock_db.save_session_recording = AsyncMock(return_value=99)
+            mock_db.mark_session_processed = AsyncMock()
+            mock_db.get_session_processed_at = AsyncMock(return_value=None)
+            mock_db.get_unknown_speakers = AsyncMock(return_value=[])
+            mock_db.get_user_settings = AsyncMock(
+                return_value={"language": "auto", "llm_context": ""}
+            )
+            mock_db.check_and_end_inactive_session = AsyncMock(return_value=False)
+            mock_db.reset_session_for_reprocessing = AsyncMock(return_value=True)
+
+            await _finalize_completed_sessions()
+
+        mock_db.reset_session_for_reprocessing.assert_awaited_once_with(1)
+        # offline sessions stay open for the offline finalizer
+        mock_db.mark_session_processed.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_refinalize_due_resets_session_for_reprocessing(self):
         """The hourly loop resets sessions whose refinalize debounce has expired."""
         from lifelog.worker import _session_recovery_sweep
