@@ -575,24 +575,6 @@ async def test_fail_transcription_job_requires_processing(mock_conn):
 
 
 @pytest.mark.asyncio
-async def test_get_orphaned_offline_sessions(mock_conn):
-    """Sessions marked processed with zero jobs are selected for re-kick (#64)."""
-    from lifelog.database import get_orphaned_offline_sessions
-
-    mock_conn.fetch.return_value = [
-        {"id": 77, "user_id": 1, "started_at": datetime(2025, 1, 1, 10)}
-    ]
-    with patch("lifelog.database.pool", _make_mock_pool(mock_conn)):
-        result = await get_orphaned_offline_sessions()
-    assert len(result) == 1
-    sql = mock_conn.fetch.call_args.args[0]
-    assert "processed_at IS NOT NULL" in sql
-    assert "session_processed_at IS NULL" in sql
-    assert "NOT EXISTS" in sql
-    assert "offline = true" in sql
-
-
-@pytest.mark.asyncio
 async def test_increment_session_finalize_error(mock_conn):
     from lifelog.database import increment_session_finalize_error
 

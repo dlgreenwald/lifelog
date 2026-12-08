@@ -667,76 +667,11 @@ async def _reprocess_session(session: dict):
 
 
 async def _process_offline_session(session: dict) -> None:
-    """Fire transcription jobs for an ended offline session.
-
-    Does NOT block on LLM summarization — the poll loop's
-    _finalize_offline_session() picks it up when jobs complete.
-    """
+    """Queue full transcription jobs for an ended offline session."""
     try:
         await _reprocess_session(session)
     except Exception:
         logger.exception("offline_session_process_error", session_id=session["id"])
-
-
-async def _finalize_offline_session(session: dict) -> None:
-    """Finalize an offline session whose transcription jobs are complete.
-
-    Called by the poll loop when get_offline_sessions_for_finalization() returns
-    the session (transcription done, session_processed_at IS NULL). Writes the
-    job transcripts to session_utterances, then reopens the session and runs the
-    FULL core finalize (nosplit for offline sessions: ONE recording with
-    category/summary instead of the hollow placeholder created at upload).
-    """
-    try:
-        jobs = await db.get_transcription_jobs(session["id"])
-        full_jobs = [job for job in jobs if (job.get("job_type") or "full") == "full"]
-        if not full_jobs:
-            logger.info("offline_finalize_no_full_jobs", session_id=session["id"])
-            return
-        pending_or_processing = [
-            job for job in full_jobs if job.get("status") in {"pending", "processing"}
-        ]
-        if pending_or_processing:
-            logger.info(
-                "offline_finalize_waiting_for_jobs",
-                session_id=session["id"],
-                waiting_count=len(pending_or_processing),
-            )
-            return
-        failed_jobs = [job for job in full_jobs if job.get("status") == "failed"]
-        if failed_jobs:
-            logger.warning(
-                "offline_finalize_has_failed_jobs",
-                session_id=session["id"],
-                failed_count=len(failed_jobs),
-            )
-        # Write transcripts from done jobs to session_utterances. If every job
-        # terminal-failed (retries exhausted) there is nothing to write — close
-        # the session below so finalize doesn't crash / retry it every hour.
-        done_jobs = [job for job in full_jobs if job.get("status") == "done"]
-        first = min((job["window_start"] for job in done_jobs), default=None)
-        transcript_segments = []
-        for job in sorted(full_jobs, key=lambda j: j.get("window_start") or _NAIVE_MIN):
-            if job.get("status") != "done":
-                continue
-            result = job.get("result")
-            if not result:
-                continue
-            offset = (job["window_start"] - first).total_seconds()
-            segments = _shifted_segments(result.get("segments", []), offset)
-            transcript_segments.extend(segments)
-        if transcript_segments:
-            await db.update_session_utterances_transcript_by_session(
-                session["id"], {"segments": transcript_segments}
-            )
-        # Run the FULL finalize pipeline (nosplit for offline sessions:
-        # Stage M, category, summary, recording persistence — the hollow
-        # session-level recording created at upload is filled in place).
-        # The docstring always claimed to reuse the core logic; now it does.
-        await db.reopen_session_for_finalize(session["id"])
-        await _finalize_completed_sessions()
-    except Exception:
-        logger.exception("offline_finalize_error", session_id=session["id"])
 
 
 def _shifted_segments(segments: list[dict], offset: float) -> list[dict]:
@@ -1391,6 +1326,27 @@ async def _finalize_completed_sessions() -> None:
                     pending_ids=[j["id"] for j in pending_or_processing],
                 )
                 continue
+            # Write the full-job transcripts back to session_utterances
+            # (maintainer directive 2026-12-08): the instant-stream text is
+            # replaced by the final diarized/speaker-labeled transcript, and
+            # offline uploads get their empty utterance transcripts filled —
+            # this is the daily summary's input source for ALL sessions.
+            done_jobs = [job for job in full_jobs if job.get("status") == "done"]
+            first = min((job["window_start"] for job in done_jobs), default=None)
+            transcript_segments = []
+            for job in sorted(
+                full_jobs, key=lambda j: j.get("window_start") or _NAIVE_MIN
+            ):
+                if job.get("status") != "done" or not job.get("result"):
+                    continue
+                offset = (job["window_start"] - first).total_seconds()
+                transcript_segments.extend(
+                    _shifted_segments(job["result"].get("segments", []), offset)
+                )
+            if transcript_segments:
+                await db.update_session_utterances_transcript_by_session(
+                    session["id"], {"segments": transcript_segments}
+                )
             failed_jobs = [job for job in full_jobs if job.get("status") == "failed"]
             if failed_jobs:
                 retry_count = session.get("retry_count") or 0
@@ -1409,13 +1365,10 @@ async def _finalize_completed_sessions() -> None:
                         logger.exception(
                             "session_reprocess_on_retry_error", session_id=session["id"]
                         )
-                    # LIVE sessions only: mark processed so the finalize loop
-                    # doesn't re-fire while the re-queued job runs. OFFLINE
-                    # sessions must stay open — the offline finalizer revisits
-                    # them (session_processed_at IS NULL) once the re-queued
-                    # job completes, and marks processed there.
-                    if not session.get("offline"):
-                        await db.mark_session_processed(session["id"])
+                    # The session stays 'ended': the finalize loop revisits it
+                    # (waiting for the re-queued job), then finalizes when the
+                    # retry succeeds. Marking processed here would dead-end
+                    # the session — nothing would ever finalize it.
                     continue
                 # Terminal failure — save an error recording with the failure reason
                 error_messages = (
@@ -2095,21 +2048,12 @@ async def worker_loop():
                         )
             except Exception:
                 logger.exception("idle_sessions_end_error")
-            # Offline sessions: ended offline sessions ready for transcription
-            for session in await db.get_ended_offline_sessions():
-                # Mark processed immediately so it is not re-selected on next poll
-                await db.mark_offline_session_processed(session["id"])
-                asyncio.create_task(_process_offline_session(session))
-            # Offline sessions with transcription done but not yet finalized
-            for session in await db.get_offline_sessions_for_finalization():
-                asyncio.create_task(_finalize_offline_session(session))
-            # Offline sessions marked processed but left with zero jobs — the
-            # mark-processed-then-spawn loss window (#64). Re-kick processing.
-            for session in await db.get_orphaned_offline_sessions():
-                logger.warning(
-                    "offline_session_orphaned_rekick", session_id=session["id"]
-                )
-                asyncio.create_task(_process_offline_session(session))
+            # Offline sessions (uploads, firmware bursts): once ended, the
+            # session-recovery sweep queues their full jobs and the unified
+            # core finalize below handles them — no separate offline
+            # finalizer (retired 2026-12-08; the mark-processed-then-spawn
+            # lifecycle it served is gone: duration-stamped uploads create
+            # already-ended sessions).
             try:
                 await _finalize_completed_sessions()
             except Exception:

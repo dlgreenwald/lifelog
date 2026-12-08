@@ -534,113 +534,6 @@ class TestHourlyReprocessing:
         )
 
     @pytest.mark.asyncio
-    async def test_finalize_offline_session_all_jobs_failed(self):
-        """All-jobs-failed offline finalize still hands off to the core
-        finalize (which owns failed-job retry semantics and closes the
-        session out) instead of marking processed with empty content."""
-        from lifelog.worker import _finalize_offline_session
-
-        failed = {
-            "job_type": "full",
-            "status": "failed",
-            "window_start": datetime(2025, 1, 1, 10, 0, 0),
-            "result": {},
-        }
-        with (
-            patch("lifelog.worker.db") as mock_db,
-            patch(
-                "lifelog.worker._finalize_completed_sessions", new_callable=AsyncMock
-            ) as mock_core,
-        ):
-            mock_db.get_transcription_jobs = AsyncMock(return_value=[failed])
-            mock_db.update_session_utterances_transcript_by_session = AsyncMock()
-            mock_db.reopen_session_for_finalize = AsyncMock()
-            await _finalize_offline_session({"id": 5})
-
-        mock_db.update_session_utterances_transcript_by_session.assert_not_awaited()
-        mock_db.reopen_session_for_finalize.assert_awaited_once_with(5)
-        mock_core.assert_awaited_once()
-        mock_db.mark_session_processed.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_finalize_offline_session_writes_done_transcripts(self):
-        """Done jobs' segments land in session_utterances with chunk offsets."""
-        from lifelog.worker import _finalize_offline_session
-
-        done_first = {
-            "job_type": "full",
-            "status": "done",
-            "window_start": datetime(2025, 1, 1, 10, 0, 0),
-            "result": {"segments": []},
-        }
-        done = {
-            "job_type": "full",
-            "status": "done",
-            "window_start": datetime(2025, 1, 1, 10, 0, 30),
-            "result": {
-                "segments": [
-                    {
-                        "start": 0.0,
-                        "end": 1.0,
-                        "text": "hello",
-                        "words": [{"start": 0.0, "end": 0.5, "word": "hello"}],
-                    }
-                ]
-            },
-        }
-        with (
-            patch("lifelog.worker.db") as mock_db,
-            patch(
-                "lifelog.worker._finalize_completed_sessions", new_callable=AsyncMock
-            ),
-        ):
-            mock_db.get_transcription_jobs = AsyncMock(return_value=[done_first, done])
-            mock_db.update_session_utterances_transcript_by_session = AsyncMock()
-            mock_db.reopen_session_for_finalize = AsyncMock()
-            await _finalize_offline_session({"id": 6})
-
-        segments = (
-            mock_db.update_session_utterances_transcript_by_session.await_args.args[1][
-                "segments"
-            ]
-        )
-        assert segments[0]["start"] == 30.0
-        assert segments[0]["words"][0]["start"] == 30.0
-        mock_db.reopen_session_for_finalize.assert_awaited_once_with(6)
-
-    @pytest.mark.asyncio
-    async def test_offline_finalize_hands_off_to_core_finalize(self):
-        """#184: the offline finalizer writes transcripts, then REOPENS the
-        session and runs the full core finalize (nosplit) — the hollow
-        upload-time recording gets filled with category/summary instead of
-        the session being marked processed with empty content."""
-        from lifelog.worker import _finalize_offline_session
-
-        done = {
-            "job_type": "full",
-            "status": "done",
-            "window_start": datetime(2025, 1, 1, 10, 0, 0),
-            "result": {"segments": []},
-        }
-        with (
-            patch("lifelog.worker.db") as mock_db,
-            patch(
-                "lifelog.worker._finalize_completed_sessions", new_callable=AsyncMock
-            ) as mock_core,
-        ):
-            mock_db.get_transcription_jobs = AsyncMock(return_value=[done])
-            mock_db.update_session_utterances_transcript_by_session = AsyncMock()
-            mock_db.reopen_session_for_finalize = AsyncMock()
-
-            await _finalize_offline_session({"id": 6})
-
-        mock_db.reopen_session_for_finalize.assert_awaited_once_with(6)
-        mock_core.assert_awaited_once()
-        # the offline path no longer marks processed itself — the core
-        # finalize owns the session lifecycle from here
-        mock_db.mark_session_processed.assert_not_called()
-
-    @pytest.mark.asyncio
     async def test_reprocess_session_no_utterances(self):
         """Hourly reprocess marks an empty session processed."""
         from lifelog.worker import _reprocess_session
@@ -789,6 +682,7 @@ class TestHourlyReprocessing:
             mock_db.get_recording_audio_filenames = AsyncMock(return_value=["full.enc"])
             mock_db.get_recording = AsyncMock(return_value=None)
             mock_db.save_session_recording = AsyncMock(return_value=99)
+            mock_db.update_session_utterances_transcript_by_session = AsyncMock()
             mock_db.delete_stale_partition_recordings = AsyncMock(return_value=0)
             mock_db.mark_session_processed = AsyncMock()
             mock_db.get_unknown_speakers = AsyncMock(return_value=[])
@@ -922,6 +816,7 @@ class TestHourlyReprocessing:
             mock_db.get_recording_audio_filenames = AsyncMock(return_value=["full.enc"])
             mock_db.get_recording = AsyncMock(return_value=None)
             mock_db.save_session_recording = AsyncMock(return_value=99)
+            mock_db.update_session_utterances_transcript_by_session = AsyncMock()
             mock_db.save_partition_recording = AsyncMock(return_value=100)
             mock_db.mark_session_processed = AsyncMock()
             mock_db.get_unknown_speakers = AsyncMock(return_value=[])
@@ -1038,6 +933,7 @@ class TestHourlyReprocessing:
             mock_db.get_recording_audio_filenames = AsyncMock(return_value=["full.enc"])
             mock_db.get_recording = AsyncMock(return_value=None)
             mock_db.save_session_recording = AsyncMock(return_value=99)
+            mock_db.update_session_utterances_transcript_by_session = AsyncMock()
             mock_db.save_partition_recording = AsyncMock(return_value=100)
             mock_db.mark_session_processed = AsyncMock()
             mock_db.get_session_processed_at = AsyncMock(return_value=None)
@@ -1162,6 +1058,7 @@ class TestHourlyReprocessing:
             mock_db.get_recording_audio_filenames = AsyncMock(return_value=["full.enc"])
             mock_db.get_recording = AsyncMock(return_value=None)
             mock_db.save_session_recording = AsyncMock(return_value=99)
+            mock_db.update_session_utterances_transcript_by_session = AsyncMock()
             mock_db.save_partition_recording = AsyncMock(return_value=100)
             mock_db.mark_session_processed = AsyncMock()
             mock_db.get_unknown_speakers = AsyncMock(return_value=[])
@@ -1298,6 +1195,7 @@ class TestHourlyReprocessing:
             mock_db.get_recording_audio_filenames = AsyncMock(return_value=["full.enc"])
             mock_db.get_recording = AsyncMock(return_value=None)
             mock_db.save_session_recording = AsyncMock(return_value=99)
+            mock_db.update_session_utterances_transcript_by_session = AsyncMock()
             mock_db.save_partition_recording = AsyncMock(return_value=100)
             mock_db.mark_session_processed = AsyncMock()
             mock_db.get_unknown_speakers = AsyncMock(return_value=[])
@@ -1417,6 +1315,7 @@ class TestHourlyReprocessing:
             mock_db.get_recording_audio_filenames = AsyncMock(return_value=["full.enc"])
             mock_db.get_recording = AsyncMock(return_value=None)
             mock_db.save_session_recording = AsyncMock(return_value=99)
+            mock_db.update_session_utterances_transcript_by_session = AsyncMock()
             mock_db.save_partition_recording = AsyncMock(return_value=100)
             mock_db.mark_session_processed = AsyncMock()
             mock_db.get_unknown_speakers = AsyncMock(return_value=[])
@@ -1543,6 +1442,7 @@ class TestHourlyReprocessing:
             mock_db.get_recording_audio_filenames = AsyncMock(return_value=["full.enc"])
             mock_db.get_recording = AsyncMock(return_value={"id": 99})
             mock_db.save_session_recording = AsyncMock(return_value=99)
+            mock_db.update_session_utterances_transcript_by_session = AsyncMock()
             mock_db.save_partition_recording = AsyncMock(return_value=100)
             mock_db.mark_session_processed = AsyncMock()
             mock_db.get_user_settings = AsyncMock(
@@ -1783,6 +1683,7 @@ class TestDailyBatching:
             mock_db.get_recording_audio_filenames = AsyncMock(return_value=["full.enc"])
             mock_db.get_recording = AsyncMock(return_value=None)
             mock_db.save_session_recording = AsyncMock(return_value=99)
+            mock_db.update_session_utterances_transcript_by_session = AsyncMock()
             mock_db.delete_stale_partition_recordings = AsyncMock(return_value=0)
             mock_db.mark_session_processed = AsyncMock()
             mock_db.get_session_processed_at = AsyncMock(return_value=None)
@@ -2488,6 +2389,7 @@ class TestLateArrivalContainment:
             mock_db.get_recording_audio_filenames = AsyncMock(return_value=["full.enc"])
             mock_db.get_recording = AsyncMock(return_value=None)
             mock_db.save_session_recording = AsyncMock(return_value=99)
+            mock_db.update_session_utterances_transcript_by_session = AsyncMock()
             mock_db.mark_session_processed = AsyncMock()
             mock_db.get_session_processed_at = AsyncMock(return_value=None)
             mock_db.get_unknown_speakers = AsyncMock(return_value=[])
