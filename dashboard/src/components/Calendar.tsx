@@ -21,7 +21,36 @@ import { api } from '../api/client';
 
 import DayView from './DayView';
 import UploadModal from './UploadModal';
+import DailySummaryModal, { shortPreview } from './DailySummaryModal';
 import type { Recording, CalendarDay, Todo } from '../types';
+
+/** Timeline day heading: click opens the day's daily-summary modal, hover
+ * shows a short summary preview (native title tooltip, fetched lazily). */
+function DayHeading({
+  date,
+  onOpen,
+  preview,
+  onHover,
+}: {
+  date: string;
+  onOpen: () => void;
+  preview?: string;
+  onHover: () => void;
+}) {
+  return (
+    <div
+      className="day-view-header cursor-pointer hover:underline"
+      role="button"
+      tabIndex={0}
+      title={preview ?? 'Click for the daily summary'}
+      onClick={onOpen}
+      onKeyDown={(e) => e.key === 'Enter' && onOpen()}
+      onMouseEnter={onHover}
+    >
+      {formatDateLabel(date)}
+    </div>
+  );
+}
 
 function getThisWeekRange(weekStartsOn: 0 | 6): DateRange {
   const today = new Date();
@@ -64,6 +93,25 @@ export default function Calendar({ calendarOpen, onCalendarToggle, weekStartsOn 
     getInitialSelected()?.from
   );
   const [uploadOpen, setUploadOpen] = useState(false);
+  // Daily-summary modal: the day whose summary is open (null = closed).
+  const [summaryDate, setSummaryDate] = useState<string | null>(null);
+  // Lazily fetched short summaries for the heading hover tooltips.
+  const [summaryPreviews, setSummaryPreviews] = useState<Record<string, string>>({});
+
+  const handleHeadingHover = useCallback(
+    (date: string) => {
+      if (summaryPreviews[date] !== undefined) return;
+      api
+        .getDailySummary(date)
+        .then((data) =>
+          setSummaryPreviews((prev) => ({ ...prev, [date]: shortPreview(data) }))
+        )
+        .catch(() =>
+          setSummaryPreviews((prev) => ({ ...prev, [date]: 'No summary for this day.' }))
+        );
+    },
+    [summaryPreviews]
+  );
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
 
@@ -552,9 +600,12 @@ export default function Calendar({ calendarOpen, onCalendarToggle, weekStartsOn 
                       : (isLeftmost ? 'left' : isRightmost ? 'right' : 'none');
                   return (
                     <div key={date} className="day-view-column">
-                      <div className="day-view-header">
-                        {formatDateLabel(date)}
-                      </div>
+                      <DayHeading
+                        date={date}
+                        onOpen={() => setSummaryDate(date)}
+                        preview={summaryPreviews[date]}
+                        onHover={() => handleHeadingHover(date)}
+                      />
                       <DayView
                         date={date}
                         recordings={recordingsByDate.get(date) ?? []}
@@ -606,9 +657,12 @@ export default function Calendar({ calendarOpen, onCalendarToggle, weekStartsOn 
                       : (isLeftmost ? 'left' : isRightmost ? 'right' : 'none');
                   return (
                     <div key={date} className="day-view-column">
-                      <div className="day-view-header">
-                        {formatDateLabel(date)}
-                      </div>
+                      <DayHeading
+                        date={date}
+                        onOpen={() => setSummaryDate(date)}
+                        preview={summaryPreviews[date]}
+                        onHover={() => handleHeadingHover(date)}
+                      />
                       <DayView
                         date={date}
                         recordings={recordingsByDate.get(date) ?? []}
@@ -628,6 +682,7 @@ export default function Calendar({ calendarOpen, onCalendarToggle, weekStartsOn 
       )}
 
       <UploadModal open={uploadOpen} onOpenChange={setUploadOpen} />
+      <DailySummaryModal date={summaryDate} onClose={() => setSummaryDate(null)} />
     </div>
   );
 }

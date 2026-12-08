@@ -1,6 +1,7 @@
 import os
 import subprocess
 import tempfile
+from datetime import date as _date
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 
@@ -756,6 +757,26 @@ async def get_daily_summary_route(date: str, user: dict = Depends(validate_oidc_
         for key, val in summary["daily_summary"].items():
             if isinstance(val, dict):
                 summary["daily_summary"][key] = val.get("summary", str(val))
+    return summary
+
+
+@router.post("/daily-summary/{date}/regenerate")
+async def regenerate_daily_summary_route(
+    date: str, user: dict = Depends(validate_oidc_token)
+):
+    """Queue a daily-summary regeneration for the given date (YYYY-MM-DD).
+
+    Stale summaries happen when classification changes without a finalize
+    (e.g. the #180/#182 rework landed after a bulk reprocess). The worker
+    regenerates dirty (user, date) pairs at the end of its next poll.
+    """
+    try:
+        _date.fromisoformat(date)
+    except ValueError:
+        raise HTTPException(status_code=422, detail=f"Invalid date: {date!r}") from None
+    mark_daily_date_dirty(user["id"], date)
+    logger.info("daily_summary_regenerate_requested", user_id=user["id"], date=date)
+    return {"ok": True, "queued": True}
 
 
 @router.get("/settings")

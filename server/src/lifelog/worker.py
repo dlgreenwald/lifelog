@@ -3,7 +3,7 @@
 import asyncio
 import base64
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import structlog
 
@@ -24,7 +24,13 @@ from lifelog.instant_client import (
 from lifelog.instant_client import (
     wait_for_event as instant_wait_for_event,
 )
-from lifelog.pipeline.llm import detect_splits, summarize_partition
+from lifelog.pipeline.llm import (
+    _coerce_summary_text,
+    _degenerate_summary,
+    detect_splits,
+    summarize_day_short,
+    summarize_partition,
+)
 from lifelog.pipeline.meaningfulness import classify_meaningfulness
 from lifelog.pipeline.media import attach_media_runs, classify_media_dialogue
 from lifelog.pipeline.speaker_client import match_stored_speaker
@@ -92,9 +98,16 @@ def mark_daily_date_dirty(user_id: int, target_date) -> None:
     recording's category is manually reclassified — the not_meaningful filter
     includes/excludes that recording's content by category, so a reclassification
     must regenerate the affected date's summary.
+
+    ``target_date`` may be a ``datetime``, a ``date``, or an ISO ``YYYY-MM-DD``
+    string (the manual regeneration endpoint passes strings) — all normalize
+    to ``date``; the batch reprocessor combines it with ``datetime``, which
+    rejects strings.
     """
     if isinstance(target_date, datetime):
         target_date = target_date.date()
+    elif isinstance(target_date, str):
+        target_date = date.fromisoformat(target_date)
     _dirty_daily_dates.add((user_id, target_date))
 
 
@@ -1841,6 +1854,19 @@ async def _finalize_completed_sessions() -> None:
                 if category != "not_meaningful":
                     reid_recording_ids.append(recording_id)
 
+            if not final_partitions:
+                # A session with utterances that produced zero recordings is
+                # a "hollow session": invisible on the dashboard, and its
+                # content is unattributable in the two-pass daily summary.
+                # Usually a finalize bug — make it loud rather than silently
+                # accumulating rows (129 hollow sessions accumulated during
+                # the pre-#180 era before anyone noticed).
+                logger.warning(
+                    "session_finalized_zero_recordings",
+                    session_id=session["id"],
+                    user_id=session["user_id"],
+                )
+
             await db.mark_session_processed(session["id"])
             await _cleanup_raw_audio(session["id"])
 
@@ -2184,10 +2210,14 @@ async def _flush_dirty_daily_summaries() -> None:
 
 
 async def _daily_reprocess_user(user_id: int, target_date=None, llm_context: str = ""):
-    """Generate a daily summary from all session transcripts for a given date.
+    """Generate a daily summary from the day's dashboard-visible recordings.
 
-    No audio reprocessing — just collects existing transcripts and sends
-    them to the LLM with a Work/Personal prompt.
+    The input is EXACTLY what the dashboard shows: the day's work/personal
+    recordings (get_recordings_by_date — not_meaningful and other junk are
+    excluded by that query's construction, #88), each contributing its
+    speaker-resolved transcript. Two passes follow: one summarize call per
+    class, so Work and Personal cannot bleed together; an empty class writes
+    "No X conversations recorded today." without an LLM call.
 
     Args:
         user_id: The user to summarize for.
@@ -2203,70 +2233,38 @@ async def _daily_reprocess_user(user_id: int, target_date=None, llm_context: str
     elif isinstance(target_date, datetime):
         target_date = target_date.date()
 
-    day_start = datetime.combine(target_date, datetime.min.time()).replace(tzinfo=None)
-    day_end = day_start + timedelta(days=1)
-
-    sessions = await db.get_sessions_by_date_range(user_id, day_start, day_end)
-    if not sessions:
+    tz = await db.get_user_timezone(user_id)
+    recordings = await db.get_recordings_by_date(user_id, target_date.isoformat(), tz)
+    if not recordings:
         logger.info(
-            "daily_reprocess_no_sessions", user_id=user_id, target_date=str(target_date)
+            "daily_reprocess_no_recordings",
+            user_id=user_id,
+            target_date=str(target_date),
         )
         return
 
-    # Collect all utterance transcripts from all sessions for the day.
-    # not_meaningful filter (#180): an utterance whose spoken onset falls inside
-    # a finalized `not_meaningful` recording (media/ambient junk — measured
-    # 91 MB of the epoch date's input) is excluded. Utterances that don't map
-    # to any recording (unfinalized sessions, unparsable times) are included,
-    # preserving the pre-filter behavior for live content.
-    session_ranges: dict[int, list[tuple]] = {}
-    for session in sessions:
-        ranges = []
-        for rec in await db.get_session_recordings(session["id"]):
-            rec_start = rec.get("audio_range_start")
-            rec_end = rec.get("audio_range_end")
-            if rec_start is not None and rec_end is not None:
-                ranges.append((rec_start, rec_end, rec.get("category") or ""))
-        session_ranges[session["id"]] = ranges
+    # Bucket by recording category — the partition IS the classification,
+    # so no onset mapping and no spillover: a recording contributes exactly
+    # the transcript the dashboard displays for it. Speaker names come from
+    # speaker_segments (resolved — renames propagate) rather than the raw
+    # transcript labels.
+    category_lines: dict[str, list[str]] = {"work": [], "personal": []}
+    for rec in recordings:
+        category = (rec.get("category") or "").lower()
+        if category not in category_lines:
+            continue
+        lines = []
+        for seg in rec.get("speaker_segments") or []:
+            text = (seg.get("text") or "").strip()
+            if not text:
+                continue
+            name = seg.get("speaker") or seg.get("name") or ""
+            lines.append(f"{name}: {text}" if name else text)
+        if lines:
+            category_lines[category].append("\n".join(lines))
 
-    all_lines = []
-    skipped_not_meaningful = 0
-    for session in sessions:
-        session_started = session.get("started_at")
-        ranges = session_ranges.get(session["id"], [])
-        utterances = await db.get_session_all_utterances(session["id"])
-        for utt in utterances:
-            transcript = utt.get("transcript") or {}
-            if isinstance(transcript, str):
-                import json
-
-                transcript = json.loads(transcript)
-            segments = transcript.get("segments", [])
-            if ranges and isinstance(session_started, datetime) and segments:
-                first_start = segments[0].get("start")
-                if isinstance(first_start, (int, float)):
-                    spoken = session_started + timedelta(seconds=float(first_start))
-                    category = next(
-                        (cat for rs, re_, cat in ranges if rs <= spoken < re_), None
-                    )
-                    if category == "not_meaningful":
-                        skipped_not_meaningful += 1
-                        continue
-            for seg in segments:
-                text = seg.get("text", "").strip()
-                if text:
-                    speaker = seg.get("speaker", "Unknown")
-                    all_lines.append(f"[{session['started_at']}] {speaker}: {text}")
-
-    if skipped_not_meaningful:
-        logger.info(
-            "daily_reprocess_filtered_not_meaningful",
-            user_id=user_id,
-            target_date=str(target_date),
-            utterances_skipped=skipped_not_meaningful,
-        )
-
-    if not all_lines:
+    total = sum(len(v) for v in category_lines.values())
+    if not total:
         logger.info(
             "daily_reprocess_no_transcripts",
             user_id=user_id,
@@ -2274,39 +2272,73 @@ async def _daily_reprocess_user(user_id: int, target_date=None, llm_context: str
         )
         return
 
-    combined = "\n".join(all_lines)
     logger.info(
         "daily_reprocess_combining",
         user_id=user_id,
-        session_count=len(sessions),
-        transcript_line_count=len(all_lines),
+        recording_count=len(recordings),
+        work_chars=len(category_lines["work"]),
+        personal_chars=len(category_lines["personal"]),
     )
 
-    # Interim oversize guard (#180): dates dominated by a clock-skew monster
-    # session combine to millions of chars; the 40k-char chunk loop produces
-    # 2-char garbage at ~8 s per chunk for tens of minutes and blocks the
-    # finalize loop inline. Skip rather than churn; #180's durable design
-    # (hierarchical per-session summaries) must eventually HANDLE these.
-    if len(combined) > DAILY_SUMMARY_MAX_CHARS:
-        logger.warning(
-            "daily_summary_skipped_oversized",
-            user_id=user_id,
-            target_date=str(target_date),
-            char_count=len(combined),
-            limit=DAILY_SUMMARY_MAX_CHARS,
-        )
-        return
+    section_titles = {"work": "Work", "personal": "Personal"}
+    sections: dict[str, str] = {}
+    for cat, section in section_titles.items():
+        combined = "\n\n".join(category_lines[cat])
+        if not combined.strip():
+            sections[section] = f"No {section} conversations recorded today."
+            continue
+        # Interim oversize guard (#180): a clock-skew monster recording can
+        # exceed the cap; the 40k-char chunk loop produces 2-char garbage at
+        # ~8 s per chunk for tens of minutes. Skip the OVERSIZED CLASS rather
+        # than the whole summary.
+        if len(combined) > DAILY_SUMMARY_MAX_CHARS:
+            logger.warning(
+                "daily_summary_section_skipped_oversized",
+                user_id=user_id,
+                target_date=str(target_date),
+                section=section,
+                char_count=len(combined),
+                limit=DAILY_SUMMARY_MAX_CHARS,
+            )
+            sections[section] = f"{section} summary skipped — oversized transcript."
+            continue
 
-    # Generate daily summary via LLM
-    result = summarize_day(combined, llm_context=llm_context)
-    daily_summary = result.get("daily_summary", "")
+        result = summarize_day(combined, llm_context=llm_context, section_hint=cat)
+        ds = result.get("daily_summary", "")
+        other = "Personal" if cat == "work" else "Work"
+        if isinstance(ds, dict):
+            value = _coerce_summary_text(ds.get(section))
+            if not value:
+                # Single-class input mislabeled into the other key — keep the
+                # content rather than reporting the class as empty.
+                value = _coerce_summary_text(ds.get(other))
+        else:
+            value = _coerce_summary_text(ds)
+        sections[section] = value or f"No {cat} conversations recorded today."
+
+    # Short topic overview (1-3 sentences) for the day-heading tooltip — a
+    # separate small LLM call over the section summaries, not a collapse of
+    # the long text.
+    short_summary = ""
+    if any(not _degenerate_summary(v) for v in sections.values()):
+        try:
+            short_summary = summarize_day_short(sections, llm_context=llm_context)
+        except Exception:
+            logger.exception("daily_summary_short_failed", target_date=str(target_date))
+            short_summary = ""
 
     # Store daily summary (overwrites existing)
-    await db.save_daily_summary(user_id, target_date, {"daily_summary": daily_summary})
+    await db.save_daily_summary(
+        user_id,
+        target_date,
+        {"daily_summary": sections, "short_summary": short_summary},
+    )
 
     logger.info(
         "daily_summary_created",
         user_id=user_id,
         target_date=str(target_date),
-        char_count=len(daily_summary),
+        work_chars=len(sections["Work"]),
+        personal_chars=len(sections["Personal"]),
+        short_chars=len(short_summary),
     )

@@ -65,6 +65,7 @@ vi.mock('../api/client', () => ({
     getTodosForDate: vi.fn().mockResolvedValue({ todos: [] }),
     completeTodo: vi.fn().mockResolvedValue(undefined),
     deleteTodo: vi.fn().mockResolvedValue(undefined),
+    getDailySummary: vi.fn().mockResolvedValue(null),
   },
 }));
 
@@ -81,6 +82,7 @@ beforeEach(() => {
   mockApi.getRecordings.mockResolvedValue({ recordings: [] });
   mockApi.getActiveRecording.mockResolvedValue(null);
   mockApi.getTodosForDate.mockResolvedValue({ todos: [] });
+  mockApi.getDailySummary.mockResolvedValue(null);
   capturedCalendarProps = {};
 });
 

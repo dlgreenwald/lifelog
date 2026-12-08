@@ -323,3 +323,58 @@ async def test_get_settings_returns_start_of_week_default():
     assert response.status_code == 200
     assert response.json()["start_of_week"] == "sunday"
     assert "start_of_week" in mock_conn.fetchrow.call_args.args[0]
+
+
+# --- Daily summary route ---
+
+
+@pytest.mark.asyncio
+async def test_get_daily_summary_returns_stored_summary():
+    """Regression: the route normalized the nested-LLM shape but never
+    returned — the endpoint answered `null` for every stored summary."""
+    mock_conn = AsyncMock()
+    mock_conn.fetchrow.return_value = {
+        "summary": {
+            "daily_summary": {"Work": {"summary": "Did the thing."}, "Home": "relaxed"}
+        }
+    }
+    with patch("lifelog.database.pool", _make_pool(mock_conn)):
+        response = TestClient(_app_with_mocks()).get("/daily-summary/2026-12-08")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["daily_summary"]["Work"] == "Did the thing."
+    assert body["daily_summary"]["Home"] == "relaxed"
+
+
+@pytest.mark.asyncio
+async def test_get_daily_summary_missing_returns_null():
+    mock_conn = AsyncMock()
+    mock_conn.fetchrow.return_value = None
+    with patch("lifelog.database.pool", _make_pool(mock_conn)):
+        response = TestClient(_app_with_mocks()).get("/daily-summary/2026-12-08")
+    assert response.status_code == 200
+    assert response.json() is None
+
+
+@pytest.mark.asyncio
+async def test_regenerate_daily_summary_queues_dirty_date():
+    """Stale summaries (classification changed without a finalize) need a
+    manual regeneration lever: the route queues the (user, date) pair for
+    the worker's next batch."""
+    with patch("lifelog.routes.dashboard.mark_daily_date_dirty") as mock_dirty:
+        response = TestClient(_app_with_mocks()).post(
+            "/daily-summary/2026-12-07/regenerate"
+        )
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "queued": True}
+    mock_dirty.assert_called_once_with(1, "2026-12-07")
+
+
+@pytest.mark.asyncio
+async def test_regenerate_daily_summary_rejects_bad_date():
+    with patch("lifelog.routes.dashboard.mark_daily_date_dirty") as mock_dirty:
+        response = TestClient(_app_with_mocks()).post(
+            "/daily-summary/not-a-date/regenerate"
+        )
+    assert response.status_code == 422
+    mock_dirty.assert_not_called()
