@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import io
+import os
 import subprocess
+import tempfile
 import wave
 from datetime import datetime
 
@@ -11,28 +13,40 @@ import numpy as np
 
 
 def decode_audio(audio_bytes: bytes) -> tuple[np.ndarray, int]:
-    """Decode an Opus/Ogg or WAV payload to mono float32 samples."""
+    """Decode an audio payload (Opus/Ogg, MP4/M4A, WAV) to mono float32.
+
+    The payload is written to a temp file first: the MP4/M4A demuxer must
+    seek (its moov index sits at the end), which is impossible on the stdin
+    pipe — pipe-decoding container files fails with "partial file" even
+    though the bytes are complete (dashboard-uploaded m4a, 2026-12-08).
+    Streamed formats (device Opus/OGG) are unaffected either way.
+    """
     if not audio_bytes:
         raise ValueError("audio input is empty")
-    process = subprocess.run(
-        [
-            "ffmpeg",
-            "-v",
-            "error",
-            "-i",
-            "pipe:0",
-            "-ac",
-            "1",
-            "-ar",
-            "16000",
-            "-f",
-            "wav",
-            "pipe:1",
-        ],
-        input=audio_bytes,
-        capture_output=True,
-        check=False,
-    )
+    fd, src_path = tempfile.mkstemp(suffix=".audio")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(audio_bytes)
+        process = subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-i",
+                src_path,
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-f",
+                "wav",
+                "pipe:1",
+            ],
+            capture_output=True,
+            check=False,
+        )
+    finally:
+        os.unlink(src_path)
     if process.returncode != 0 or not process.stdout:
         detail = process.stderr.decode(errors="replace").strip()[:300]
         raise ValueError(

@@ -1,3 +1,4 @@
+import subprocess
 from unittest.mock import patch
 
 import numpy as np
@@ -5,10 +6,81 @@ import pytest
 
 from audio import concatenate_segments, decode_audio, waveform_to_numpy
 
+# The real subprocess.run, captured at import time — the autouse conftest
+# fixture monkeypatches subprocess.run with a fake ffmpeg for most tests;
+# the M4A integration test below needs the genuine one.
+_REAL_SUBPROCESS_RUN = subprocess.run
+
 
 def test_decode_rejects_empty_audio():
     with pytest.raises(ValueError, match="empty"):
         decode_audio(b"")
+
+
+def test_decode_m4a_with_trailing_moov():
+    """Regression (2026-12-08): MP4/M4A demuxing must not go through the
+    stdin pipe — the moov index sits at the end and the demuxer needs to
+    seek, which a pipe can't do ("partial file" on complete bytes). Builds
+    a real M4A (moov at end, no faststart) and decodes with real ffmpeg,
+    overriding the autouse fake-ffmpeg fixture."""
+    import shutil
+    import tempfile
+
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg not available")
+    import audio as audio_mod
+
+    with tempfile.TemporaryDirectory(prefix="m4a-") as tmp:
+        wav_in = f"{tmp}/in.wav"
+        m4a = f"{tmp}/out.m4a"
+        _REAL_SUBPROCESS_RUN(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=2",
+                "-ar",
+                "16000",
+                "-ac",
+                "1",
+                wav_in,
+            ],
+            check=True,
+            capture_output=True,
+        )
+        # no +faststart → moov stays at the END (the failure mode)
+        _REAL_SUBPROCESS_RUN(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-i",
+                wav_in,
+                "-c:a",
+                "aac",
+                "-b:a",
+                "24k",
+                m4a,
+            ],
+            check=True,
+            capture_output=True,
+        )
+        with open(m4a, "rb") as f:
+            payload = f.read()
+        # confirm the moov is NOT at the front (moov-at-end layout)
+        assert b"moov" not in payload[:64]
+
+        # bypass the conftest fake-ffmpeg for this integration test
+        with patch.object(audio_mod.subprocess, "run", _REAL_SUBPROCESS_RUN):
+            samples, rate = decode_audio(payload)
+
+    assert rate == 16000
+    assert samples.dtype == np.float32
+    assert len(samples) >= 16000  # at least 1 s of 16 kHz audio
+    assert np.abs(samples).max() > 0
 
 
 def test_concatenate_rejects_mismatched_lists():
