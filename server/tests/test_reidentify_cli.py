@@ -39,9 +39,7 @@ def _mock_pipeline(match_result: dict | None = None):
 
 
 def test_resolve_speaker_ids_exact_case_insensitive():
-    resolved, misses = _resolve_speaker_ids(
-        SPEAKERS, ["  ben bramble ", "Ada Ashford"]
-    )
+    resolved, misses = _resolve_speaker_ids(SPEAKERS, ["  ben bramble ", "Ada Ashford"])
     assert resolved == {
         "  ben bramble ": 1727,
         "Ada Ashford": 1996,
