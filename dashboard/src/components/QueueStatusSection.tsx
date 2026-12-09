@@ -98,7 +98,13 @@ export default function QueueStatusSection() {
           const q = data.queues.find((item) => item.key === key);
           const t = trackers[key];
           const depth = (q?.pending ?? 0) + (q?.assigned ?? 0);
-          if (depth > t.maxSeen) t.maxSeen = depth;
+          if (depth === 0) {
+            // Drained: reset the high-water mark. The bar renders full-green
+            // ("all clear") until new work raises the max again.
+            t.maxSeen = 0;
+          } else if (depth > t.maxSeen) {
+            t.maxSeen = depth;
+          }
           const completed = q?.completed_count ?? 0;
           t.samples.push({ ts: now, count: completed });
           t.samples = t.samples.filter((s) => now - s.ts <= RATE_WINDOW_MS);
@@ -138,7 +144,11 @@ export default function QueueStatusSection() {
     <div className="space-y-2">
       <h3 className="text-sm font-medium">Queue status</h3>
       {views.map((v) => {
-        const pct = v.maxSeen > 0 ? ((v.maxSeen - v.depth) / v.maxSeen) * 100 : 0;
+        // maxSeen 0 = drained (or never seen): show a full green bar —
+        // "all clear". Otherwise fill = completed fraction of the peak.
+        const idle = v.maxSeen === 0;
+        const pct = idle ? 100 : ((v.maxSeen - v.depth) / v.maxSeen) * 100;
+        const fillClass = idle ? 'bg-emerald-500' : 'bg-[var(--primary)]';
         const stalled = v.depth > 0 && v.rate !== null && v.rate <= 0;
         return (
           <div key={v.key} className="space-y-1">
@@ -160,10 +170,7 @@ export default function QueueStatusSection() {
               data-testid={`queue-bar-${v.key}`}
               className="h-2 overflow-hidden rounded bg-[var(--muted)]"
             >
-              <div
-                className="h-full bg-[var(--primary)]"
-                style={{ width: `${pct}%` }}
-              />
+              <div className={`h-full ${fillClass}`} style={{ width: `${pct}%` }} />
             </div>
           </div>
         );

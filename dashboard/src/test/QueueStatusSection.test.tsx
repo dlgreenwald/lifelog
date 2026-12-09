@@ -147,6 +147,36 @@ describe('QueueStatusSection', () => {
     const { unmount } = render(<QueueStatusSection />);
     await flushPolls(0);
     expect(screen.getByTestId('queue-eta-daily_regen').textContent).toBe('idle');
+    // drained queue: full green "all clear" bar
+    expect(barFill('daily_regen').style.width).toBe('100%');
+    expect(barFill('daily_regen').className).toContain('bg-emerald-500');
+    unmount();
+  });
+
+  it('resets the high-water mark after a drain, then re-grows on new work', async () => {
+    // busy: depth 10 → drained: 0 → new small batch: depth 2
+    mockApi.getQueueStatus.mockResolvedValueOnce(
+      queueResponse({ summary_regen: { pending: 10, assigned: 0, completed_count: 0 } }),
+    );
+    mockApi.getQueueStatus.mockResolvedValueOnce(
+      queueResponse({ summary_regen: { pending: 0, assigned: 0, completed_count: 10 } }),
+    );
+    mockApi.getQueueStatus.mockResolvedValueOnce(
+      queueResponse({ summary_regen: { pending: 2, assigned: 0, completed_count: 10 } }),
+    );
+    const { unmount } = render(<QueueStatusSection />);
+
+    await flushPolls(0);
+    expect(barFill('summary_regen').style.width).toBe('0%'); // full queue
+
+    await flushPolls(5000);
+    expect(barFill('summary_regen').style.width).toBe('100%'); // drained
+    expect(barFill('summary_regen').className).toContain('bg-emerald-500');
+
+    await flushPolls(5000);
+    // max reset to 0 by the drain; new max = 2 → fully caught up again
+    expect(barFill('summary_regen').style.width).toBe('0%'); // depth 2 of max 2
+    expect(barFill('summary_regen').className).not.toContain('bg-emerald-500');
     unmount();
   });
 
