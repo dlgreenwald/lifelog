@@ -1368,19 +1368,34 @@ async def insert_live_utterance(
     transcript: dict,
     utterance_timestamp: datetime | None = None,
 ) -> int:
-    """Live path: one row per chunk as the AUDIO MANIFEST, but only the
-    newest row carries the transcript JSON.
+    """Live path: one row per chunk — audio manifest AND that chunk's own
+    transcript.
 
-    transcription-live returns the full running transcript buffer for every
-    chunk; storing it per row duplicated hundreds of KB per session
-    (#198 — session 3936 held 88 identical 16.5 KB transcripts). The rows must
-    survive because the full-job audio assembly reads their
-    ``audio_filename`` in time order (get_job_audio), so older rows are
-    demoted to manifest-only (transcript NULL) instead of deleted.
+    The device uploads per-utterance delta chunks and the live service is
+    stateless per chunk (decode → transcribe the received bytes only), so
+    each row's transcript is unique delta text and the dashboard's live merge
+    accumulates the session from the rows. Every row keeps its transcript.
+
+    The only duplication case is a device jam re-sending the SAME delta
+    (#198 — session 3936 held 88 byte-identical 16.5 KB transcripts): when
+    the incoming transcript is byte-identical to the newest stored row's,
+    older rows are demoted to manifest-only (newest-row-wins) to keep that
+    case O(1) in transcript bytes. The rows always survive — the full-job
+    audio assembly reads their ``audio_filename`` in time order
+    (get_job_audio).
 
     Returns the new row id.
     """
     async with pool.acquire() as conn, conn.transaction():
+        prev = await conn.fetchrow(
+            """
+                SELECT transcript::text AS t FROM session_utterances
+                WHERE session_id = $1 AND transcript IS NOT NULL
+                ORDER BY id DESC LIMIT 1
+                """,
+            session_id,
+        )
+        duplicate = prev is not None and prev["t"] == json.dumps(transcript)
         row = await conn.fetchrow(
             """
                 INSERT INTO session_utterances
@@ -1396,17 +1411,18 @@ async def insert_live_utterance(
             json.dumps([]),
             utterance_timestamp,
         )
-        await conn.execute(
-            """
+        if duplicate:
+            await conn.execute(
+                """
                 UPDATE session_utterances
                 SET transcript = NULL
                 WHERE session_id = $1
                   AND id <> $2
                   AND transcript IS NOT NULL
                 """,
-            session_id,
-            row["id"],
-        )
+                session_id,
+                row["id"],
+            )
         return row["id"]
 
 
