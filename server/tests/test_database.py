@@ -273,7 +273,12 @@ async def test_merge_speakers(mock_conn):
 
     assert result == [12]
     affected_sql = mock_conn.fetch.call_args_list[1].args[0]
-    assert "jsonb_build_object('speaker', $2::text)" in affected_sql
+    # Id-first (#210/#212): merge targets the source's speaker_id, name only
+    # for legacy id-less elements — duplicate names never cross-contaminate.
+    assert "(elem->>'speaker_id')::int = $3" in affected_sql
+    assert "elem->>'speaker_id' IS NULL AND elem->>'speaker' = $2" in affected_sql
+    assert "speaker_segments::jsonb @>" not in affected_sql
+    assert mock_conn.fetch.call_args_list[1].args[1:] == (1, "Bob Brown", 3)
     execute_calls = [call.args[0] for call in mock_conn.execute.call_args_list]
     assert not any(
         "voiceprints" in sql for sql in execute_calls
@@ -281,9 +286,11 @@ async def test_merge_speakers(mock_conn):
     assert not any("DELETE FROM speakers" in sql for sql in execute_calls)  # #162
     rewrite = next(sql for sql in execute_calls if "UPDATE recordings" in sql)
     assert "'{speaker_id}'" in rewrite
-    # #212: speaker_id is stored as a JSON NUMBER (to_jsonb of the int param).
-    # The old $4::text::jsonb crashed asyncpg (int vs text codec) and stored a
-    # string id, which breaks the dashboard's number-typed self-bubble matching.
+    # Id-first targeting in the rewrite predicate too (same-named sources
+    # never leak in), and the id lands as a JSON NUMBER (#212): the old
+    # $4::text::jsonb crashed asyncpg (int vs text codec) and stored a
+    # string id, which breaks the dashboard's number-typed self matching.
+    assert "(elem->>'speaker_id')::int = $4" in rewrite
     assert "to_jsonb($4::int)" in rewrite
     assert "$4::text::jsonb" not in rewrite
     assert any("UPDATE todos SET speaker_id" in sql for sql in execute_calls)
@@ -316,7 +323,10 @@ async def test_delete_speaker(mock_conn):
 
     assert result == [5]
     affected_sql = mock_conn.fetch.call_args.args[0]
-    assert "jsonb_build_object('speaker', $2::text)" in affected_sql
+    # Id-first (#212): deleting one of two same-named speakers never touches
+    # the twin's segments.
+    assert "(elem->>'speaker_id')::int = $3" in affected_sql
+    assert "elem->>'speaker_id' IS NULL AND elem->>'speaker' = $2" in affected_sql
     execute_calls = [call.args[0] for call in mock_conn.execute.call_args_list]
     rewrite = next(sql for sql in execute_calls if "UPDATE recordings" in sql)
     assert "raw_speaker" in rewrite

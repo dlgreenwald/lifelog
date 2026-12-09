@@ -636,17 +636,25 @@ async def merge_speakers(
             """
             SELECT id FROM recordings
             WHERE user_id = $1
-              AND speaker_segments::jsonb @>
-                  jsonb_build_array(jsonb_build_object('speaker', $2::text))
+              AND EXISTS (
+                SELECT 1 FROM jsonb_array_elements(
+                    CASE WHEN jsonb_typeof(speaker_segments::jsonb) = 'array'
+                         THEN speaker_segments::jsonb ELSE '[]'::jsonb END) elem
+                WHERE (elem->>'speaker_id')::int = $3
+                   OR (elem->>'speaker_id' IS NULL AND elem->>'speaker' = $2)
+              )
             """,
             user_id,
             source_name,
+            source_id,
         )
         await conn.execute(
             """
                 UPDATE recordings SET
                   speaker_segments = (SELECT COALESCE(jsonb_agg(
-                      CASE WHEN elem->>'speaker' = $2 THEN jsonb_set(
+                      CASE WHEN (elem->>'speaker_id')::int = $4
+                                OR (elem->>'speaker_id' IS NULL AND elem->>'speaker' = $2)
+                           THEN jsonb_set(
                            jsonb_set(elem, '{speaker}', $3::jsonb),
                            '{speaker_id}', to_jsonb($4::int))
                            ELSE elem END), '[]'::jsonb)
@@ -696,17 +704,25 @@ async def delete_speaker(user_id: int, speaker_id: int) -> list[int] | None:
             """
             SELECT id FROM recordings
             WHERE user_id = $1
-              AND speaker_segments::jsonb @>
-                  jsonb_build_array(jsonb_build_object('speaker', $2::text))
+              AND EXISTS (
+                SELECT 1 FROM jsonb_array_elements(
+                    CASE WHEN jsonb_typeof(speaker_segments::jsonb) = 'array'
+                         THEN speaker_segments::jsonb ELSE '[]'::jsonb END) elem
+                WHERE (elem->>'speaker_id')::int = $3
+                   OR (elem->>'speaker_id' IS NULL AND elem->>'speaker' = $2)
+              )
             """,
             user_id,
             name,
+            speaker_id,
         )
         await conn.execute(
             """
                 UPDATE recordings SET
                   speaker_segments = (SELECT COALESCE(jsonb_agg(
-                      CASE WHEN elem->>'speaker' = $2 THEN jsonb_set(
+                      CASE WHEN (elem->>'speaker_id')::int = $3
+                                OR (elem->>'speaker_id' IS NULL AND elem->>'speaker' = $2)
+                           THEN jsonb_set(
                            elem, '{speaker}',
                            CASE WHEN elem ? 'raw_speaker' AND elem->>'raw_speaker' != ''
                                 THEN to_jsonb(elem->>'raw_speaker') ELSE 'null'::jsonb END) - 'speaker_id'
@@ -717,6 +733,7 @@ async def delete_speaker(user_id: int, speaker_id: int) -> list[int] | None:
                 """,
             user_id,
             name,
+            speaker_id,
         )
         return [row["id"] for row in affected]
 
