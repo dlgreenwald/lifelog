@@ -398,16 +398,29 @@ class VoiceprintStore:
                 name = centroid_row["name"]
                 stored = await conn.fetch(
                     """
-                    SELECT recording_id, label_key,
-                           embedding::text AS embedding, duration,
-                           1 - (embedding <=> $2::vector) AS similarity
-                    FROM recording_embeddings
-                    WHERE user_id = $1 AND speaker_id IS NULL
+                    SELECT re.recording_id, re.label_key,
+                           re.embedding::text AS embedding, re.duration,
+                           1 - (re.embedding <=> $2::vector) AS similarity
+                    FROM recording_embeddings re
+                    WHERE re.user_id = $1 AND re.speaker_id IS NULL
                       AND 1 - (embedding <=> $2::vector) >= $3
+                      -- Best-match guard (#185): the target centroid must be
+                      -- the closest enrolled centroid, not merely past the
+                      -- threshold — a threshold-only claim misattributes
+                      -- embeddings to the named speaker when a better
+                      -- enrolled match exists.
+                      AND NOT EXISTS (
+                        SELECT 1 FROM voiceprints v2
+                        WHERE v2.user_id = re.user_id
+                          AND v2.speaker_id != $4
+                          AND 1 - (re.embedding <=> v2.embedding)
+                              > 1 - (re.embedding <=> $2::vector)
+                      )
                     """,
                     user_id,
                     _vector_literal(centroid),
                     settings.similarity_threshold,
+                    speaker_id,
                 )
             matches: list[dict[str, Any]] = []
             absorbed_weight = 0.0
