@@ -2501,12 +2501,22 @@ async def _work_queue_loop() -> None:
     ``daily_regen`` (daily-summary regeneration, formerly the in-memory
     dirty-date set) items enqueued by finalize, the dashboard, and the
     speaker mutation routes.
+
+    Drains continuously while work remains: each LLM call already yields to
+    the event loop, so re-claiming immediately after a batch keeps the GPU
+    saturated instead of idling out the full poll interval between batches
+    (the saw-tooth pattern that doubled drain time). The poll-interval sleep
+    only happens once the claim comes back empty.
     """
     logger.info("work_queue_loop_started", poll_interval=POLL_INTERVAL)
     while True:
         try:
-            for item in await db.claim_due_work(limit=10, lease_minutes=10):
-                await _process_work_item(item)
+            claimed = await db.claim_due_work(limit=10, lease_minutes=10)
+            if claimed:
+                for item in claimed:
+                    await _process_work_item(item)
+                # Queue not drained — immediately look for more.
+                continue
         except Exception:
             logger.exception("work_queue_loop_error")
         await asyncio.sleep(POLL_INTERVAL)
