@@ -35,7 +35,7 @@ by the store, so a second pass only picks up rows that went unclaimed since.
 import argparse
 import asyncio
 
-from lifelog.database import get_speakers, init_pool, pool
+from lifelog.database import get_speakers, init_pool
 from lifelog.ingest import ingest_recording
 from lifelog.pipeline.speaker_client import match_stored_speaker
 from lifelog.worker import _apply_stored_labels, schedule_relabel_regen
@@ -174,6 +174,8 @@ def main() -> None:
         try:
             user_id = args.user_id
             if user_id is None:
+                from lifelog.database import pool
+
                 async with pool.acquire() as conn:
                     rows = await conn.fetch("SELECT id FROM users")
                 if len(rows) != 1:
@@ -183,7 +185,10 @@ def main() -> None:
                 user_id, args.names, assume_yes=args.yes, dry_run=args.dry_run
             )
         finally:
-            await pool.close()
+            from lifelog.database import pool
+
+            if pool is not None:
+                await pool.close()
 
     print(asyncio.run(_run()))
 
