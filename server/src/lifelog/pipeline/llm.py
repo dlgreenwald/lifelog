@@ -457,16 +457,27 @@ TRANSCRIPT:
 DAILY_PROMPT = """\
 You are a life journal assistant. Below are all conversation transcripts from a single day.
 
-Produce a JSON object with a single key "daily_summary" containing a structured \
-summary of the day divided into two sections:
+Write today's diary entry: a third-person narrative of what this day was \
+actually like. Weave the few threads that defined the day into flowing \
+prose — a reader should come away knowing what kind of day this was, not \
+a list of who said what.
 
-1. **Work**: Summarize all work-related conversations — meetings, projects, \
-   decisions, tasks, technical discussions, colleague interactions. Be specific \
-   about what was discussed and any outcomes.
+Produce a JSON object with a single key "daily_summary" containing the \
+entry divided into two sections:
 
-2. **Personal**: Summarize all personal conversations — family, friends, errands, \
-   plans, health, hobbies, life admin. Be specific about what was discussed and \
-   any outcomes.
+1. **Work**: one substantial paragraph (roughly 150-250 words) covering \
+   the work conversations that shaped the day — the projects, decisions, \
+   and outcomes that mattered. Skip routine updates and status pings \
+   unless the day was genuinely uneventful; then say so briefly.
+
+2. **Personal**: one substantial paragraph (roughly 150-250 words) covering \
+   the personal conversations that gave the day its character — family, \
+   plans, health, hobbies. Same rule: the threads that mattered, not an \
+   enumeration.
+
+Mention decisions and tasks only when they were defining moments of the \
+day; the journal tracks those separately. Do not chain "X and Y \
+discussed ..." sentences conversation-by-conversation — synthesize.
 
 If one section has no content, state "No {{section}} conversations recorded today."
 
@@ -515,9 +526,12 @@ SECTION_MAP_PROMPT = """\
 You are a life journal assistant. Below are transcripts of {section} \
 conversations from part of a single day.
 
-Summarize what was discussed and any outcomes or decisions. Be specific \
-about topics, people, plans, and results. Do not drop content that is \
-present. If there is genuinely no real content, output exactly: \
+This chunk feeds a diary entry for the whole day. Keep only what could \
+matter there: the few defining threads, significant decisions and their \
+outcomes, and anything a reader would want to remember. Write tight \
+narrative notes — not a per-conversation listing. Do not drop content \
+that is present AND significant; leave out routine exchanges and small \
+talk. If there is genuinely no real content, output exactly: \
 No {{section}} conversations recorded today.
 
 Format your response as valid JSON with this exact key: summary
