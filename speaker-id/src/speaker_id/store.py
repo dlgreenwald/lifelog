@@ -365,13 +365,17 @@ class VoiceprintStore:
                 similarity,
             )
 
-    async def match_stored(self, user_id: int, speaker_id: int) -> list[dict[str, Any]]:
+    async def match_stored(
+        self, user_id: int, speaker_id: int, dry_run: bool = False
+    ) -> list[dict[str, Any]]:
         """Match a speaker's centroid against all stored recording embeddings.
 
         Pure vector math — no audio, no re-embedding. Matched embeddings are
         duration-weighted absorbed into the centroid (same policy as resolve),
         and returned so the caller can relabel the recordings.
 
+        With ``dry_run`` the store is read but left untouched: no absorb, no
+        claim — the caller gets the candidate matches only (#185 CLI).
         Returns ``[{recording_id, label_key, similarity, speaker_id, name}]``.
         """
         async with self.pool.acquire() as conn:
@@ -382,8 +386,8 @@ class VoiceprintStore:
                            sp.name
                     FROM voiceprints vp JOIN speakers sp ON sp.id = vp.speaker_id
                     WHERE vp.user_id = $1 AND vp.speaker_id = $2
-                    FOR UPDATE
-                    """,
+                    """
+                    + ("" if dry_run else " FOR UPDATE"),
                     user_id,
                     speaker_id,
                 )
@@ -422,7 +426,7 @@ class VoiceprintStore:
                 absorbed_weight += float(row["duration"])
                 for i, v in enumerate(vec):
                     absorbed_sum[i] += v * float(row["duration"])
-        if matches and absorbed_weight > 0:
+        if not dry_run and matches and absorbed_weight > 0:
             # Absorb the matched history into the centroid (duration-weighted
             # pooled mean), mirroring resolve-time absorb semantics.
             merged = [
