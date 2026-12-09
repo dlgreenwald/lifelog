@@ -1,4 +1,5 @@
 import React from "react";
+import { Pencil } from "lucide-react";
 import { Bubble, BubbleContent, BubbleGroup } from "@/components/ui/bubble";
 import type { TranscriptSegment } from "@/types";
 import { rawTranscriptDebugEnabled } from "@/utils/debug";
@@ -17,6 +18,11 @@ interface TranscriptBubbleProps {
   selfSpeakerIds?: number[];
   /** Called when a speaker label is clicked (deep-links the participant search). */
   onSpeakerClick?: (name: string) => void;
+  /**
+   * Called when the user clicks a speaker's rename affordance. The affordance
+   * renders only for non-self speakers with a resolved speaker_id.
+   */
+  onRenameSpeaker?: (speaker: { name: string; speakerId: number }) => void;
 }
 
 interface Group {
@@ -93,6 +99,7 @@ export default function TranscriptBubble({
   speakerLabel = defaultLabel,
   selfSpeakerIds = [],
   onSpeakerClick,
+  onRenameSpeaker,
 }: TranscriptBubbleProps) {
   const groups = groupSegments(segments);
 
@@ -121,23 +128,44 @@ export default function TranscriptBubble({
             {/* Speaker label — only on the first bubble of a speaker run;
                 right-aligned for self bubbles, left for others. */}
             {!hideSpeakerLabels && !isContinuation && (
-              <span
-                className={[
-                  "px-3 text-xs font-medium text-muted-foreground",
-                  isSelf ? "self-end" : "",
-                  onSpeakerClick
-                    ? "cursor-pointer hover:text-foreground hover:underline"
-                    : "",
-                ].join(" ")}
-                onClick={onSpeakerClick ? () => onSpeakerClick(group.name) : undefined}
-                title={
-                  onSpeakerClick
-                    ? `Search conversations with ${group.name}`
-                    : undefined
+              <div
+                className={
+                  "flex items-center gap-1 px-3 " + (isSelf ? "self-end" : "")
                 }
               >
-                {speakerLabel(group.name)}
-              </span>
+                <span
+                  className={[
+                    "text-xs font-medium text-muted-foreground",
+                    onSpeakerClick
+                      ? "cursor-pointer hover:text-foreground hover:underline"
+                      : "",
+                  ].join(" ")}
+                  onClick={onSpeakerClick ? () => onSpeakerClick(group.name) : undefined}
+                  title={
+                    onSpeakerClick
+                      ? `Search conversations with ${group.name}`
+                      : undefined
+                  }
+                >
+                  {speakerLabel(group.name)}
+                </span>
+                {onRenameSpeaker && group.speaker_id !== undefined && !isSelf && (
+                  <button
+                    type="button"
+                    className="rounded p-0.5 text-muted-foreground hover:text-foreground"
+                    aria-label={`Rename speaker ${group.name}`}
+                    title={`Rename speaker ${group.name}`}
+                    onClick={() =>
+                      onRenameSpeaker({
+                        name: group.name,
+                        speakerId: group.speaker_id as number,
+                      })
+                    }
+                  >
+                    <Pencil size={11} strokeWidth={1.75} />
+                  </button>
+                )}
+              </div>
             )}
             <BubbleGroup>
               <Bubble align={isSelf ? "end" : "start"} variant={isSelf ? "muted" : "default"}>

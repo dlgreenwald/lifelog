@@ -7,6 +7,7 @@ import { segmentsWithHilite } from '../utils/highlight';
 import { useIsMobile } from '@/hooks/use-mobile';
 import AudioPlayer from './AudioPlayer';
 import TranscriptBubble from './TranscriptBubble';
+import RenameSpeakerModal from './RenameSpeakerModal';
 import SummaryCard from './SummaryCard';
 import NotesPanel from './NotesPanel';
 import PhotosPanel from './PhotosPanel';
@@ -21,6 +22,13 @@ export default function RecordingDetail() {
   // search (/search?participants=<name>).
   const handleSpeakerClick = (name: string) => {
     navigate(`/search?participants=${encodeURIComponent(name)}`);
+  };
+  // Rename a speaker from the transcript: opens the modal with the clicked
+  // speaker; a successful rename refetches the recording so the transcript
+  // labels pick up the new name.
+  const [renameTarget, setRenameTarget] = useState<{ speakerId: number; name: string } | null>(null);
+  const handleRenameSpeaker = (speaker: { name: string; speakerId: number }) => {
+    setRenameTarget({ speakerId: speaker.speakerId, name: speaker.name });
   };
   const [recording, setRecording] = useState<Recording | null>(null);
   const [recordingTodos, setRecordingTodos] = useState<Todo[]>([]);
@@ -418,6 +426,7 @@ export default function RecordingDetail() {
                     hideSpeakerLabels={isLive}
                     selfSpeakerIds={selfSpeakerIds}
                     onSpeakerClick={handleSpeakerClick}
+                    onRenameSpeaker={handleRenameSpeaker}
                   />
                 </CollapsibleContent>
               </Collapsible>
@@ -745,6 +754,7 @@ export default function RecordingDetail() {
                       hideSpeakerLabels={isLive}
                       selfSpeakerIds={selfSpeakerIds}
                       onSpeakerClick={handleSpeakerClick}
+                      onRenameSpeaker={handleRenameSpeaker}
                     />
                   </CollapsibleContent>
                 </Collapsible>
@@ -752,6 +762,18 @@ export default function RecordingDetail() {
             )}
           </div>
         </div>
+      )}
+
+      {renameTarget && (
+        <RenameSpeakerModal
+          open
+          onOpenChange={(o) => {
+            if (!o) setRenameTarget(null);
+          }}
+          speakerId={renameTarget.speakerId}
+          currentName={renameTarget.name}
+          onRenamed={loadRecording}
+        />
       )}
     </div>
   );
