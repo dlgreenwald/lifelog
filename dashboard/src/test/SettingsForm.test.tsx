@@ -4,6 +4,10 @@ import userEvent from '@testing-library/user-event';
 import SettingsForm from '../components/SettingsForm';
 import type { UserSettings } from '../types';
 
+// QueueStatusSection fetches on mount; stub it so these tests stay focused
+// on the form sections and don't trigger API calls.
+vi.mock('../components/QueueStatusSection', () => ({ default: () => null }));
+
 function setup(props: {
   settings?: Partial<UserSettings>;
   saving?: boolean;

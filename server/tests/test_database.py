@@ -1285,3 +1285,159 @@ async def test_update_recording_summary_marks_summary_edited(mock_conn):
     assert mock_conn.execute.call_args_list[0].args[1:] == ("my summary", 42, 1)
     assert "SET summary_edited = true" in edited_sql
     assert mock_conn.execute.call_args_list[1].args[1] == 42
+
+
+@pytest.mark.asyncio
+async def test_complete_work_bumps_queue_stats(mock_conn):
+    """complete_work upserts queue_stats for the row's kind, then deletes.
+
+    The kind must be fetched BEFORE the delete (the upsert needs it), the
+    upsert increments the existing counter (INSERT ... ON CONFLICT ... +1),
+    and the delete still removes the row.
+    """
+    from lifelog.database import complete_work
+
+    mock_conn.fetchval.return_value = "summary_regen"
+    pool = _make_mock_pool(mock_conn)
+    with patch("lifelog.database.pool", pool):
+        await complete_work(7)
+
+    fetch_sql = mock_conn.fetchval.call_args.args[0]
+    assert "SELECT kind FROM work_queue WHERE id = $1" in fetch_sql
+    assert mock_conn.fetchval.call_args.args[1] == 7
+    upsert_sql, delete_sql = (c.args[0] for c in mock_conn.execute.call_args_list)
+    assert "INSERT INTO queue_stats" in upsert_sql
+    assert "ON CONFLICT (kind) DO UPDATE SET" in upsert_sql
+    assert "completed_count = queue_stats.completed_count + 1" in upsert_sql
+    assert "last_completed_at = NOW()" in upsert_sql
+    # the fetched kind is bound, not re-selected in the upsert
+    assert mock_conn.execute.call_args_list[0].args[1] == "summary_regen"
+    assert "DELETE FROM work_queue WHERE id = $1" in delete_sql
+    assert mock_conn.execute.call_args_list[1].args[1] == 7
+
+
+@pytest.mark.asyncio
+async def test_complete_work_missing_row_skips_stats(mock_conn):
+    """A row that is already gone deletes (no-op) and never bumps stats."""
+    from lifelog.database import complete_work
+
+    mock_conn.fetchval.return_value = None
+    pool = _make_mock_pool(mock_conn)
+    with patch("lifelog.database.pool", pool):
+        await complete_work(7)
+
+    (only_sql,) = (c.args[0] for c in mock_conn.execute.call_args_list)
+    assert "DELETE FROM work_queue" in only_sql
+    assert "queue_stats" not in only_sql
+
+
+@pytest.mark.asyncio
+async def test_get_queue_status_shape_and_sql(mock_conn):
+    """All five queues, in contract order; work_queue kinds join queue_stats
+    (kinds with rows but no stats count zero completions, stats without rows
+    still appear), transcription sums both job types by status, upload reads
+    utterance_queue for the user, refinalize counts pending sessions."""
+    from datetime import datetime
+
+    from lifelog.database import get_queue_status
+
+    work_rows = [
+        {"kind": "summary_regen", "pending": 2, "assigned": 1},
+        {"kind": "daily_regen", "pending": 0, "assigned": 3},
+    ]
+    stats_rows = [
+        {
+            "kind": "summary_regen",
+            "completed_count": 10,
+            "last_completed_at": datetime(2026, 12, 9, 12, 0, 0),
+        },
+        {
+            "kind": "upload",
+            "completed_count": 4,
+            "last_completed_at": datetime(2026, 12, 8, 9, 30, 0),
+        },
+    ]
+    transcription_row = {
+        "pending": 5,
+        "assigned": 6,
+        "completed_count": 7,
+        "last_completed_at": datetime(2026, 12, 9, 13, 0, 0),
+    }
+    upload_row = {
+        "pending": 1,
+        "assigned": 0,
+        "completed_count": 2,
+        "last_completed_at": None,
+    }
+    mock_conn.fetch.side_effect = [work_rows, stats_rows]
+    mock_conn.fetchrow.side_effect = [transcription_row, upload_row]
+    mock_conn.fetchval.return_value = 9
+    pool = _make_mock_pool(mock_conn)
+
+    with patch("lifelog.database.pool", pool):
+        result = await get_queue_status(1)
+
+    queues = result["queues"]
+    assert [q["key"] for q in queues] == [
+        "summary_regen",
+        "daily_regen",
+        "transcription",
+        "upload",
+        "refinalize",
+    ]
+    summary_regen, daily_regen, transcription, upload, refinalize = queues
+    assert summary_regen == {
+        "key": "summary_regen",
+        "pending": 2,
+        "assigned": 1,
+        "completed_count": 10,
+        "last_completed_at": "2026-12-09T12:00:00",
+    }
+    # rows but no stats: zero completions
+    assert daily_regen["completed_count"] == 0
+    assert daily_regen["last_completed_at"] is None
+    assert daily_regen["assigned"] == 3
+    assert transcription == {
+        "key": "transcription",
+        "pending": 5,
+        "assigned": 6,
+        "completed_count": 7,
+        "last_completed_at": "2026-12-09T13:00:00",
+    }
+    assert upload == {
+        "key": "upload",
+        "pending": 1,
+        "assigned": 0,
+        "completed_count": 2,
+        "last_completed_at": None,
+    }
+    assert refinalize == {
+        "key": "refinalize",
+        "pending": 9,
+        "assigned": 0,
+        "completed_count": 0,
+        "last_completed_at": None,
+    }
+
+    # SQL contracts
+    work_sql, stats_sql = (c.args[0] for c in mock_conn.fetch.call_args_list)
+    assert "FROM work_queue" in work_sql
+    assert "WHERE user_id = $1" in work_sql
+    assert "GROUP BY kind" in work_sql
+    assert "status = 'pending'" in work_sql
+    assert "status = 'assigned'" in work_sql
+    assert "FROM queue_stats" in stats_sql
+    assert "completed_count" in stats_sql
+    trans_sql = mock_conn.fetchrow.call_args_list[0].args[0]
+    assert "FROM transcription_jobs" in trans_sql
+    assert "status = 'pending'" in trans_sql
+    assert "status = 'processing'" in trans_sql
+    assert "status = 'done'" in trans_sql
+    assert "MAX(completed_at)" in trans_sql
+    upload_sql, upload_user = mock_conn.fetchrow.call_args_list[1].args[:2]
+    assert "FROM utterance_queue" in upload_sql
+    assert "WHERE user_id = $1" in upload_sql
+    assert upload_user == 1
+    refinalize_sql = mock_conn.fetchval.call_args.args[0]
+    assert "refinalize_after IS NOT NULL" in refinalize_sql
+    assert "user_id = $1" in refinalize_sql

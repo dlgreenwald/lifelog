@@ -206,6 +206,7 @@ export const api = {
   unmarkAsSelf: (id: number) =>
     fetchApi(`/speakers/${id}/mark-as-self`, { method: 'DELETE' }),
   getSettings: () => fetchApi('/dashboard/settings'),
+  getQueueStatus: () => fetchApi('/dashboard/queue-status'),
   saveSettings: (data: {
     language: string;
     llm_context: string;

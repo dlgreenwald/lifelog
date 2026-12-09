@@ -1076,3 +1076,60 @@ async def test_cleanup_audio_enumerates_users_by_id_column():
     users_sql = mock_conn.fetch.call_args.args[0]
     assert "SELECT DISTINCT id AS user_id FROM users" in users_sql
     assert mock_user_cleanup.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_queue_status_route():
+    """GET /queue-status returns the get_queue_status payload for the caller."""
+    fake_status = {
+        "queues": [
+            {
+                "key": "summary_regen",
+                "pending": 1,
+                "assigned": 0,
+                "completed_count": 3,
+                "last_completed_at": "2026-12-09T12:00:00",
+            },
+            {
+                "key": "daily_regen",
+                "pending": 0,
+                "assigned": 0,
+                "completed_count": 0,
+                "last_completed_at": None,
+            },
+            {
+                "key": "transcription",
+                "pending": 2,
+                "assigned": 1,
+                "completed_count": 5,
+                "last_completed_at": None,
+            },
+            {
+                "key": "upload",
+                "pending": 0,
+                "assigned": 0,
+                "completed_count": 4,
+                "last_completed_at": None,
+            },
+            {
+                "key": "refinalize",
+                "pending": 0,
+                "assigned": 0,
+                "completed_count": 0,
+                "last_completed_at": None,
+            },
+        ]
+    }
+    app = _app_with_mocks()
+
+    with patch(
+        "lifelog.routes.dashboard.get_queue_status",
+        new_callable=AsyncMock,
+        return_value=fake_status,
+    ) as mock_get:
+        client = TestClient(app)
+        response = client.get("/queue-status")
+
+    assert response.status_code == 200
+    assert response.json() == fake_status
+    mock_get.assert_awaited_once_with(1)

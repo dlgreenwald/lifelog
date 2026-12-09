@@ -1190,8 +1190,32 @@ async def claim_due_work(limit: int, lease_minutes: int) -> list[dict]:
 
 
 async def complete_work(work_id: int) -> None:
-    """Remove a finished work-queue row."""
+    """Remove a finished work-queue row and bump its kind's queue stats.
+
+    The stats upsert needs the row's kind, so it is fetched before the delete;
+    a row that is already gone (double completion) skips the stats bump.
+    """
     async with pool.acquire() as conn:
+        kind = await conn.fetchval(
+            "SELECT kind FROM work_queue WHERE id = $1",
+            work_id,
+        )
+        if kind is None:
+            await conn.execute(
+                "DELETE FROM work_queue WHERE id = $1",
+                work_id,
+            )
+            return
+        await conn.execute(
+            """
+            INSERT INTO queue_stats (kind, completed_count, last_completed_at)
+            VALUES ($1, 1, NOW())
+            ON CONFLICT (kind) DO UPDATE SET
+                completed_count = queue_stats.completed_count + 1,
+                last_completed_at = NOW()
+            """,
+            kind,
+        )
         await conn.execute(
             "DELETE FROM work_queue WHERE id = $1",
             work_id,
@@ -1222,6 +1246,101 @@ async def drop_work(work_id: int) -> None:
             "DELETE FROM work_queue WHERE id = $1",
             work_id,
         )
+
+
+_QUEUE_ORDER = ("summary_regen", "daily_regen", "transcription", "upload", "refinalize")
+
+
+def _queue_entry(
+    key: str,
+    pending: int,
+    assigned: int,
+    completed_count: int,
+    last_completed_at,
+) -> dict:
+    """One queue-status dict; timestamps normalize to ISO strings or None."""
+    return {
+        "key": key,
+        "pending": pending,
+        "assigned": assigned,
+        "completed_count": completed_count,
+        "last_completed_at": last_completed_at.isoformat()
+        if last_completed_at
+        else None,
+    }
+
+
+async def get_queue_status(user_id: int) -> dict:
+    """Counters for the dashboard queue-status tab.
+
+    All five queues are always present, in _QUEUE_ORDER, even at zero:
+    summary_regen/daily_regen come from work_queue joined to the queue_stats
+    counters complete_work bumps, transcription sums both job types by
+    status, upload reads utterance_queue, and refinalize counts sessions
+    waiting for their refinalize pass.
+    """
+    async with pool.acquire() as conn:
+        work_counts = {
+            row["kind"]: (row["pending"], row["assigned"])
+            for row in await conn.fetch(
+                """
+                SELECT kind,
+                       COUNT(*) FILTER (WHERE status = 'pending') AS pending,
+                       COUNT(*) FILTER (WHERE status = 'assigned') AS assigned
+                FROM work_queue
+                WHERE user_id = $1
+                GROUP BY kind
+                """,
+                user_id,
+            )
+        }
+        stats = {
+            row["kind"]: (row["completed_count"], row["last_completed_at"])
+            for row in await conn.fetch(
+                "SELECT kind, completed_count, last_completed_at FROM queue_stats"
+            )
+        }
+        transcription = await conn.fetchrow(
+            """
+            SELECT
+                COUNT(*) FILTER (WHERE status = 'pending') AS pending,
+                COUNT(*) FILTER (WHERE status = 'processing') AS assigned,
+                COUNT(*) FILTER (WHERE status = 'done') AS completed_count,
+                MAX(completed_at) AS last_completed_at
+            FROM transcription_jobs
+            """
+        )
+        upload = await conn.fetchrow(
+            """
+            SELECT
+                COUNT(*) FILTER (WHERE status = 'pending') AS pending,
+                COUNT(*) FILTER (WHERE status = 'processing') AS assigned,
+                COUNT(*) FILTER (WHERE status = 'done') AS completed_count,
+                MAX(completed_at) AS last_completed_at
+            FROM utterance_queue
+            WHERE user_id = $1
+            """,
+            user_id,
+        )
+        refinalize_pending = await conn.fetchval(
+            """
+            SELECT COUNT(*) FROM sessions
+            WHERE user_id = $1 AND refinalize_after IS NOT NULL
+            """,
+            user_id,
+        )
+
+    entries = {}
+    for kind in ("summary_regen", "daily_regen"):
+        pending, assigned = work_counts.get(kind, (0, 0))
+        completed, last = stats.get(kind, (0, None))
+        entries[kind] = _queue_entry(kind, pending, assigned, completed, last)
+    entries["transcription"] = _queue_entry("transcription", **transcription)
+    entries["upload"] = _queue_entry("upload", **upload)
+    entries["refinalize"] = _queue_entry(
+        "refinalize", refinalize_pending or 0, 0, 0, None
+    )
+    return {"queues": [entries[kind] for kind in _QUEUE_ORDER]}
 
 
 async def update_recording_summary_text(

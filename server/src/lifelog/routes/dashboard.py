@@ -36,6 +36,7 @@ from lifelog.database import (
     get_decisions,
     get_decisions_for_recording,
     get_photos_for_recording,
+    get_queue_status,
     get_recording,
     get_recording_session_date,
     get_recordings_by_date,
@@ -787,6 +788,12 @@ async def regenerate_daily_summary_route(
     await mark_daily_date_dirty(user["id"], date)
     logger.info("daily_summary_regenerate_requested", user_id=user["id"], date=date)
     return {"ok": True, "queued": True}
+
+
+@router.get("/queue-status")
+async def get_queue_status_route(user: dict = Depends(validate_oidc_token)):
+    """Queue counters for the dashboard queue-status tab (all five queues)."""
+    return await get_queue_status(user["id"])
 
 
 @router.get("/settings")
