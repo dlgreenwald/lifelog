@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/table';
 import { Popover } from '@headlessui/react';
 import { useIsMobile } from '@/hooks/use-mobile';
+import MergeSpeakerModal from './MergeSpeakerModal';
 import type { SpeakerSummary } from '../types';
 
 type SortColumn = 'name' | 'sample_count' | 'is_self';
@@ -23,6 +24,7 @@ export default function SpeakerLabel() {
   const [speakers, setSpeakers] = useState<SpeakerSummary[] | null>(null);
   const [renamingId, setRenamingId] = useState<number | null>(null);
   const [renameValue, setRenameValue] = useState('');
+  const [mergeTarget, setMergeTarget] = useState<SpeakerSummary | null>(null);
   const [sortColumn, setSortColumn] = useState<SortColumn>('sample_count');
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
   // Blob URLs per speaker ID — only created on first play
@@ -142,7 +144,7 @@ export default function SpeakerLabel() {
                 )}
                 <TableHead className="w-48">Audio</TableHead>
                 {!isMobile && (
-                  <TableHead className="w-40">Actions</TableHead>
+                  <TableHead className="w-56">Actions</TableHead>
                 )}
                 {isMobile && (
                   <TableHead className="w-12" />
@@ -242,6 +244,16 @@ export default function SpeakerLabel() {
                         </Button>
                         <Button
                           size="sm"
+                          variant="outline"
+                          onClick={() => setMergeTarget(speaker)}
+                          data-testid={`merge-button-${speaker.id}`}
+                          className="h-7 px-2 text-xs"
+                          style={{ visibility: renamingId === speaker.id ? 'hidden' : 'visible' }}
+                        >
+                          Merge
+                        </Button>
+                        <Button
+                          size="sm"
                           variant="destructive"
                           onClick={() => handleDelete(speaker)}
                           data-testid={`delete-button-${speaker.id}`}
@@ -278,6 +290,12 @@ export default function SpeakerLabel() {
                                   Rename
                                 </button>
                                 <button
+                                  className="w-full text-left px-2 py-1.5 text-sm rounded hover:bg-accent whitespace-nowrap"
+                                  onClick={() => setMergeTarget(speaker)}
+                                >
+                                  Merge
+                                </button>
+                                <button
                                   className="w-full text-left px-2 py-1.5 text-sm rounded hover:bg-accent text-destructive whitespace-nowrap"
                                   onClick={() => handleDelete(speaker)}
                                 >
@@ -296,6 +314,16 @@ export default function SpeakerLabel() {
           </Table>
         </div>
       )}
+
+      <MergeSpeakerModal
+        open={mergeTarget !== null}
+        onOpenChange={o => {
+          if (!o) setMergeTarget(null);
+        }}
+        target={mergeTarget}
+        speakers={speakers ?? []}
+        onMerged={refresh}
+      />
     </div>
   );
 }

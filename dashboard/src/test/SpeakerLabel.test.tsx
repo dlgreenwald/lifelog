@@ -10,6 +10,7 @@ vi.mock('../api/client', () => ({
     getAllSpeakers: vi.fn(),
     renameSpeaker: vi.fn(),
     deleteSpeaker: vi.fn(),
+    mergeSpeakers: vi.fn(),
     fetchAudio: vi.fn().mockResolvedValue('blob:http://localhost/mock-audio-url'),
   },
 }));
@@ -57,6 +58,25 @@ describe('SpeakerLabel', () => {
     expect(audio.getAttribute('src')).toBeNull();
     expect(audio.getAttribute('preload')).toBe('none');
     expect(screen.queryByTestId('speaker-audio-2')).not.toBeInTheDocument();
+  });
+
+  it('merge button opens the merge modal for that speaker', async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <SpeakerLabel />
+      </MemoryRouter>
+    );
+
+    await screen.findByText('Alice Ashford');
+    await user.click(screen.getByTestId('merge-button-1'));
+
+    expect(screen.getByText('Merge into Alice Ashford')).toBeInTheDocument();
+    // Other speakers are candidates; the target is not
+    expect(screen.getByLabelText('Merge Bob Brown into Alice Ashford')).toBeInTheDocument();
+    expect(
+      screen.queryByLabelText('Merge Alice Ashford into Alice Ashford')
+    ).not.toBeInTheDocument();
   });
 
   it('rename flow calls renameSpeaker with the speaker id and new name', async () => {

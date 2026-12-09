@@ -124,7 +124,7 @@ lifelog/
 ├── transcription-worker/  Live + full NeMo transcription services (Parakeet ASR; Dockerfile.live/.full)
 ├── speaker-id/src/        ECAPA-TDNN microservice (Python)
 ├── dashboard/src/         React SPA (TypeScript)
-│   ├── components/        AudioPlayer, Calendar, DecisionsList, RecordingDetail, RecordingList, RenameSpeakerModal, SpeakerLabel, TodoList, UploadModal
+│   ├── components/        AudioPlayer, Calendar, DecisionsList, RecordingDetail, RecordingList, MergeSpeakerModal, RenameSpeakerModal, SpeakerLabel, TodoList, UploadModal
 │   ├── auth/              AuthContext.tsx, ProtectedRoute.tsx (OIDC auth state)
 │   ├── pages/             CallbackPage.tsx, LandingPage.tsx (route pages)
 │   ├── styles/global.css  Global stylesheet (Tailwind CSS + CSS variables)
@@ -482,7 +482,7 @@ A failed build produces `conclusion: failure` for that component's job in `ci.ym
 
 ### Test counts
 
-Total: **~882 tests** across 5 components (435 server incl. 27 LLM-gated smoke skips + 39 speaker-id + 101 transcription-worker + 195 dashboard + 112 firmware-ota).
+Total: **~892 tests** across 5 components (435 server incl. 27 LLM-gated smoke skips + 39 speaker-id + 101 transcription-worker + 205 dashboard + 112 firmware-ota).
 
 ### LLM golden smoke suites (server)
 
@@ -601,7 +601,7 @@ Each component has a `build.sh` that runs its full verification pipeline. The to
 | `build.sh` | Runs all component builds, reports pass/fail |
 | `server/build.sh` | venv bootstrap (uv) → ruff lint → pytest (~435 tests) |
 | `speaker-id/build.sh` | venv bootstrap (uv) → ruff lint → pytest (39 tests) |
-| `dashboard/build.sh` | tsc type check → vite build → vitest (195 tests) → bundle size |
+| `dashboard/build.sh` | tsc type check → vite build → vitest (205 tests) → bundle size |
 | `transcription-worker/build.sh` | venv bootstrap (uv) → py_compile → ruff lint → format check → pip-audit → pytest (101 tests) |
 
 **Run everything:**
