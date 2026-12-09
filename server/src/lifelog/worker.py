@@ -83,19 +83,18 @@ MAX_RETRY_COUNT = 3
 # never engages and the session would otherwise re-fire its LLM calls every
 # poll cycle forever.
 MAX_FINALIZE_ERRORS = 5
+# Cap on work-queue item attempts (#210): a persistently failing item is
+# dropped (with an error log) instead of retrying forever.
+MAX_WORK_ATTEMPTS = 3
 
 # Interim guard (#180): a date's combined transcript above this size skips the
 # daily-summary regen — the chunked LLM pass is garbage at this scale and
 # blocks finalize inline. Durable #180 design must handle these, not skip.
 DAILY_SUMMARY_MAX_CHARS = 400_000
 
-# Daily summaries regenerate ONCE per (user, date) at end of poll batch (#180):
-# finalize marks dates dirty instead of awaiting the regen inline.
-_dirty_daily_dates: set[tuple[int, object]] = set()
 
-
-def mark_daily_date_dirty(user_id: int, target_date) -> None:
-    """Queue a daily-summary regen for (user, date) at the next batch end (#180).
+async def mark_daily_date_dirty(user_id: int, target_date) -> None:
+    """Queue a daily-summary regen for (user, date) on the durable work queue (#210).
 
     Called by finalize for every finalized session and by the dashboard when a
     recording's category is manually reclassified — the not_meaningful filter
@@ -104,14 +103,14 @@ def mark_daily_date_dirty(user_id: int, target_date) -> None:
 
     ``target_date`` may be a ``datetime``, a ``date``, or an ISO ``YYYY-MM-DD``
     string (the manual regeneration endpoint passes strings) — all normalize
-    to ``date``; the batch reprocessor combines it with ``datetime``, which
-    rejects strings.
+    to ``date``; the reprocessor combines it with ``datetime``, which rejects
+    strings.
     """
     if isinstance(target_date, datetime):
         target_date = target_date.date()
     elif isinstance(target_date, str):
         target_date = date.fromisoformat(target_date)
-    _dirty_daily_dates.add((user_id, target_date))
+    await db.enqueue_work(user_id, "daily_regen", {"date": target_date.isoformat()})
 
 
 # Minimum speaker-segment duration worth persisting/resolving (#161). Matches
@@ -2067,11 +2066,12 @@ async def _finalize_completed_sessions() -> None:
                 )
 
             # ── Daily summary ──
-            # Batched (#180): mark the date dirty; the worker loop regenerates
-            # each dirty (user, date) ONCE at end of poll. Inline per-finalize
-            # regen serialized the loop behind minutes of chunked LLM calls.
+            # Durable queue (#210): enqueue the date's regen; the work-queue
+            # loop claims and regenerates it off the finalize path. Inline
+            # per-finalize regen serialized the loop behind minutes of
+            # chunked LLM calls (#180).
             try:
-                mark_daily_date_dirty(session["user_id"], session["started_at"])
+                await mark_daily_date_dirty(session["user_id"], session["started_at"])
             except Exception:
                 logger.exception("daily_summary_dirty_error", session_id=session["id"])
 
@@ -2102,6 +2102,7 @@ async def _apply_stored_labels(user: dict, speaker_id: int, matches: list[dict])
     for match in matches:
         by_recording.setdefault(int(match["recording_id"]), []).append(match)
     updated_recordings = 0
+    updated_ids: list[int] = []
     for recording_id, rec_matches in by_recording.items():
         recording = await db.get_recording(user["id"], recording_id)
         segments = (recording or {}).get("speaker_segments")
@@ -2135,6 +2136,17 @@ async def _apply_stored_labels(user: dict, speaker_id: int, matches: list[dict])
         if changed:
             await db.update_recording_speaker_data(recording_id, segments)
             updated_recordings += 1
+            updated_ids.append(recording_id)
+    if updated_ids:
+        # Relabelled recordings' partition summaries (and their dates' daily
+        # summaries) are stale — queue regeneration on the work queue (#210).
+        # On the finalize path these recordings were finalized seconds ago;
+        # queue dedup + the consumer's category/summary_edited skips make the
+        # redundant enqueue cheap, so no finalize/relabel special-casing.
+        try:
+            await schedule_relabel_regen(user, updated_ids)
+        except Exception:
+            logger.exception("summary_regen_schedule_error", speaker_id=speaker_id)
     return updated_recordings
 
 
@@ -2286,10 +2298,6 @@ async def worker_loop():
                 await _finalize_completed_sessions()
             except Exception:
                 logger.exception("completed_sessions_finalize_error")
-            try:
-                await _flush_dirty_daily_summaries()
-            except Exception:
-                logger.exception("daily_summary_flush_error")
             # Periodic audio cleanup (storage limits + age limits)
             global _last_cleanup
             now = time.monotonic()
@@ -2365,34 +2373,144 @@ async def session_recovery_loop():
             logger.exception("session_recovery_loop_error")
 
 
-# ── Daily reprocessing ─────────────────────────────────────────────
+# ── Durable work queue: speaker-relabel summary regen (#210) ────────
 
 
-async def _flush_dirty_daily_summaries() -> None:
-    """Regenerate daily summaries once per dirty (user, date) at batch end (#180).
+async def schedule_relabel_regen(user: dict, recording_ids: list[int]) -> None:
+    """Queue summary regeneration after speaker relabels (#210).
 
-    Failures re-dirty the pair so the next poll retries; successes are dropped.
+    Speaker renames/merges/deletes/re-identification rewrite recording
+    labels, so each affected recording's partition summary (title/summary/
+    long_summary) and each affected date's daily summary are stale. Enqueue
+    one ``summary_regen`` per recording plus one ``daily_regen`` per distinct
+    recording date; the work-queue loop regenerates them off the request
+    path. Empty/falsy ids are ignored.
     """
-    if not _dirty_daily_dates:
+    ids = [int(rid) for rid in recording_ids if rid]
+    if not ids:
         return
-    pending = sorted(_dirty_daily_dates, key=lambda p: (p[0], str(p[1])))
-    _dirty_daily_dates.clear()
-    llm_contexts: dict[int, str] = {}
-    for user_id, target_date in pending:
-        try:
-            if user_id not in llm_contexts:
-                settings_row = await db.get_user_settings(user_id)
-                llm_contexts[user_id] = settings_row.get("llm_context", "")
-            await _daily_reprocess_user(
-                user_id, target_date, llm_context=llm_contexts[user_id]
-            )
-        except Exception:
+    for recording_id in ids:
+        await db.enqueue_work(
+            user["id"], "summary_regen", {"recording_id": recording_id}
+        )
+    dates: dict[int, date] = await db.get_recording_dates(user["id"], ids)
+    for recording_date in sorted(set(dates.values())):
+        await db.enqueue_work(
+            user["id"], "daily_regen", {"date": recording_date.isoformat()}
+        )
+    logger.info(
+        "summary_regen_scheduled",
+        user_id=user["id"],
+        recordings=len(ids),
+        dates=len(set(dates.values())),
+    )
+
+
+async def _process_summary_regen(user_id: int, recording_id: int) -> None:
+    """Regenerate one recording's partition summary from its stored segments.
+
+    Rebuilds the same named-segment shape finalize's Pass 2 feeds
+    ``summarize_partition`` and persists ONLY the summary fields — the
+    relabel is a text refresh, so todos/decisions/category are left as the
+    original finalize pass wrote them (they reference stable ids, not the
+    display name the relabel changed).
+    """
+    rec = await db.get_recording(user_id, recording_id)
+    if not rec or rec.get("category") == "not_meaningful" or rec.get("summary_edited"):
+        logger.info(
+            "summary_regen_skipped",
+            user_id=user_id,
+            recording_id=recording_id,
+            category=(rec or {}).get("category"),
+            summary_edited=bool((rec or {}).get("summary_edited")),
+        )
+        return
+    segments = rec.get("speaker_segments") or []
+    if isinstance(segments, str):
+        segments = json.loads(segments)
+    if not segments:
+        # No segments to summarize from — a regen here would overwrite the
+        # recording's summary with summarize_partition's empty default.
+        logger.info(
+            "summary_regen_no_segments", user_id=user_id, recording_id=recording_id
+        )
+        return
+    named_segments = _named_from_segments(segments)
+    settings_row = await db.get_user_settings(user_id)
+    llm_context = settings_row.get("llm_context", "")
+    result = summarize_partition(named_segments, llm_context=llm_context)
+    await db.update_recording_summary_text(
+        recording_id,
+        result["summary"],
+        result.get("long_summary"),
+        result.get("title"),
+    )
+    logger.info("summary_regen_completed", user_id=user_id, recording_id=recording_id)
+
+
+async def _process_work_item(item: dict) -> None:
+    """Run one claimed work-queue item; complete, reschedule, or drop it.
+
+    Attempts are capped at MAX_WORK_ATTEMPTS: a persistently failing item is
+    dropped with an error log instead of retrying forever.
+    """
+    work_id = item["id"]
+    kind = item.get("kind")
+    user_id = item["user_id"]
+    payload = item.get("payload") or {}
+    attempts = item.get("attempts") or 0
+    try:
+        if kind == "summary_regen":
+            await _process_summary_regen(user_id, int(payload["recording_id"]))
+        elif kind == "daily_regen":
+            target_date = date.fromisoformat(payload["date"])
+            settings_row = await db.get_user_settings(user_id)
+            llm_context = settings_row.get("llm_context", "")
+            await _daily_reprocess_user(user_id, target_date, llm_context=llm_context)
+        else:
+            # Unknown kind is a producer/consumer mismatch — complete it so
+            # it can never become a poison pill.
+            logger.error("work_queue_unknown_kind", work_id=work_id, kind=kind)
+        await db.complete_work(work_id)
+    except Exception:
+        if attempts >= MAX_WORK_ATTEMPTS:
             logger.exception(
-                "daily_summary_batch_error",
-                user_id=user_id,
-                target_date=str(target_date),
+                "work_queue_item_dropped",
+                work_id=work_id,
+                kind=kind,
+                attempts=attempts,
             )
-            _dirty_daily_dates.add((user_id, target_date))
+            await db.drop_work(work_id)
+        else:
+            logger.warning(
+                "work_queue_item_rescheduled",
+                work_id=work_id,
+                kind=kind,
+                attempts=attempts,
+                exc_info=True,
+            )
+            await db.reschedule_work(work_id)
+
+
+async def _work_queue_loop() -> None:
+    """Poll the durable work queue and process due items (#210).
+
+    Consumes ``summary_regen`` (speaker-relabel summary refresh) and
+    ``daily_regen`` (daily-summary regeneration, formerly the in-memory
+    dirty-date set) items enqueued by finalize, the dashboard, and the
+    speaker mutation routes.
+    """
+    logger.info("work_queue_loop_started", poll_interval=POLL_INTERVAL)
+    while True:
+        try:
+            for item in await db.claim_due_work(limit=10, lease_minutes=10):
+                await _process_work_item(item)
+        except Exception:
+            logger.exception("work_queue_loop_error")
+        await asyncio.sleep(POLL_INTERVAL)
+
+
+# ── Daily reprocessing ─────────────────────────────────────────────
 
 
 async def _daily_reprocess_user(user_id: int, target_date=None, llm_context: str = ""):

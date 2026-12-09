@@ -59,7 +59,11 @@ from lifelog.database import (
 )
 from lifelog.models import CreateDecision, CreateTodo, UserSettings
 from lifelog.validation import validate_llm_context
-from lifelog.worker import _reidentify_recording, mark_daily_date_dirty
+from lifelog.worker import (
+    _reidentify_recording,
+    mark_daily_date_dirty,
+    schedule_relabel_regen,
+)
 
 logger = structlog.get_logger()
 
@@ -660,6 +664,9 @@ async def reidentify_speakers_route(
     # transcript text and participants must follow or search keeps the old
     # labels.
     await ingest.ingest_recording(user["id"], recording_id)
+    # Relabelled recording's summary + its date's daily summary are stale —
+    # queue regeneration on the work queue (#210).
+    await schedule_relabel_regen(user, [recording_id])
     return {"ok": True}
 
 
@@ -685,7 +692,7 @@ async def update_category_route(
     # summary for regeneration at the next batch end.
     session_date = await get_recording_session_date(recording_id)
     if session_date is not None:
-        mark_daily_date_dirty(user["id"], session_date)
+        await mark_daily_date_dirty(user["id"], session_date)
 
     logger.info(
         "recording_category_updated",
@@ -782,7 +789,7 @@ async def regenerate_daily_summary_route(
         _date.fromisoformat(date)
     except ValueError:
         raise HTTPException(status_code=422, detail=f"Invalid date: {date!r}") from None
-    mark_daily_date_dirty(user["id"], date)
+    await mark_daily_date_dirty(user["id"], date)
     logger.info("daily_summary_regenerate_requested", user_id=user["id"], date=date)
     return {"ok": True, "queued": True}
 

@@ -11,6 +11,7 @@ from lifelog.database import (
 )
 from lifelog.models import SpeakerMerge, SpeakerRename
 from lifelog.pipeline import speaker_client
+from lifelog.worker import schedule_relabel_regen
 
 logger = structlog.get_logger()
 
@@ -85,6 +86,9 @@ async def rename_speaker_route(
         speaker_id=body.speaker_id,
         name=body.name,
     )
+    # Relabelled recordings' summaries + their dates' daily summaries are
+    # stale — queue regeneration on the work queue (#210).
+    await schedule_relabel_regen(user, affected)
     return {"ok": True, "speaker_id": body.speaker_id, "name": body.name}
 
 
@@ -119,6 +123,9 @@ async def merge_speakers_route(
         source_id=body.source_id,
         target_id=body.target_id,
     )
+    # Relabelled recordings' summaries + their dates' daily summaries are
+    # stale — queue regeneration on the work queue (#210).
+    await schedule_relabel_regen(user, affected)
     return {"ok": True, "speaker_id": body.target_id}
 
 
@@ -172,4 +179,7 @@ async def delete_speaker_route(
     if not deleted:
         raise HTTPException(status_code=404, detail="Speaker not found")
     logger.info("speaker_deleted", user_id=user["id"], speaker_id=speaker_id)
+    # Reverted recordings' summaries + their dates' daily summaries are
+    # stale — queue regeneration on the work queue (#210).
+    await schedule_relabel_regen(user, affected)
     return {"ok": True}

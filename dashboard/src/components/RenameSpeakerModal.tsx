@@ -18,6 +18,8 @@ interface RenameSpeakerModalProps {
   speakerId: number;
   /** Name shown at click time; seeds the input when the dialog opens. */
   currentName: string;
+  /** All known speaker names; a (non-current) match shows a duplicate warning. */
+  existingNames?: string[];
   /** Called with the new name after a successful rename. */
   onRenamed: (name: string) => void;
 }
@@ -27,6 +29,7 @@ export default function RenameSpeakerModal({
   onOpenChange,
   speakerId,
   currentName,
+  existingNames,
   onRenamed,
 }: RenameSpeakerModalProps) {
   const [name, setName] = useState(currentName);
@@ -44,6 +47,12 @@ export default function RenameSpeakerModal({
   const trimmed = name.trim();
   const unchanged = trimmed === currentName.trim();
   const canSave = trimmed.length > 0 && !unchanged && !saving;
+
+  const currentNorm = currentName.trim().toLowerCase();
+  const duplicate = trimmed.length > 0 && (existingNames ?? []).some((existing) => {
+    const existingNorm = existing.trim().toLowerCase();
+    return existingNorm === trimmed.toLowerCase() && existingNorm !== currentNorm;
+  });
 
   const handleSave = async () => {
     if (!canSave) return;
@@ -83,6 +92,12 @@ export default function RenameSpeakerModal({
             autoFocus
             disabled={saving}
           />
+          {duplicate && (
+            <p className="mt-2 text-sm text-muted-foreground">
+              Another speaker already has this name. If they are the same
+              person, merge them on the Speakers page instead.
+            </p>
+          )}
           {error && (
             <p role="alert" className="mt-2 text-sm text-destructive">
               {error}

@@ -220,11 +220,10 @@ async def test_update_category_dirties_daily_date():
     daily-summary regen (the not_meaningful filter includes/excludes the
     recording's content by category)."""
     from datetime import date as date_cls
+    from unittest.mock import AsyncMock, patch
 
-    from lifelog import worker
-
-    worker._dirty_daily_dates.clear()
-    try:
+    with patch("lifelog.worker.db") as mock_worker_db:
+        mock_worker_db.enqueue_work = AsyncMock()
         app = _app_with_mocks()
         with (
             patch(
@@ -247,18 +246,18 @@ async def test_update_category_dirties_daily_date():
 
         assert response.status_code == 200
         mock_update.assert_awaited_once_with(7, "work")
-        assert (1, date_cls(2026, 12, 1)) in worker._dirty_daily_dates
-    finally:
-        worker._dirty_daily_dates.clear()
+        mock_worker_db.enqueue_work.assert_awaited_once_with(
+            1, "daily_regen", {"date": "2026-12-01"}
+        )
 
 
 @pytest.mark.asyncio
 async def test_update_category_without_session_date_noop():
-    """#180: no session date (orphan) → no dirty marking, no crash."""
-    from lifelog import worker
+    """#180: no session date (orphan) → no regen enqueued, no crash."""
+    from unittest.mock import AsyncMock, patch
 
-    worker._dirty_daily_dates.clear()
-    try:
+    with patch("lifelog.worker.db") as mock_worker_db:
+        mock_worker_db.enqueue_work = AsyncMock()
         app = _app_with_mocks()
         with (
             patch(
@@ -282,25 +281,23 @@ async def test_update_category_without_session_date_noop():
             )
 
         assert response.status_code == 200
-        assert len(worker._dirty_daily_dates) == 0
-    finally:
-        worker._dirty_daily_dates.clear()
+        mock_worker_db.enqueue_work.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_mark_daily_date_dirty_accepts_datetime():
     """#180 helper: datetime input normalizes to date."""
     from datetime import datetime
+    from unittest.mock import AsyncMock, patch
 
     from lifelog import worker
-    from lifelog.worker import mark_daily_date_dirty
 
-    worker._dirty_daily_dates.clear()
-    try:
-        mark_daily_date_dirty(1, datetime(2026, 12, 1, 9, 30))
-        assert (1, datetime(2026, 12, 1).date()) in worker._dirty_daily_dates
-    finally:
-        worker._dirty_daily_dates.clear()
+    with patch("lifelog.worker.db") as mock_worker_db:
+        mock_worker_db.enqueue_work = AsyncMock()
+        await worker.mark_daily_date_dirty(1, datetime(2026, 12, 1, 9, 30))
+        mock_worker_db.enqueue_work.assert_awaited_once_with(
+            1, "daily_regen", {"date": "2026-12-01"}
+        )
 
 
 @pytest.mark.asyncio
@@ -806,19 +803,18 @@ def test_resolve_transcript_speaker_labels_unresolved_left_alone():
 
 @pytest.mark.asyncio
 async def test_mark_daily_date_dirty_accepts_iso_string():
-    """The manual regeneration endpoint passes an ISO string; a string left
-    un-normalized loops forever in the batch (_daily_reprocess_user combines
-    it with datetime)."""
-    from datetime import date as _date
+    """The manual regeneration endpoint passes an ISO string; the helper
+    normalizes it to a date before enqueuing."""
+    from unittest.mock import AsyncMock, patch
 
     from lifelog import worker
 
-    worker._dirty_daily_dates.clear()
-    try:
-        worker.mark_daily_date_dirty(1, "2026-12-07")
-        assert (1, _date(2026, 12, 7)) in worker._dirty_daily_dates
-    finally:
-        worker._dirty_daily_dates.clear()
+    with patch("lifelog.worker.db") as mock_worker_db:
+        mock_worker_db.enqueue_work = AsyncMock()
+        await worker.mark_daily_date_dirty(1, "2026-12-07")
+        mock_worker_db.enqueue_work.assert_awaited_once_with(
+            1, "daily_regen", {"date": "2026-12-07"}
+        )
 
 
 @pytest.mark.asyncio

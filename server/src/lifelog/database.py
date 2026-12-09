@@ -310,6 +310,28 @@ async def get_recording_session_date(recording_id: int):
     return row["started_at"].date() if row else None
 
 
+async def get_recording_dates(
+    user_id: int, recording_ids: list[int]
+) -> dict[int, object]:
+    """recording_id -> session date for a batch, same derivation as
+    get_recording_session_date (#210). Used to mark daily regens."""
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT r.id, s.started_at
+            FROM recordings r
+            LEFT JOIN sessions s ON s.id = r.session_id
+            WHERE r.user_id = $1 AND r.id = ANY($2)
+            """,
+            user_id,
+            recording_ids,
+        )
+    return {
+        row["id"]: row["started_at"].date() if row["started_at"] else None
+        for row in rows
+    }
+
+
 async def delete_stale_partition_recordings(session_id: int) -> int:
     """Delete leftover partition rows (partition_index >= 1) for a session.
 
@@ -522,21 +544,34 @@ async def rename_speaker(
         if row is None:
             return None
         old_name = row["name"]
+        # Id-first targeting (#210): duplicate names are legal, so an element
+        # whose speaker_id matches is renamed even when another speaker with
+        # the same name exists. Name matching fires only for legacy elements
+        # with no speaker_id.
         affected = await conn.fetch(
             """
             SELECT id FROM recordings
             WHERE user_id = $1
-              AND speaker_segments::jsonb @>
-                  jsonb_build_array(jsonb_build_object('speaker', $2::text))
+              AND EXISTS (
+                SELECT 1
+                FROM jsonb_array_elements(
+                    CASE WHEN jsonb_typeof(speaker_segments::jsonb) = 'array'
+                         THEN speaker_segments::jsonb ELSE '[]'::jsonb END) elem
+                WHERE elem->>'speaker_id' = $4::text
+                   OR (elem->>'speaker_id' IS NULL AND elem->>'speaker' = $2)
+              )
             """,
             user_id,
             old_name,
+            speaker_id,
         )
         await conn.execute(
             """
                 UPDATE recordings SET
                   speaker_segments = (SELECT COALESCE(jsonb_agg(
-                      CASE WHEN elem->>'speaker' = $2 THEN jsonb_set(elem, '{speaker}', $3::jsonb)
+                      CASE WHEN elem->>'speaker_id' = $4::text
+                                OR (elem->>'speaker_id' IS NULL AND elem->>'speaker' = $2)
+                           THEN jsonb_set(elem, '{speaker}', $3::jsonb)
                            ELSE elem END), '[]'::jsonb)
                     FROM jsonb_array_elements(CASE WHEN jsonb_typeof(speaker_segments::jsonb) = 'array'
                          THEN speaker_segments::jsonb ELSE '[]'::jsonb END) elem)
@@ -545,18 +580,29 @@ async def rename_speaker(
             user_id,
             old_name,
             new_name,
+            speaker_id,
         )
         await conn.execute(
-            "UPDATE todos SET owner = $3 WHERE user_id = $1 AND owner = $2",
+            """
+                UPDATE todos SET owner = $3
+                WHERE user_id = $1
+                  AND (speaker_id = $4 OR (speaker_id IS NULL AND owner = $2))
+                """,
             user_id,
             old_name,
             new_name,
+            speaker_id,
         )
         await conn.execute(
-            "UPDATE decisions SET made_by = $3 WHERE user_id = $1 AND made_by = $2",
+            """
+                UPDATE decisions SET made_by = $3
+                WHERE user_id = $1
+                  AND (speaker_id = $4 OR (speaker_id IS NULL AND made_by = $2))
+                """,
             user_id,
             old_name,
             new_name,
+            speaker_id,
         )
         return [row["id"] for row in affected]
 
@@ -1031,7 +1077,12 @@ async def update_recording_notes(recording_id: int, user_id: int, notes: str) ->
 async def update_recording_summary(
     recording_id: int, user_id: int, summary: str
 ) -> None:
-    """Update the long_summary field for a recording. Verifies ownership via user_id."""
+    """Update the long_summary field for a recording. Verifies ownership via user_id.
+
+    This is the user-edit path (PATCH /recording/{id}/summary), so it also
+    marks the summary hand-edited (#210) — consumers skip regeneration for
+    recordings with summary_edited set.
+    """
     async with pool.acquire() as conn:
         await conn.execute(
             """
@@ -1042,6 +1093,128 @@ async def update_recording_summary(
             summary,
             recording_id,
             user_id,
+        )
+    await mark_summary_edited(recording_id)
+
+
+# ── Durable work queue (#210) ──────────────────────────────────────
+
+
+async def enqueue_work(user_id: int, kind: str, payload: dict) -> None:
+    """Insert a work-queue row; partial unique indexes dedup pending rows."""
+    async with pool.acquire() as conn:
+        await conn.execute(
+            """
+            INSERT INTO work_queue (user_id, kind, payload)
+            VALUES ($1, $2, $3)
+            ON CONFLICT DO NOTHING
+            """,
+            user_id,
+            kind,
+            payload,
+        )
+
+
+async def claim_due_work(limit: int, lease_minutes: int) -> list[dict]:
+    """Claim up to ``limit`` due rows with a lease.
+
+    Pending rows and assigned rows whose lease expired are claimed atomically
+    (FOR UPDATE SKIP LOCKED): status -> 'assigned', assigned_at -> now(),
+    attempts incremented (attempts are counted at claim, not completion).
+    """
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            WITH due AS (
+                SELECT id FROM work_queue
+                WHERE status = 'pending'
+                   OR (status = 'assigned'
+                       AND assigned_at < now() - ($2::text || ' minutes')::interval)
+                ORDER BY id
+                FOR UPDATE SKIP LOCKED
+                LIMIT $1
+            )
+            UPDATE work_queue w SET
+                status = 'assigned',
+                assigned_at = now(),
+                attempts = attempts + 1
+            FROM due
+            WHERE w.id = due.id
+            RETURNING w.id, w.user_id, w.kind, w.payload, w.attempts
+            """,
+            limit,
+            lease_minutes,
+        )
+        return [dict(row) for row in rows]
+
+
+async def complete_work(work_id: int) -> None:
+    """Remove a finished work-queue row."""
+    async with pool.acquire() as conn:
+        await conn.execute(
+            "DELETE FROM work_queue WHERE id = $1",
+            work_id,
+        )
+
+
+async def reschedule_work(work_id: int) -> None:
+    """Return a claimed row to pending for a later claim attempt.
+
+    Attempts were already incremented at claim; NULLing assigned_at lets the
+    claim scan pick the row up immediately on the next pass.
+    """
+    async with pool.acquire() as conn:
+        await conn.execute(
+            """
+            UPDATE work_queue
+            SET status = 'pending', assigned_at = NULL
+            WHERE id = $1
+            """,
+            work_id,
+        )
+
+
+async def drop_work(work_id: int) -> None:
+    """Remove a work-queue row that exhausted its attempt cap (caller logs)."""
+    async with pool.acquire() as conn:
+        await conn.execute(
+            "DELETE FROM work_queue WHERE id = $1",
+            work_id,
+        )
+
+
+async def update_recording_summary_text(
+    recording_id: int, summary: str, long_summary: str | None, title: str | None
+) -> None:
+    """Regeneration write path: overwrites only the three LLM summary fields.
+
+    summary_edited and the user-edit long_summary path are deliberately left
+    untouched.
+    """
+    async with pool.acquire() as conn:
+        await conn.execute(
+            """
+            UPDATE recordings
+            SET summary = $2, long_summary = $3, title = $4
+            WHERE id = $1
+            """,
+            recording_id,
+            summary,
+            long_summary,
+            title,
+        )
+
+
+async def mark_summary_edited(recording_id: int) -> None:
+    """Flag a recording whose summary the user hand-edited (#210)."""
+    async with pool.acquire() as conn:
+        await conn.execute(
+            """
+            UPDATE recordings
+            SET summary_edited = true
+            WHERE id = $1
+            """,
+            recording_id,
         )
 
 

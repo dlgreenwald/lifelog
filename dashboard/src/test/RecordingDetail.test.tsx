@@ -304,6 +304,12 @@ describe('RecordingDetail', () => {
       },
     };
     mockApi.getRecording.mockResolvedValue(withSpeakerIds);
+    mockApi.getAllSpeakers.mockResolvedValue({
+      speakers: [
+        { id: 3, name: 'Alice', sample_count: 1, recording_id: 10 },
+        { id: 4, name: 'Bob Brown', sample_count: 1, recording_id: null },
+      ],
+    });
     const user = userEvent.setup();
 
     renderDetail();
@@ -315,7 +321,12 @@ describe('RecordingDetail', () => {
     const input = screen.getByLabelText('Speaker name');
     expect(input).toHaveValue('Alice');
     await user.clear(input);
+    await user.type(input, 'Bob Brown');
+    expect(screen.getByText(/Another speaker already has this name/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
+    await user.clear(input);
     await user.type(input, 'Alice Cooper');
+    expect(screen.queryByText(/Another speaker already has this name/)).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => {

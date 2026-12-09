@@ -1779,7 +1779,7 @@ class TestDailyReprocessing:
 
     @pytest.mark.asyncio
     async def test_finalize_marks_date_dirty_without_inline_regen(self):
-        from lifelog.worker import _dirty_daily_dates, _finalize_completed_sessions
+        from lifelog.worker import _finalize_completed_sessions
 
         session = {"id": 1, "user_id": 2, "started_at": datetime(2025, 1, 1, 10)}
         jobs = [
@@ -1885,61 +1885,17 @@ class TestDailyReprocessing:
                 return_value={"language": "auto", "llm_context": ""}
             )
             mock_db.check_and_end_inactive_session = AsyncMock(return_value=False)
+            mock_db.enqueue_work = AsyncMock()
             await _finalize_completed_sessions()
 
-        assert (2, datetime(2025, 1, 1).date()) in _dirty_daily_dates
+        mock_db.enqueue_work.assert_awaited_once_with(
+            2, "daily_regen", {"date": "2025-01-01"}
+        )
         mock_daily.assert_not_called()
 
-    @pytest.mark.asyncio
-    async def test_flush_regens_once_per_dirty_date(self):
-        from datetime import date as date_cls
-
-        from lifelog.worker import (
-            _dirty_daily_dates,
-            _flush_dirty_daily_summaries,
-        )
-
-        _dirty_daily_dates.clear()
-        _dirty_daily_dates.update(
-            {(1, date_cls(2026, 12, 1)), (1, date_cls(2026, 12, 2))}
-        )
-        with (
-            patch("lifelog.worker.db") as mock_db,
-            patch(
-                "lifelog.worker._daily_reprocess_user", new_callable=AsyncMock
-            ) as mock_daily,
-        ):
-            mock_db.get_user_settings = AsyncMock(return_value={"llm_context": "ctx"})
-            mock_db.get_user_timezone = AsyncMock(return_value="America/New_York")
-            mock_db.get_recordings_by_date = AsyncMock(return_value=[])
-            await _flush_dirty_daily_summaries()
-
-        assert mock_daily.await_count == 2
-        assert len(_dirty_daily_dates) == 0
-
-    @pytest.mark.asyncio
-    async def test_flush_redirties_on_failure(self):
-        from datetime import date as date_cls
-
-        from lifelog.worker import (
-            _dirty_daily_dates,
-            _flush_dirty_daily_summaries,
-        )
-
-        _dirty_daily_dates.clear()
-        _dirty_daily_dates.add((1, date_cls(2026, 12, 1)))
-        with (
-            patch("lifelog.worker.db") as mock_db,
-            patch(
-                "lifelog.worker._daily_reprocess_user",
-                new_callable=AsyncMock,
-                side_effect=RuntimeError("llm down"),
-            ),
-        ):
-            mock_db.get_user_settings = AsyncMock(return_value={"llm_context": ""})
-            await _flush_dirty_daily_summaries()
-
-        assert (1, date_cls(2026, 12, 1)) in _dirty_daily_dates
+    # _flush_dirty_daily_summaries (#180 in-memory dirty set) was replaced by
+    # the durable work queue (#210); its batch/failure behavior is covered by
+    # tests/test_work_queue.py (daily_regen item processing, retry cap).
 
 
 class TestDailyNotMeaningfulFilter:
