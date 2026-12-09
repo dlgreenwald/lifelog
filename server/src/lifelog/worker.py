@@ -1683,8 +1683,10 @@ async def _finalize_completed_sessions() -> None:
                 media_partition_indices = set()
                 all_media = False
             else:
-                media_pass = classify_media_dialogue(
-                    speaker_segments, llm_context=llm_context
+                media_pass = await asyncio.to_thread(
+                    classify_media_dialogue,
+                    speaker_segments,
+                    llm_context=llm_context,
                 )
                 dialogue_segments = media_pass["dialogue_segments"]
                 logger.info(
@@ -1716,8 +1718,8 @@ async def _finalize_completed_sessions() -> None:
                     )
                 else:
                     dialogue_named = _named_from_segments(dialogue_segments)
-                    splits_result = detect_splits(
-                        dialogue_named, llm_context=llm_context
+                    splits_result = await asyncio.to_thread(
+                        detect_splits, dialogue_named, llm_context=llm_context
                     )
                     topic_splits = splits_result.get("topic_splits", [])
                     logger.info(
@@ -1849,7 +1851,9 @@ async def _finalize_completed_sessions() -> None:
                 elif not all_media:
                     # Stage M gates Pass 2: drifting pickup never pays for a
                     # summarization call (#159).
-                    m = classify_meaningfulness(named_part, llm_context=llm_context)
+                    m = await asyncio.to_thread(
+                        classify_meaningfulness, named_part, llm_context=llm_context
+                    )
                     if not m["meaningful"]:
                         logger.warning(
                             "meaningfulness_rejected",
@@ -1873,8 +1877,10 @@ async def _finalize_completed_sessions() -> None:
                             ),
                         }
                     else:
-                        llm_result = summarize_partition(
-                            named_part, llm_context=llm_context
+                        llm_result = await asyncio.to_thread(
+                            summarize_partition,
+                            named_part,
+                            llm_context=llm_context,
                         )
                 else:
                     # all-media session keeps the preset not_meaningful result
@@ -2440,7 +2446,9 @@ async def _process_summary_regen(user_id: int, recording_id: int) -> None:
     named_segments = _named_from_segments(segments)
     settings_row = await db.get_user_settings(user_id)
     llm_context = settings_row.get("llm_context", "")
-    result = summarize_partition(named_segments, llm_context=llm_context)
+    result = await asyncio.to_thread(
+        summarize_partition, named_segments, llm_context=llm_context
+    )
     await db.update_recording_summary_text(
         recording_id,
         result["summary"],
@@ -2501,12 +2509,22 @@ async def _work_queue_loop() -> None:
     ``daily_regen`` (daily-summary regeneration, formerly the in-memory
     dirty-date set) items enqueued by finalize, the dashboard, and the
     speaker mutation routes.
+
+    Drains continuously while work remains: each LLM call already yields to
+    the event loop, so re-claiming immediately after a batch keeps the GPU
+    saturated instead of idling out the full poll interval between batches
+    (the saw-tooth pattern that doubled drain time). The poll-interval sleep
+    only happens once the claim comes back empty.
     """
     logger.info("work_queue_loop_started", poll_interval=POLL_INTERVAL)
     while True:
         try:
-            for item in await db.claim_due_work(limit=10, lease_minutes=10):
-                await _process_work_item(item)
+            claimed = await db.claim_due_work(limit=10, lease_minutes=10)
+            if claimed:
+                for item in claimed:
+                    await _process_work_item(item)
+                # Queue not drained — immediately look for more.
+                continue
         except Exception:
             logger.exception("work_queue_loop_error")
         await asyncio.sleep(POLL_INTERVAL)
@@ -2609,7 +2627,9 @@ async def _daily_reprocess_user(user_id: int, target_date=None, llm_context: str
             sections[section] = f"{section} summary skipped — oversized transcript."
             continue
 
-        result = summarize_day(combined, llm_context=llm_context, section_hint=cat)
+        result = await asyncio.to_thread(
+            summarize_day, combined, llm_context=llm_context, section_hint=cat
+        )
         ds = result.get("daily_summary", "")
         other = "Personal" if cat == "work" else "Work"
         if isinstance(ds, dict):
@@ -2628,7 +2648,9 @@ async def _daily_reprocess_user(user_id: int, target_date=None, llm_context: str
     short_summary = ""
     if any(not _degenerate_summary(v) for v in sections.values()):
         try:
-            short_summary = summarize_day_short(sections, llm_context=llm_context)
+            short_summary = await asyncio.to_thread(
+                summarize_day_short, sections, llm_context=llm_context
+            )
         except Exception:
             logger.exception("daily_summary_short_failed", target_date=str(target_date))
             short_summary = ""

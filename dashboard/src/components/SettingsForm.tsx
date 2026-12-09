@@ -1,6 +1,7 @@
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { ModeToggle } from '@/components/mode-toggle';
+import QueueStatusSection from './QueueStatusSection';
 import type { UserSettings } from '../types';
 
 // Curated list of common IANA timezones covering all major regions.
@@ -249,6 +250,9 @@ export default function SettingsForm({
             <option value="saturday">Saturday</option>
           </select>
         </div>
+
+        {/* Queue status */}
+        <QueueStatusSection />
 
         {/* Feedback */}
         {message && (

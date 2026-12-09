@@ -358,6 +358,8 @@ for mod in ["torch", "speechbrain"]:
 | `dashboard/src/components/NotesPanel.tsx` | Recording notes — Wysimark editor (view/edit modes), react-markdown view |
 | `dashboard/src/components/SummaryCard.tsx` | LLM summary display — react-markdown view with [[hilite]] highlight support; edit mode via Wysimark |
 | `dashboard/src/components/Settings.tsx` | User settings UI including language preference, LLM context, and ModeToggle |
+| `dashboard/src/components/SettingsForm.tsx` | Routed settings page (`/settings`) — stacked card sections incl. the Queue status tab (per-queue depth/progress/rate/ETA, 5s poll) |
+| `dashboard/src/components/QueueStatusSection.tsx` | Queue status section: five queues (summary_regen/daily_regen/transcription/upload/refinalize), progress bar filling as depth drains (max-depth-since-mount), rate from `queue_stats` counter deltas, ETA/stalled/idle, `GET /dashboard/queue-status` |
 | `scripts/generate-certs.sh` | TLS cert generation for all services |
 | `server/entrypoint.sh` | Docker entrypoint — runs alembic migrations before starting server |
 | `firmware-ota/src/main.cpp` | OTA firmware: WiFi, OTA, PDM mic, SD card, runtime log levels |
@@ -421,6 +423,7 @@ Schema changes are managed by [Alembic](https://alembic.sqlalchemy.org/) in `ser
 - `042_drop_speakers_name_unique.py` — #210 drops `uq_speakers_user_name` (names are not unique in the human namespace); replaced by non-unique `idx_speakers_user_name`. Identity is `speakers.id` everywhere with an FK; `rename_speaker`'s segment rewrite is now **speaker_id-first** (name match only for legacy id-less elements), so duplicate display names are safe.
 - `043_work_queue.py` — #210 durable work queue `work_queue` (`user_id`, `kind`: `summary_regen`/`daily_regen`, `payload` JSONB, `status` pending/assigned, `assigned_at` lease, `attempts`). Partial unique indexes dedup pending rows per recording/date. Claim is `FOR UPDATE SKIP LOCKED` with an expired-lease rescan; consumed by the worker's `_work_queue_loop` (retry cap 3 → drop + log). Replaces the in-memory daily dirty-set for summary regeneration.
 - `044_summary_edited.py` — #210 adds `recordings.summary_edited` (set by the summary edit endpoint); the regen consumer never overwrites hand-edited summaries.
+- `046_queue_stats_and_recorded_at.py` — #215/#216 adds `queue_stats` (per-kind `completed_count` + `last_completed_at`, bumped by `complete_work` — durable rate signal for the queue-status tab) and re-adds `utterance_queue.recorded_at`, whose original migration was deleted (fresh-volume uploads were broken; #216).
 
 **Running migrations:**
 

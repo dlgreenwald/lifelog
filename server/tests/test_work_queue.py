@@ -1,7 +1,10 @@
 """Tests for the durable work-queue consumer + relabel-regen hooks (#210)."""
 
+import asyncio
 from datetime import date, datetime
 from unittest.mock import AsyncMock, patch
+
+import pytest
 
 from lifelog.worker import (
     _apply_stored_labels,
@@ -315,3 +318,43 @@ async def test_apply_stored_labels_schedules_regen_for_relabelled_recordings():
         (1, "summary_regen", {"recording_id": 11}),
         (1, "daily_regen", {"date": "2026-12-09"}),
     ]
+
+
+@pytest.mark.asyncio
+async def test_work_queue_loop_drains_without_sleeping_between_batches():
+    """A non-empty claim re-loops immediately: the GPU should stay saturated
+    while the queue drains instead of idling out the full poll interval
+    between batches (#210 perf follow-up). Sleeps only happen on empty
+    claims."""
+    from lifelog import worker
+
+    item = {
+        "id": 1,
+        "user_id": 1,
+        "kind": "summary_regen",
+        "payload": {"recording_id": 5},
+        "attempts": 1,
+    }
+    claim_returns = [[item], [], []]
+    sleep_calls: list[float] = []
+
+    async def fake_claim(*args, **kwargs):
+        if claim_returns:
+            return claim_returns.pop(0)
+        raise asyncio.CancelledError()
+
+    async def fake_sleep(seconds):
+        sleep_calls.append(seconds)
+        if len(sleep_calls) >= 2:
+            raise asyncio.CancelledError()
+
+    with (
+        patch.object(worker.db, "claim_due_work", side_effect=fake_claim),
+        patch.object(worker, "_process_work_item", new_callable=AsyncMock) as proc,
+        patch.object(worker.asyncio, "sleep", side_effect=fake_sleep),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await worker._work_queue_loop()
+
+    assert proc.await_count == 1  # the one claimed item was processed
+    assert sleep_calls == [60.0, 60.0]  # sleeps only after EMPTY claims
