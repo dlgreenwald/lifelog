@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import RecordingDetail from '../components/RecordingDetail';
 import { api } from '../api/client';
@@ -20,6 +21,7 @@ vi.mock('../api/client', () => ({
     deleteRecording: vi.fn().mockResolvedValue({ ok: true }),
     reprocessRecording: vi.fn().mockResolvedValue({ ok: true }),
     updateRecordingCategory: vi.fn().mockResolvedValue({ ok: true }),
+    renameSpeaker: vi.fn().mockResolvedValue({ ok: true, speaker_id: 3, name: 'Alice Cooper' }),
     getAllSpeakers: vi.fn().mockResolvedValue({ speakers: [] }),
   },
 }));
@@ -290,5 +292,38 @@ describe('RecordingDetail', () => {
     expect(notesPanel!.compareDocumentPosition(audioCard!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // Notes precedes the photos card, which precedes the audio card
     expect(notesPanel!.compareDocumentPosition(photosPanel!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('renames a speaker from the transcript affordance and refetches the recording', async () => {
+    const withSpeakerIds = {
+      ...mockRecording,
+      transcript: {
+        segments: [
+          { name: 'Alice', speaker_id: 3, start: 0.0, end: 3.0, text: 'Let us plan Q1.' },
+        ],
+      },
+    };
+    mockApi.getRecording.mockResolvedValue(withSpeakerIds);
+    const user = userEvent.setup();
+
+    renderDetail();
+
+    await screen.findByRole('button', { name: 'Rename speaker Alice' });
+    await user.click(screen.getByRole('button', { name: 'Rename speaker Alice' }));
+
+    expect(screen.getByText('Rename speaker')).toBeInTheDocument();
+    const input = screen.getByLabelText('Speaker name');
+    expect(input).toHaveValue('Alice');
+    await user.clear(input);
+    await user.type(input, 'Alice Cooper');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => {
+      expect(mockApi.renameSpeaker).toHaveBeenCalledWith(3, 'Alice Cooper');
+    });
+    // Recording refetched so the transcript labels pick up the new name
+    await waitFor(() => {
+      expect(mockApi.getRecording).toHaveBeenCalledTimes(2);
+    });
   });
 });

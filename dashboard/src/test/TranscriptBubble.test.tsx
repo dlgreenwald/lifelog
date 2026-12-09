@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import TranscriptBubble from "../components/TranscriptBubble";
 import type { TranscriptSegment } from "../types";
 
@@ -66,5 +67,61 @@ describe("TranscriptBubble", () => {
     // Consecutive Alice segments are merged into one bubble
     expect(screen.getAllByText(/Hello World/).length).toBeGreaterThan(0);
     expect(screen.queryByText("Alice")).not.toBeInTheDocument();
+  });
+
+  describe("rename affordance", () => {
+    const identified: TranscriptSegment[] = [
+      { speaker: "Alice", speaker_id: 3, text: "First" },
+      { speaker: "Bob", speaker_id: 4, text: "Second" },
+    ];
+
+    it("renders a rename button per non-self speaker and reports the clicked speaker", async () => {
+      const user = userEvent.setup();
+      const onRenameSpeaker = vi.fn();
+      render(
+        <TranscriptBubble segments={identified} onRenameSpeaker={onRenameSpeaker} />
+      );
+
+      await user.click(screen.getByRole("button", { name: "Rename speaker Alice" }));
+      expect(onRenameSpeaker).toHaveBeenCalledWith({ name: "Alice", speakerId: 3 });
+
+      await user.click(screen.getByRole("button", { name: "Rename speaker Bob" }));
+      expect(onRenameSpeaker).toHaveBeenCalledWith({ name: "Bob", speakerId: 4 });
+    });
+
+    it("omits the rename button for self speakers", () => {
+      render(
+        <TranscriptBubble
+          segments={identified}
+          selfSpeakerIds={[4]}
+          onRenameSpeaker={vi.fn()}
+        />
+      );
+      expect(
+        screen.queryByRole("button", { name: "Rename speaker Bob" })
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Rename speaker Alice" })
+      ).toBeInTheDocument();
+    });
+
+    it("omits the rename button when the speaker has no resolved id", () => {
+      render(
+        <TranscriptBubble
+          segments={[{ speaker: "Alice", text: "Hi" }]}
+          onRenameSpeaker={vi.fn()}
+        />
+      );
+      expect(
+        screen.queryByRole("button", { name: /Rename speaker/ })
+      ).not.toBeInTheDocument();
+    });
+
+    it("omits the rename button without the callback", () => {
+      render(<TranscriptBubble segments={identified} />);
+      expect(
+        screen.queryByRole("button", { name: /Rename speaker/ })
+      ).not.toBeInTheDocument();
+    });
   });
 });
