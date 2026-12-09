@@ -72,6 +72,8 @@ export interface SpeakerSummary {
   id: number;
   name: string;
   sample_count: number;
+  /** Distinct recordings attributed to this speaker (embedding store). */
+  recording_count: number;
   recording_id: number | null;
   is_self: boolean;
 }

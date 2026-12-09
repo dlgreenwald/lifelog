@@ -65,6 +65,13 @@ def _reindex_patch():
     return patch("lifelog.ingest.ingest_recording", new_callable=AsyncMock)
 
 
+def _regen_patch():
+    """Stub the #210 summary-regen enqueuer the routes call after success."""
+    return patch(
+        "lifelog.routes.speakers.schedule_relabel_regen", new_callable=AsyncMock
+    )
+
+
 @pytest.mark.asyncio
 async def test_rename_speaker():
     """Rename orchestrates service + domain halves."""
@@ -74,6 +81,7 @@ async def test_rename_speaker():
         _service_patch("service_rename_speaker", 200),
         _domain_patch("rename_speaker") as mock_domain,
         _reindex_patch(),
+        _regen_patch() as mock_regen,
     ):
         client = TestClient(app)
         response = client.post(
@@ -84,6 +92,7 @@ async def test_rename_speaker():
     data = response.json()
     assert data == {"ok": True, "speaker_id": 9, "name": "Alice Ashford"}
     mock_domain.assert_awaited_once_with(1, 9, "Alice Ashford")
+    mock_regen.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -136,6 +145,7 @@ async def test_merge_speakers():
         _service_patch("service_merge_speakers", 200),
         _domain_patch("merge_speakers") as mock_domain,
         _reindex_patch(),
+        _regen_patch() as mock_regen,
     ):
         client = TestClient(app)
         response = client.post("/merge", json={"source_id": 3, "target_id": 9})
@@ -143,6 +153,7 @@ async def test_merge_speakers():
     assert response.status_code == 200
     assert response.json() == {"ok": True, "speaker_id": 9}
     mock_domain.assert_awaited_once_with(1, 3, 9)
+    mock_regen.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -190,6 +201,7 @@ async def test_delete_speaker():
         _service_patch("service_delete_speaker", 200),
         _domain_patch("delete_speaker") as mock_domain,
         _reindex_patch(),
+        _regen_patch() as mock_regen,
     ):
         client = TestClient(app)
         response = client.delete("/9")
@@ -197,6 +209,7 @@ async def test_delete_speaker():
     assert response.status_code == 200
     assert response.json() == {"ok": True}
     mock_domain.assert_awaited_once_with(1, 9)
+    mock_regen.assert_awaited_once()
 
 
 @pytest.mark.asyncio

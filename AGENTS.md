@@ -124,7 +124,7 @@ lifelog/
 ├── transcription-worker/  Live + full NeMo transcription services (Parakeet ASR; Dockerfile.live/.full)
 ├── speaker-id/src/        ECAPA-TDNN microservice (Python)
 ├── dashboard/src/         React SPA (TypeScript)
-│   ├── components/        AudioPlayer, Calendar, DecisionsList, RecordingDetail, RecordingList, RenameSpeakerModal, SpeakerLabel, TodoList, UploadModal
+│   ├── components/        AudioPlayer, Calendar, DecisionsList, RecordingDetail, RecordingList, MergeSpeakerModal, RenameSpeakerModal, SpeakerLabel, TodoList, UploadModal
 │   ├── auth/              AuthContext.tsx, ProtectedRoute.tsx (OIDC auth state)
 │   ├── pages/             CallbackPage.tsx, LandingPage.tsx (route pages)
 │   ├── styles/global.css  Global stylesheet (Tailwind CSS + CSS variables)
@@ -246,6 +246,8 @@ cd firmware-ota && pio test -e test                       # 112 tests
 **Async pattern**: All DB and HTTP operations use `async/await`. FastAPI routes are `async def`. Database access uses `asyncpg` with `async with pool.acquire() as conn:`.
 
 **Background worker**: `worker.py` claims upload queue entries, encrypts and groups utterances into per-session ordered queues feeding the instant WS stream, queues full jobs at session end, and finalizes completed sessions. `transcription-live` serves the instant stream; `transcription-full` claims full GPU jobs and reports ASR/diarization/cleanup results. Dashboard uploads (`/upload/offline` + `duration_s`) create already-ended offline sessions and finalize through the same core pipeline with **nosplit** (one recording per uploaded file); the core finalize writes full transcripts back to `session_utterances` for all sessions. There is no separate offline finalizer (#184).
+
+**Summary regeneration on speaker relabel (#210)**: every label-changing path — rename, merge, speaker delete, manual re-ID, and the retroactive sweep's `_apply_stored_labels` — funnels into one hook (`schedule_relabel_regen`) that enqueues affected recordings + their dates onto the durable `work_queue` (claim → lease → reschedule/drop with retry cap 3, `FOR UPDATE SKIP LOCKED`). The worker's `_work_queue_loop` regenerates recording summaries (persisting only `summary`/`long_summary`/`title`; LLM-returned todos/decisions/category are ignored on non-finalize passes) and daily summaries via `_daily_reprocess_user`. Hand-edited summaries (`recordings.summary_edited`) are never overwritten; `not_meaningful` recordings are skipped; category stays frozen. Daily dirty-marks (finalize, category route, regenerate endpoint) also route through the queue — `mark_daily_date_dirty` now enqueues, replacing the in-memory dirty set.
 
 **Config**: `pydantic-settings` `BaseSettings` with `.env` file support. Settings are a module-level singleton:
 
@@ -416,6 +418,9 @@ Schema changes are managed by [Alembic](https://alembic.sqlalchemy.org/) in `ser
 - `036_speaker_centroid_store.py` — #162 rebuilds `voiceprints` as **one centroid row per speaker** (`embedding vector(192)`, `sample_count`, `weight`; pgvector extension required — postgres image is `pgvector/pgvector:pg16`). Backfill collapses all prior prints per speaker into a centroid (L2-normalize → mean → renormalize); lossy downgrade. **Deploy requires a fresh-volume dump/restore**: the previous alpine/musl cluster's libc collations differ from the glibc image.
 - `037_recording_embeddings.py` — #159 persists per-recording-label embeddings (`recording_embeddings`: `recording_id + label_key` unique, `embedding vector(192)`, `duration`). Written by every keyed `/resolve` regardless of match outcome; the permanent copy that lets retroactive speaker sweeps match without audio (survives audio retention — LIVE since #174/#201).
 - `038_recording_embedding_attribution.py` — #159 adds `speaker_id`/`similarity`/`matched_at` to `recording_embeddings`. NULL = unclaimed (sweepable); a sweep claims rows it absorbs, so repeated sweeps never re-absorb the same history into a centroid.
+- `042_drop_speakers_name_unique.py` — #210 drops `uq_speakers_user_name` (names are not unique in the human namespace); replaced by non-unique `idx_speakers_user_name`. Identity is `speakers.id` everywhere with an FK; `rename_speaker`'s segment rewrite is now **speaker_id-first** (name match only for legacy id-less elements), so duplicate display names are safe.
+- `043_work_queue.py` — #210 durable work queue `work_queue` (`user_id`, `kind`: `summary_regen`/`daily_regen`, `payload` JSONB, `status` pending/assigned, `assigned_at` lease, `attempts`). Partial unique indexes dedup pending rows per recording/date. Claim is `FOR UPDATE SKIP LOCKED` with an expired-lease rescan; consumed by the worker's `_work_queue_loop` (retry cap 3 → drop + log). Replaces the in-memory daily dirty-set for summary regeneration.
+- `044_summary_edited.py` — #210 adds `recordings.summary_edited` (set by the summary edit endpoint); the regen consumer never overwrites hand-edited summaries.
 
 **Running migrations:**
 
@@ -477,7 +482,7 @@ A failed build produces `conclusion: failure` for that component's job in `ci.ym
 
 ### Test counts
 
-Total: **~736 tests** across 5 components (350 server incl. 27 LLM-gated smoke skips + 39 speaker-id + 101 transcription-worker + 191 dashboard + 112 firmware-ota).
+Total: **~892 tests** across 5 components (435 server incl. 27 LLM-gated smoke skips + 39 speaker-id + 101 transcription-worker + 205 dashboard + 112 firmware-ota).
 
 ### LLM golden smoke suites (server)
 
@@ -594,9 +599,9 @@ Each component has a `build.sh` that runs its full verification pipeline. The to
 | Script | Steps |
 |--------|-------|
 | `build.sh` | Runs all component builds, reports pass/fail |
-| `server/build.sh` | venv bootstrap (uv) → ruff lint → pytest (~323 tests) |
+| `server/build.sh` | venv bootstrap (uv) → ruff lint → pytest (~435 tests) |
 | `speaker-id/build.sh` | venv bootstrap (uv) → ruff lint → pytest (39 tests) |
-| `dashboard/build.sh` | tsc type check → vite build → vitest (191 tests) → bundle size |
+| `dashboard/build.sh` | tsc type check → vite build → vitest (205 tests) → bundle size |
 | `transcription-worker/build.sh` | venv bootstrap (uv) → py_compile → ruff lint → format check → pip-audit → pytest (101 tests) |
 
 **Run everything:**

@@ -40,6 +40,50 @@ def _app_with_mocks(oidc_user=None, db_fn=None, db_mock=None):
 
 
 @pytest.mark.asyncio
+async def test_get_all_speakers_uses_embedding_store_previews():
+    """Preview recordings come from the id-keyed embedding store (#210).
+
+    The route must NOT pull every recording's speaker_segments for the
+    name-keyed Python scan (564 ms per page load at 867 speakers); same-named
+    speakers must each get their OWN preview recording.
+    """
+    app = _app_with_mocks()
+
+    with (
+        patch(
+            "lifelog.routes.dashboard.get_speakers",
+            new_callable=AsyncMock,
+            return_value=[
+                {
+                    "id": 870,
+                    "name": "Fiona Fletcher",
+                    "is_self": False,
+                    "sample_count": 2,
+                },
+                {
+                    "id": 871,
+                    "name": "Fiona Fletcher",
+                    "is_self": False,
+                    "sample_count": 9,
+                },
+            ],
+        ),
+        patch(
+            "lifelog.routes.dashboard.get_speaker_preview_recordings",
+            new_callable=AsyncMock,
+            return_value={870: 4142, 871: 4001},
+        ),
+    ):
+        client = TestClient(app)
+        response = client.get("/speakers/all")
+
+    assert response.status_code == 200
+    speakers = response.json()["speakers"]
+    assert speakers[0]["recording_id"] == 4142
+    assert speakers[1]["recording_id"] == 4001  # same name, own preview
+
+
+@pytest.mark.asyncio
 async def test_get_day_recordings():
     """Dashboard recordings endpoint returns list for a date."""
     fake_recordings = [
@@ -220,11 +264,10 @@ async def test_update_category_dirties_daily_date():
     daily-summary regen (the not_meaningful filter includes/excludes the
     recording's content by category)."""
     from datetime import date as date_cls
+    from unittest.mock import AsyncMock, patch
 
-    from lifelog import worker
-
-    worker._dirty_daily_dates.clear()
-    try:
+    with patch("lifelog.worker.db") as mock_worker_db:
+        mock_worker_db.enqueue_work = AsyncMock()
         app = _app_with_mocks()
         with (
             patch(
@@ -247,18 +290,18 @@ async def test_update_category_dirties_daily_date():
 
         assert response.status_code == 200
         mock_update.assert_awaited_once_with(7, "work")
-        assert (1, date_cls(2026, 12, 1)) in worker._dirty_daily_dates
-    finally:
-        worker._dirty_daily_dates.clear()
+        mock_worker_db.enqueue_work.assert_awaited_once_with(
+            1, "daily_regen", {"date": "2026-12-01"}
+        )
 
 
 @pytest.mark.asyncio
 async def test_update_category_without_session_date_noop():
-    """#180: no session date (orphan) → no dirty marking, no crash."""
-    from lifelog import worker
+    """#180: no session date (orphan) → no regen enqueued, no crash."""
+    from unittest.mock import AsyncMock, patch
 
-    worker._dirty_daily_dates.clear()
-    try:
+    with patch("lifelog.worker.db") as mock_worker_db:
+        mock_worker_db.enqueue_work = AsyncMock()
         app = _app_with_mocks()
         with (
             patch(
@@ -282,25 +325,23 @@ async def test_update_category_without_session_date_noop():
             )
 
         assert response.status_code == 200
-        assert len(worker._dirty_daily_dates) == 0
-    finally:
-        worker._dirty_daily_dates.clear()
+        mock_worker_db.enqueue_work.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_mark_daily_date_dirty_accepts_datetime():
     """#180 helper: datetime input normalizes to date."""
     from datetime import datetime
+    from unittest.mock import AsyncMock, patch
 
     from lifelog import worker
-    from lifelog.worker import mark_daily_date_dirty
 
-    worker._dirty_daily_dates.clear()
-    try:
-        mark_daily_date_dirty(1, datetime(2026, 12, 1, 9, 30))
-        assert (1, datetime(2026, 12, 1).date()) in worker._dirty_daily_dates
-    finally:
-        worker._dirty_daily_dates.clear()
+    with patch("lifelog.worker.db") as mock_worker_db:
+        mock_worker_db.enqueue_work = AsyncMock()
+        await worker.mark_daily_date_dirty(1, datetime(2026, 12, 1, 9, 30))
+        mock_worker_db.enqueue_work.assert_awaited_once_with(
+            1, "daily_regen", {"date": "2026-12-01"}
+        )
 
 
 @pytest.mark.asyncio
@@ -806,19 +847,18 @@ def test_resolve_transcript_speaker_labels_unresolved_left_alone():
 
 @pytest.mark.asyncio
 async def test_mark_daily_date_dirty_accepts_iso_string():
-    """The manual regeneration endpoint passes an ISO string; a string left
-    un-normalized loops forever in the batch (_daily_reprocess_user combines
-    it with datetime)."""
-    from datetime import date as _date
+    """The manual regeneration endpoint passes an ISO string; the helper
+    normalizes it to a date before enqueuing."""
+    from unittest.mock import AsyncMock, patch
 
     from lifelog import worker
 
-    worker._dirty_daily_dates.clear()
-    try:
-        worker.mark_daily_date_dirty(1, "2026-12-07")
-        assert (1, _date(2026, 12, 7)) in worker._dirty_daily_dates
-    finally:
-        worker._dirty_daily_dates.clear()
+    with patch("lifelog.worker.db") as mock_worker_db:
+        mock_worker_db.enqueue_work = AsyncMock()
+        await worker.mark_daily_date_dirty(1, "2026-12-07")
+        mock_worker_db.enqueue_work.assert_awaited_once_with(
+            1, "daily_regen", {"date": "2026-12-07"}
+        )
 
 
 @pytest.mark.asyncio
@@ -1010,3 +1050,29 @@ async def test_age_purge_drops_utterance_manifest_rows(tmp_path):
         assert mock_clear.await_args.args[0] == mock_drop.await_args.args[0]
     finally:
         audio_crypto.storage_path = real_storage
+
+
+@pytest.mark.asyncio
+async def test_cleanup_audio_enumerates_users_by_id_column():
+    """#213: the per-user sweep reads users.id (AS user_id) — the old
+    "SELECT DISTINCT user_id FROM users" referenced a nonexistent column, so
+    the retention sweep silently no-oped on every pass (asyncpg fails at
+    statement-prepare time, which mock pools can't catch)."""
+    from lifelog import worker
+
+    mock_conn = AsyncMock()
+    mock_conn.fetch.return_value = [{"user_id": 1}, {"user_id": 2}]
+    with (
+        patch("lifelog.database.pool", _make_mock_pool(mock_conn)),
+        patch.object(worker.settings, "audio_retention_days", 7),
+        patch.object(worker.settings, "audio_storage_limit_gb", 0),
+        patch.object(worker, "_cleanup_dangling_audio_files", new_callable=AsyncMock),
+        patch.object(
+            worker, "_cleanup_user_audio", new_callable=AsyncMock
+        ) as mock_user_cleanup,
+    ):
+        await worker._cleanup_audio()
+
+    users_sql = mock_conn.fetch.call_args.args[0]
+    assert "SELECT DISTINCT id AS user_id FROM users" in users_sql
+    assert mock_user_cleanup.await_count == 2

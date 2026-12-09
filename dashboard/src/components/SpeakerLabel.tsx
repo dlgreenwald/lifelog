@@ -13,20 +13,31 @@ import {
 } from '@/components/ui/table';
 import { Popover } from '@headlessui/react';
 import { useIsMobile } from '@/hooks/use-mobile';
+import MergeSpeakerModal from './MergeSpeakerModal';
 import type { SpeakerSummary } from '../types';
 
-type SortColumn = 'name' | 'sample_count' | 'is_self';
+type SortColumn = 'name' | 'recording_count' | 'is_self';
 type SortDirection = 'asc' | 'desc';
+
+const INITIAL_VISIBLE_ROWS = 50;
+const VISIBLE_ROWS_STEP = 100;
 
 export default function SpeakerLabel() {
   const navigate = useNavigate();
   const [speakers, setSpeakers] = useState<SpeakerSummary[] | null>(null);
   const [renamingId, setRenamingId] = useState<number | null>(null);
   const [renameValue, setRenameValue] = useState('');
-  const [sortColumn, setSortColumn] = useState<SortColumn>('sample_count');
+  const [mergeTarget, setMergeTarget] = useState<SpeakerSummary | null>(null);
+  const [sortColumn, setSortColumn] = useState<SortColumn>('recording_count');
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
   // Blob URLs per speaker ID — only created on first play
   const blobUrls = useRef(new Map<number, string>());
+  // Audio elements are expensive (~900 <audio controls> nodes made the
+  // page paint take seconds); mount at most one at a time, on demand.
+  const [activeAudioId, setActiveAudioId] = useState<number | null>(null);
+  // Render the table incrementally: one commit of 867 heavy rows blocks
+  // the main thread for seconds (#210).
+  const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_ROWS);
   const isMobile = useIsMobile();
 
   const handleAudioPlay = async (speaker: SpeakerSummary, audioEl: HTMLAudioElement) => {
@@ -98,8 +109,8 @@ export default function SpeakerLabel() {
       let cmp = 0;
       if (sortColumn === 'name') {
         cmp = a.name.localeCompare(b.name);
-      } else if (sortColumn === 'sample_count') {
-        cmp = a.sample_count - b.sample_count;
+      } else if (sortColumn === 'recording_count') {
+        cmp = a.recording_count - b.recording_count;
       } else if (sortColumn === 'is_self') {
         cmp = (a.is_self === b.is_self) ? 0 : a.is_self ? -1 : 1;
       }
@@ -132,8 +143,8 @@ export default function SpeakerLabel() {
                 <TableHead className="cursor-pointer select-none" onClick={() => handleSort('name')}>
                   Name <SortIcon column="name" />
                 </TableHead>
-                <TableHead className="cursor-pointer select-none w-24 text-right whitespace-nowrap" onClick={() => handleSort('sample_count')}>
-                  Samples <SortIcon column="sample_count" />
+                <TableHead className="cursor-pointer select-none w-24 text-right whitespace-nowrap" onClick={() => handleSort('recording_count')}>
+                  Recordings <SortIcon column="recording_count" />
                 </TableHead>
                 {!isMobile && (
                   <TableHead className="cursor-pointer select-none w-28 text-center" onClick={() => handleSort('is_self')}>
@@ -142,7 +153,7 @@ export default function SpeakerLabel() {
                 )}
                 <TableHead className="w-48">Audio</TableHead>
                 {!isMobile && (
-                  <TableHead className="w-40">Actions</TableHead>
+                  <TableHead className="w-56">Actions</TableHead>
                 )}
                 {isMobile && (
                   <TableHead className="w-12" />
@@ -150,7 +161,7 @@ export default function SpeakerLabel() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {sorted.map(speaker => (
+              {sorted.slice(0, visibleCount).map(speaker => (
                 <TableRow key={speaker.id} data-testid={`speaker-${speaker.id}`}>
                   <TableCell>
                     {renamingId === speaker.id ? (
@@ -198,7 +209,7 @@ export default function SpeakerLabel() {
                     )}
                   </TableCell>
                   <TableCell className="text-right text-muted-foreground text-sm">
-                    {speaker.sample_count}
+                    {speaker.recording_count}
                   </TableCell>
                   {!isMobile && (
                     <TableCell className="text-center">
@@ -214,15 +225,27 @@ export default function SpeakerLabel() {
                     </TableCell>
                   )}
                   <TableCell>
-                    {speaker.recording_id != null && (
-                      <audio
-                        controls
-                        preload="none"
-                        className="h-7 w-40"
-                        data-testid={`speaker-audio-${speaker.id}`}
-                        onPlay={e => handleAudioPlay(speaker, e.currentTarget)}
-                      />
-                    )}
+                    {speaker.recording_id != null &&
+                      (activeAudioId === speaker.id ? (
+                        <audio
+                          controls
+                          autoPlay
+                          preload="none"
+                          className="h-7 w-40"
+                          data-testid={`speaker-audio-${speaker.id}`}
+                          onPlay={e => handleAudioPlay(speaker, e.currentTarget)}
+                        />
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setActiveAudioId(speaker.id)}
+                          data-testid={`audio-play-${speaker.id}`}
+                          className="h-7 px-2 text-xs"
+                        >
+                          ▶ Preview
+                        </Button>
+                      ))}
                   </TableCell>
                   {!isMobile ? (
                     <TableCell>
@@ -239,6 +262,16 @@ export default function SpeakerLabel() {
                           style={{ visibility: renamingId === speaker.id ? 'hidden' : 'visible' }}
                         >
                           Rename
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setMergeTarget(speaker)}
+                          data-testid={`merge-button-${speaker.id}`}
+                          className="h-7 px-2 text-xs"
+                          style={{ visibility: renamingId === speaker.id ? 'hidden' : 'visible' }}
+                        >
+                          Merge
                         </Button>
                         <Button
                           size="sm"
@@ -278,6 +311,12 @@ export default function SpeakerLabel() {
                                   Rename
                                 </button>
                                 <button
+                                  className="w-full text-left px-2 py-1.5 text-sm rounded hover:bg-accent whitespace-nowrap"
+                                  onClick={() => setMergeTarget(speaker)}
+                                >
+                                  Merge
+                                </button>
+                                <button
                                   className="w-full text-left px-2 py-1.5 text-sm rounded hover:bg-accent text-destructive whitespace-nowrap"
                                   onClick={() => handleDelete(speaker)}
                                 >
@@ -292,10 +331,34 @@ export default function SpeakerLabel() {
                   )}
                 </TableRow>
               ))}
+              {visibleCount < sorted.length && (
+                <TableRow>
+                  <TableCell colSpan={isMobile ? 4 : 5} className="text-center">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleCount(c => c + VISIBLE_ROWS_STEP)}
+                      data-testid="show-more-speakers"
+                      className="text-sm text-muted-foreground hover:text-foreground py-2"
+                    >
+                      Show more ({sorted.length - visibleCount} remaining)
+                    </button>
+                  </TableCell>
+                </TableRow>
+              )}
             </TableBody>
           </Table>
         </div>
       )}
+
+      <MergeSpeakerModal
+        open={mergeTarget !== null}
+        onOpenChange={o => {
+          if (!o) setMergeTarget(null);
+        }}
+        target={mergeTarget}
+        speakers={speakers ?? []}
+        onMerged={refresh}
+      />
     </div>
   );
 }

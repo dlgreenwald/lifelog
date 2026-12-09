@@ -34,6 +34,7 @@ export default function RecordingDetail() {
   const [recordingTodos, setRecordingTodos] = useState<Todo[]>([]);
   const [recordingDecisions, setRecordingDecisions] = useState<Decision[]>([]);
   const [selfSpeakerIds, setSelfSpeakerIds] = useState<number[]>([]);
+  const [speakerNames, setSpeakerNames] = useState<string[]>([]);
   const [showTodoForm, setShowTodoForm] = useState(false);
   const [todoFormTask, setTodoFormTask] = useState('');
   const [todoFormOwner, setTodoFormOwner] = useState('Me');
@@ -133,16 +134,21 @@ export default function RecordingDetail() {
       if (data && typeof data === "object" && "speakers" in data) {
         const speakers = (data as { speakers: unknown[] }).speakers;
         const selfIds: number[] = [];
+        const names: string[] = [];
         for (const s of speakers) {
+          if (typeof s !== "object" || s === null) continue;
           if (
-            typeof s === "object" && s !== null &&
             "is_self" in s && s.is_self === true &&
-            "id" in s && typeof (s as { id: unknown }).id === "number"
+            "id" in s && typeof s.id === "number"
           ) {
-            selfIds.push((s as { id: number }).id);
+            selfIds.push(s.id);
+          }
+          if ("name" in s && typeof s.name === "string") {
+            names.push(s.name);
           }
         }
         setSelfSpeakerIds(selfIds);
+        setSpeakerNames(names);
       }
     });
   }, [id]);
@@ -772,6 +778,7 @@ export default function RecordingDetail() {
           }}
           speakerId={renameTarget.speakerId}
           currentName={renameTarget.name}
+          existingNames={speakerNames}
           onRenamed={loadRecording}
         />
       )}

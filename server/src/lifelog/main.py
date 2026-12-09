@@ -24,7 +24,7 @@ from lifelog.routes import (
     upload,
 )
 from lifelog.search import apply_search_settings
-from lifelog.worker import session_recovery_loop, worker_loop
+from lifelog.worker import _work_queue_loop, session_recovery_loop, worker_loop
 
 
 # Configure structlog: bridge to existing stdlib dictConfig handler so output format is unchanged.
@@ -110,6 +110,12 @@ async def lifespan(app: FastAPI):
         logger.info("Session recovery loop started")
     except Exception:
         logger.exception("Failed to start session recovery loop")
+
+    try:
+        _work_queue_task = asyncio.create_task(_work_queue_loop())
+        logger.info("Work queue loop started")
+    except Exception:
+        logger.exception("Failed to start work queue loop")
 
     # Push declared search index settings to the live Meilisearch index
     # (self-heal: build-time settings don't reach an already-created index).

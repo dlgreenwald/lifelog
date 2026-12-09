@@ -14,7 +14,11 @@ const mockApi = vi.mocked(api);
 
 const user = userEvent.setup();
 
-function renderModal(props: { open?: boolean; currentName?: string } = {}) {
+function renderModal(props: {
+  open?: boolean;
+  currentName?: string;
+  existingNames?: string[];
+} = {}) {
   const onRenamed = vi.fn();
   const onOpenChange = vi.fn();
   render(
@@ -23,6 +27,7 @@ function renderModal(props: { open?: boolean; currentName?: string } = {}) {
       onOpenChange={onOpenChange}
       speakerId={7}
       currentName={props.currentName ?? 'Alice'}
+      existingNames={props.existingNames}
       onRenamed={onRenamed}
     />,
   );
@@ -90,5 +95,36 @@ describe('RenameSpeakerModal', () => {
     // Save is disabled with the unchanged name; Enter on the form must not fire.
     await user.type(screen.getByLabelText('Speaker name'), '{enter}');
     expect(mockApi.renameSpeaker).not.toHaveBeenCalled();
+  });
+
+  it('shows no duplicate warning without existingNames', async () => {
+    renderModal();
+    await user.type(screen.getByLabelText('Speaker name'), ' B');
+    expect(screen.queryByText(/Another speaker already has this name/)).not.toBeInTheDocument();
+  });
+
+  it('shows a duplicate warning for a conflicting name, case-insensitive', async () => {
+    renderModal({ existingNames: ['Bob', 'Alice B'] });
+    const input = screen.getByLabelText('Speaker name');
+    await user.clear(input);
+    await user.type(input, ' alice b');
+    expect(screen.getByText(/Another speaker already has this name/)).toBeInTheDocument();
+  });
+
+  it('keeps Save enabled while the duplicate warning is shown', async () => {
+    renderModal({ existingNames: ['Bob', 'Alice B'] });
+    const input = screen.getByLabelText('Speaker name');
+    await user.clear(input);
+    await user.type(input, 'alice b');
+    expect(screen.getByText(/Another speaker already has this name/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
+  });
+
+  it('does not warn when the typed name matches the current name', async () => {
+    renderModal({ existingNames: ['Bob', 'Alice'] });
+    const input = screen.getByLabelText('Speaker name');
+    await user.clear(input);
+    await user.type(input, ' alice ');
+    expect(screen.queryByText(/Another speaker already has this name/)).not.toBeInTheDocument();
   });
 });

@@ -189,7 +189,7 @@ async def test_get_speakers(mock_conn):
     from lifelog.database import get_speakers
 
     mock_conn.fetch.return_value = [
-        {"id": 9, "name": "Alice Ashford", "sample_count": 2},
+        {"id": 9, "name": "Alice Ashford", "sample_count": 2, "recording_count": 7},
     ]
     pool = _make_mock_pool(mock_conn)
 
@@ -200,6 +200,32 @@ async def test_get_speakers(mock_conn):
     assert "FROM speakers s" in sql
     assert "sample_count" in sql
     assert result[0]["sample_count"] == 2
+    # #210: recordings attributed via the embedding store are the user-facing
+    # metric (COUNT(DISTINCT recording_id) — label rows can repeat per recording).
+    assert "COUNT(DISTINCT re.recording_id) AS recording_count" in sql
+    assert "LEFT JOIN recording_embeddings re ON re.speaker_id = s.id" in sql
+    assert result[0]["recording_count"] == 7
+
+
+@pytest.mark.asyncio
+async def test_get_speaker_preview_recordings(mock_conn):
+    """Preview map: DISTINCT ON speaker_id, most recent recording first."""
+    from lifelog.database import get_speaker_preview_recordings
+
+    mock_conn.fetch.return_value = [
+        {"speaker_id": 870, "recording_id": 4142},
+        {"speaker_id": 871, "recording_id": 4001},
+    ]
+    pool = _make_mock_pool(mock_conn)
+
+    with patch("lifelog.database.pool", pool):
+        result = await get_speaker_preview_recordings(1)
+
+    assert result == {870: 4142, 871: 4001}
+    sql = mock_conn.fetch.call_args.args[0]
+    assert "DISTINCT ON (re.speaker_id)" in sql
+    assert "ORDER BY re.speaker_id, re.recording_id DESC" in sql
+    assert "re.speaker_id IS NOT NULL" in sql
 
 
 @pytest.mark.asyncio
@@ -216,19 +242,29 @@ async def test_rename_speaker(mock_conn):
     assert result == [5, 7]
     # Affected ids are captured BEFORE the rewrite, with the same predicate
     # the jsonb rewrite matches on (needed to reindex only touched docs).
+    # Id-first (#210): duplicate names are legal, so speaker_id wins and the
+    # name fallback fires only for legacy elements with no speaker_id.
     affected_sql = mock_conn.fetch.call_args.args[0]
-    assert "jsonb_build_object('speaker', $2::text)" in affected_sql
-    assert "speaker_segments::jsonb @>" in affected_sql
+    assert "(elem->>'speaker_id')::int = $3" in affected_sql
+    assert "elem->>'speaker_id' IS NULL AND elem->>'speaker' = $2" in affected_sql
+    assert "speaker_segments::jsonb @>" not in affected_sql
     execute_calls = [call.args[0] for call in mock_conn.execute.call_args_list]
     assert not any(
         "UPDATE speakers" in sql for sql in execute_calls
     )  # #162: service owns the speakers row
     rewrite = next(sql for sql in execute_calls if "UPDATE recordings" in sql)
-    assert "elem->>'speaker' = $2" in rewrite
+    assert "(elem->>'speaker_id')::int = $4" in rewrite
+    assert "elem->>'speaker_id' IS NULL AND elem->>'speaker' = $2" in rewrite
     assert "jsonb_set(elem, '{speaker}', $3::jsonb)" in rewrite
+    rewrite_call = next(
+        call for call in mock_conn.execute.call_args_list if call.args[0] is rewrite
+    )
+    assert rewrite_call.args[1:] == (1, "Alice Ashford", "Alicia Ashford", 9)
     assert "speakers = " not in rewrite  # #121: legacy column dropped
-    assert any("UPDATE todos SET owner" in sql for sql in execute_calls)
-    assert any("UPDATE decisions SET made_by" in sql for sql in execute_calls)
+    todos_sql = next(sql for sql in execute_calls if "UPDATE todos" in sql)
+    assert "speaker_id = $4 OR (speaker_id IS NULL AND owner = $2)" in todos_sql
+    decisions_sql = next(sql for sql in execute_calls if "UPDATE decisions" in sql)
+    assert "speaker_id = $4 OR (speaker_id IS NULL AND made_by = $2)" in decisions_sql
 
 
 @pytest.mark.asyncio
@@ -263,7 +299,12 @@ async def test_merge_speakers(mock_conn):
 
     assert result == [12]
     affected_sql = mock_conn.fetch.call_args_list[1].args[0]
-    assert "jsonb_build_object('speaker', $2::text)" in affected_sql
+    # Id-first (#210/#212): merge targets the source's speaker_id, name only
+    # for legacy id-less elements — duplicate names never cross-contaminate.
+    assert "(elem->>'speaker_id')::int = $3" in affected_sql
+    assert "elem->>'speaker_id' IS NULL AND elem->>'speaker' = $2" in affected_sql
+    assert "speaker_segments::jsonb @>" not in affected_sql
+    assert mock_conn.fetch.call_args_list[1].args[1:] == (1, "Bob Brown", 3)
     execute_calls = [call.args[0] for call in mock_conn.execute.call_args_list]
     assert not any(
         "voiceprints" in sql for sql in execute_calls
@@ -271,6 +312,13 @@ async def test_merge_speakers(mock_conn):
     assert not any("DELETE FROM speakers" in sql for sql in execute_calls)  # #162
     rewrite = next(sql for sql in execute_calls if "UPDATE recordings" in sql)
     assert "'{speaker_id}'" in rewrite
+    # Id-first targeting in the rewrite predicate too (same-named sources
+    # never leak in), and the id lands as a JSON NUMBER (#212): the old
+    # $4::text::jsonb crashed asyncpg (int vs text codec) and stored a
+    # string id, which breaks the dashboard's number-typed self matching.
+    assert "(elem->>'speaker_id')::int = $4" in rewrite
+    assert "to_jsonb($4::int)" in rewrite
+    assert "$4::text::jsonb" not in rewrite
     assert any("UPDATE todos SET speaker_id" in sql for sql in execute_calls)
     assert any("UPDATE decisions SET speaker_id" in sql for sql in execute_calls)
 
@@ -301,7 +349,10 @@ async def test_delete_speaker(mock_conn):
 
     assert result == [5]
     affected_sql = mock_conn.fetch.call_args.args[0]
-    assert "jsonb_build_object('speaker', $2::text)" in affected_sql
+    # Id-first (#212): deleting one of two same-named speakers never touches
+    # the twin's segments.
+    assert "(elem->>'speaker_id')::int = $3" in affected_sql
+    assert "elem->>'speaker_id' IS NULL AND elem->>'speaker' = $2" in affected_sql
     execute_calls = [call.args[0] for call in mock_conn.execute.call_args_list]
     rewrite = next(sql for sql in execute_calls if "UPDATE recordings" in sql)
     assert "raw_speaker" in rewrite
@@ -1025,3 +1076,212 @@ async def test_get_active_session_recording_skips_null_transcript(mock_conn):
         recording = await get_active_session_recording(1)
     assert recording is not None
     assert recording["transcript"]["segments"][0]["text"] == "hello"
+
+
+# ── Work queue (#210) ──────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_enqueue_work_inserts_deduped(mock_conn):
+    from lifelog.database import enqueue_work
+
+    pool = _make_mock_pool(mock_conn)
+    payload = {"recording_id": 42}
+    with patch("lifelog.database.pool", pool):
+        await enqueue_work(1, "summary_regen", payload)
+    sql = mock_conn.execute.call_args.args[0]
+    assert "INSERT INTO work_queue (user_id, kind, payload)" in sql
+    assert "ON CONFLICT DO NOTHING" in sql  # partial unique indexes dedup pending
+    assert mock_conn.execute.call_args.args[1:] == (1, "summary_regen", payload)
+
+
+@pytest.mark.asyncio
+async def test_claim_due_work_sql_contract(mock_conn):
+    """Single-statement claim: stale leases are re-claimable, rows are locked
+    SKIP LOCKED, attempts increment at claim, and the claimed rows come back
+    via RETURNING."""
+    from lifelog.database import claim_due_work
+
+    mock_conn.fetch.return_value = [
+        {
+            "id": 3,
+            "user_id": 1,
+            "kind": "summary_regen",
+            "payload": {"recording_id": 42},
+            "attempts": 1,
+        }
+    ]
+    pool = _make_mock_pool(mock_conn)
+    with patch("lifelog.database.pool", pool):
+        rows = await claim_due_work(5, 10)
+    assert rows == [
+        {
+            "id": 3,
+            "user_id": 1,
+            "kind": "summary_regen",
+            "payload": {"recording_id": 42},
+            "attempts": 1,
+        }
+    ]
+    sql = mock_conn.fetch.call_args.args[0]
+    assert mock_conn.fetch.call_args.args[1:] == (5, 10)
+    # claim scan: pending rows plus expired leases
+    assert "status = 'pending'" in sql
+    assert (
+        "status = 'assigned'\n                       AND assigned_at < now() - make_interval(mins => $2::int)"
+        in sql
+    )
+    assert "ORDER BY id" in sql
+    assert "FOR UPDATE SKIP LOCKED" in sql
+    assert "LIMIT $1" in sql
+    # claim write: lease + attempt bookkeeping, claimed rows returned
+    assert "UPDATE work_queue w SET" in sql
+    assert "status = 'assigned'" in sql
+    assert "assigned_at = now()" in sql
+    assert "attempts = attempts + 1" in sql
+    assert "RETURNING w.id, w.user_id, w.kind, w.payload, w.attempts" in sql
+
+
+@pytest.mark.asyncio
+async def test_complete_work_deletes_row(mock_conn):
+    from lifelog.database import complete_work
+
+    pool = _make_mock_pool(mock_conn)
+    with patch("lifelog.database.pool", pool):
+        await complete_work(3)
+    sql = mock_conn.execute.call_args.args[0]
+    assert "DELETE FROM work_queue WHERE id = $1" in sql
+    assert mock_conn.execute.call_args.args[1] == 3
+
+
+@pytest.mark.asyncio
+async def test_reschedule_work_returns_row_to_pending(mock_conn):
+    from lifelog.database import reschedule_work
+
+    pool = _make_mock_pool(mock_conn)
+    with patch("lifelog.database.pool", pool):
+        await reschedule_work(3)
+    sql = mock_conn.execute.call_args.args[0]
+    assert "SET status = 'pending', assigned_at = NULL" in sql
+    assert "attempts" not in sql  # already counted at claim
+    assert mock_conn.execute.call_args.args[1] == 3
+
+
+@pytest.mark.asyncio
+async def test_drop_work_deletes_row(mock_conn):
+    from lifelog.database import drop_work
+
+    pool = _make_mock_pool(mock_conn)
+    with patch("lifelog.database.pool", pool):
+        await drop_work(3)
+    sql = mock_conn.execute.call_args.args[0]
+    assert "DELETE FROM work_queue WHERE id = $1" in sql
+    assert mock_conn.execute.call_args.args[1] == 3
+
+
+# ── Summary regen write paths (#210) ───────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_update_recording_summary_text_writes_only_three_fields(mock_conn):
+    """Regeneration must not clobber user state: only the three LLM summary
+    fields are SET (summary_edited and the user-edit path are untouched)."""
+    from lifelog.database import update_recording_summary_text
+
+    pool = _make_mock_pool(mock_conn)
+    with patch("lifelog.database.pool", pool):
+        await update_recording_summary_text(42, "short", "long", "Title")
+    sql = mock_conn.execute.call_args.args[0]
+    assert (
+        "UPDATE recordings\n            SET summary = $2, long_summary = $3, title = $4\n            WHERE id = $1"
+        in sql
+    )
+    assert "summary_edited" not in sql
+    assert "notes" not in sql
+    assert mock_conn.execute.call_args.args[1:] == (42, "short", "long", "Title")
+
+
+@pytest.mark.asyncio
+async def test_mark_summary_edited_sets_flag(mock_conn):
+    from lifelog.database import mark_summary_edited
+
+    pool = _make_mock_pool(mock_conn)
+    with patch("lifelog.database.pool", pool):
+        await mark_summary_edited(42)
+    sql = mock_conn.execute.call_args.args[0]
+    assert "SET summary_edited = true" in sql
+    assert mock_conn.execute.call_args.args[1] == 42
+
+
+@pytest.mark.asyncio
+async def test_get_recording_dates_maps_session_dates(mock_conn):
+    """Same derivation as get_recording_session_date: date(session.started_at);
+    recordings without a session map to None."""
+    from lifelog.database import get_recording_dates
+
+    mock_conn.fetch.return_value = [
+        {"id": 42, "started_at": datetime(2026, 12, 8, 12, 0)},
+        {"id": 43, "started_at": None},
+    ]
+    pool = _make_mock_pool(mock_conn)
+    with patch("lifelog.database.pool", pool):
+        dates = await get_recording_dates(1, [42, 43])
+    assert dates == {42: datetime(2026, 12, 8, 12, 0).date(), 43: None}
+    sql = mock_conn.fetch.call_args.args[0]
+    assert "JOIN sessions s ON s.id = r.session_id" in sql
+    assert "WHERE r.user_id = $1 AND r.id = ANY($2)" in sql
+    assert mock_conn.fetch.call_args.args[1:] == (1, [42, 43])
+
+
+# ── Speaker rename id-first scoping (#210) ─────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_rename_speaker_duplicate_names_renames_only_target_id(mock_conn):
+    """Two speakers for one user with the SAME name (legal since 042): the
+    rename targets one by id, so elements with that speaker_id are renamed
+    even though another speaker shares the name — and the name fallback only
+    fires for legacy elements with no speaker_id at all."""
+    from lifelog.database import rename_speaker
+
+    mock_conn.fetchrow.return_value = {"name": "Alice Ashford"}
+    mock_conn.fetch.return_value = [{"id": 5}]
+    pool = _make_mock_pool(mock_conn)
+
+    with patch("lifelog.database.pool", pool):
+        result = await rename_speaker(1, 9, "Alicia Ashford")
+
+    assert result == [5]
+    affected_sql = mock_conn.fetch.call_args.args[0]
+    rewrite_sql = next(
+        call.args[0]
+        for call in mock_conn.execute.call_args_list
+        if "UPDATE recordings" in call.args[0]
+    )
+    for sql, id_param in ((affected_sql, "$3"), (rewrite_sql, "$4")):
+        # id-first: same-named other speakers never match — a match needs
+        # this speaker's id; the bare name only counts when the element
+        # carries no speaker_id (legacy rows).
+        assert f"(elem->>'speaker_id')::int = {id_param}" in sql
+        assert "elem->>'speaker_id' IS NULL AND elem->>'speaker' = $2" in sql
+        assert "jsonb_build_array(jsonb_build_object('speaker'" not in sql
+    # speaker_id is a bind parameter of every rewrite statement
+    assert mock_conn.fetch.call_args.args[1:] == (1, "Alice Ashford", 9)
+
+
+@pytest.mark.asyncio
+async def test_update_recording_summary_marks_summary_edited(mock_conn):
+    """update_recording_summary IS the user-edit path (PATCH
+    /recording/{id}/summary is its only caller), so it flags summary_edited
+    for the regen consumer."""
+    from lifelog.database import update_recording_summary
+
+    pool = _make_mock_pool(mock_conn)
+    with patch("lifelog.database.pool", pool):
+        await update_recording_summary(42, 1, "my summary")
+    update_sql, edited_sql = (c.args[0] for c in mock_conn.execute.call_args_list)
+    assert "SET long_summary = $1" in update_sql
+    assert "WHERE id = $2 AND user_id = $3" in update_sql
+    assert mock_conn.execute.call_args_list[0].args[1:] == ("my summary", 42, 1)
+    assert "SET summary_edited = true" in edited_sql
+    assert mock_conn.execute.call_args_list[1].args[1] == 42
