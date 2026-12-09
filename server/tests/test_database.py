@@ -189,7 +189,7 @@ async def test_get_speakers(mock_conn):
     from lifelog.database import get_speakers
 
     mock_conn.fetch.return_value = [
-        {"id": 9, "name": "Alice Ashford", "sample_count": 2},
+        {"id": 9, "name": "Alice Ashford", "sample_count": 2, "recording_count": 7},
     ]
     pool = _make_mock_pool(mock_conn)
 
@@ -200,6 +200,11 @@ async def test_get_speakers(mock_conn):
     assert "FROM speakers s" in sql
     assert "sample_count" in sql
     assert result[0]["sample_count"] == 2
+    # #210: recordings attributed via the embedding store are the user-facing
+    # metric (COUNT(DISTINCT recording_id) — label rows can repeat per recording).
+    assert "COUNT(DISTINCT re.recording_id) AS recording_count" in sql
+    assert "LEFT JOIN recording_embeddings re ON re.speaker_id = s.id" in sql
+    assert result[0]["recording_count"] == 7
 
 
 @pytest.mark.asyncio

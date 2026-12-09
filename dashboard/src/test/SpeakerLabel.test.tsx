@@ -17,8 +17,8 @@ vi.mock('../api/client', () => ({
 
 const mockApi = vi.mocked(api);
 
-const alice = { id: 1, name: 'Alice Ashford', sample_count: 2, recording_id: 5 };
-const bob = { id: 2, name: 'Bob Brown', sample_count: 1, recording_id: null };
+const alice = { id: 1, name: 'Alice Ashford', sample_count: 2, recording_count: 7, recording_id: 5 };
+const bob = { id: 2, name: 'Bob Brown', sample_count: 1, recording_count: 3, recording_id: null };
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -26,7 +26,7 @@ beforeEach(() => {
 });
 
 describe('SpeakerLabel', () => {
-  it('renders speaker names and sample counts', async () => {
+  it('renders speaker names and recording counts', async () => {
     render(
       <MemoryRouter>
         <SpeakerLabel />
@@ -37,9 +37,9 @@ describe('SpeakerLabel', () => {
       expect(screen.getByText('Alice Ashford')).toBeInTheDocument();
     });
     expect(screen.getByText('Bob Brown')).toBeInTheDocument();
-    // Voiceprint counts rendered as plain numbers in table cells
-    expect(screen.getByText('2')).toBeInTheDocument();
-    expect(screen.getByText('1')).toBeInTheDocument();
+    // Recordings column shows the attributed recording count (#210)
+    expect(screen.getByText('7')).toBeInTheDocument();
+    expect(screen.getByText('3')).toBeInTheDocument();
     expect(mockApi.getAllSpeakers).toHaveBeenCalled();
   });
 

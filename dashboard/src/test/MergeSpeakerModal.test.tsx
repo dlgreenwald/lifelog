@@ -17,16 +17,16 @@ const user = userEvent.setup();
 const TARGET: SpeakerSummary = {
   id: 1,
   name: 'Jennifer Greenwald',
-  sample_count: 70,
+  sample_count: 70, recording_count: 7,
   recording_id: null,
   is_self: false,
 };
 
 const OTHERS: SpeakerSummary[] = [
-  { id: 2, name: 'Fiona Fletcher', sample_count: 61, recording_id: 4142, is_self: false },
-  { id: 3, name: 'Fiona Fisher', sample_count: 4, recording_id: null, is_self: false },
-  { id: 4, name: 'Me', sample_count: 900, recording_id: null, is_self: true },
-  { id: 5, name: 'Zack Zephyr', sample_count: 1, recording_id: null, is_self: false },
+  { id: 2, name: 'Fiona Fletcher', sample_count: 61, recording_count: 65, recording_id: 4142, is_self: false },
+  { id: 3, name: 'Fiona Fisher', sample_count: 4, recording_count: 3, recording_id: null, is_self: false },
+  { id: 4, name: 'Me', sample_count: 900, recording_count: 400, recording_id: null, is_self: true },
+  { id: 5, name: 'Zack Zephyr', sample_count: 1, recording_count: 3, recording_id: null, is_self: false },
 ];
 
 function renderModal(props: { speakers?: SpeakerSummary[]; target?: SpeakerSummary | null } = {}) {

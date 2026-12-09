@@ -130,7 +130,7 @@ export default function MergeSpeakerModal({
                 />
                 <span className="flex-1">{s.name}</span>
                 <span className="text-xs text-muted-foreground">
-                  {s.sample_count} samples
+                  {s.recording_count} recordings
                 </span>
               </label>
             ))

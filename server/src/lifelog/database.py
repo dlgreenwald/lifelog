@@ -510,9 +510,11 @@ async def get_speakers(user_id: int) -> list[dict]:
         rows = await conn.fetch(
             """
             SELECT s.id, s.name, s.is_self,
-                   COALESCE(MAX(vp.sample_count), 0) AS sample_count
+                   COALESCE(MAX(vp.sample_count), 0) AS sample_count,
+                   COUNT(DISTINCT re.recording_id) AS recording_count
             FROM speakers s
             LEFT JOIN voiceprints vp ON vp.speaker_id = s.id
+            LEFT JOIN recording_embeddings re ON re.speaker_id = s.id
             WHERE s.user_id = $1
             GROUP BY s.id, s.name, s.is_self
             ORDER BY s.name
