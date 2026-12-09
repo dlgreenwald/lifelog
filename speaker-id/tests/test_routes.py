@@ -694,8 +694,10 @@ class TestRecordingEmbeddingStore:
         assert matches[0]["similarity"] > 0.9
         assert matches[0]["speaker_id"] == 7
         executes = [c[1][0] for c in conn.calls if c[0] == "execute"]
-        assert "UPDATE voiceprints" in executes[-2]
-        # matched rows are CLAIMED so future sweeps never re-absorb them
+        # Link-only (#185): the centroid is never rewritten by matched
+        # history — only the claim UPDATE runs.
+        assert not any("UPDATE voiceprints" in sql for sql in executes)
+        # matched rows are CLAIMED so future sweeps never revisit them
         assert "UPDATE recording_embeddings" in executes[-1]
         assert "speaker_id = $1" in executes[-1]
         assert "speaker_id IS NULL" in executes[-1]
