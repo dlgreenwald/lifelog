@@ -208,6 +208,27 @@ async def test_get_speakers(mock_conn):
 
 
 @pytest.mark.asyncio
+async def test_get_speaker_preview_recordings(mock_conn):
+    """Preview map: DISTINCT ON speaker_id, most recent recording first."""
+    from lifelog.database import get_speaker_preview_recordings
+
+    mock_conn.fetch.return_value = [
+        {"speaker_id": 870, "recording_id": 4142},
+        {"speaker_id": 871, "recording_id": 4001},
+    ]
+    pool = _make_mock_pool(mock_conn)
+
+    with patch("lifelog.database.pool", pool):
+        result = await get_speaker_preview_recordings(1)
+
+    assert result == {870: 4142, 871: 4001}
+    sql = mock_conn.fetch.call_args.args[0]
+    assert "DISTINCT ON (re.speaker_id)" in sql
+    assert "ORDER BY re.speaker_id, re.recording_id DESC" in sql
+    assert "re.speaker_id IS NOT NULL" in sql
+
+
+@pytest.mark.asyncio
 async def test_rename_speaker(mock_conn):
     from lifelog.database import rename_speaker
 

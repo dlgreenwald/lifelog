@@ -40,6 +40,50 @@ def _app_with_mocks(oidc_user=None, db_fn=None, db_mock=None):
 
 
 @pytest.mark.asyncio
+async def test_get_all_speakers_uses_embedding_store_previews():
+    """Preview recordings come from the id-keyed embedding store (#210).
+
+    The route must NOT pull every recording's speaker_segments for the
+    name-keyed Python scan (564 ms per page load at 867 speakers); same-named
+    speakers must each get their OWN preview recording.
+    """
+    app = _app_with_mocks()
+
+    with (
+        patch(
+            "lifelog.routes.dashboard.get_speakers",
+            new_callable=AsyncMock,
+            return_value=[
+                {
+                    "id": 870,
+                    "name": "Fiona Fletcher",
+                    "is_self": False,
+                    "sample_count": 2,
+                },
+                {
+                    "id": 871,
+                    "name": "Fiona Fletcher",
+                    "is_self": False,
+                    "sample_count": 9,
+                },
+            ],
+        ),
+        patch(
+            "lifelog.routes.dashboard.get_speaker_preview_recordings",
+            new_callable=AsyncMock,
+            return_value={870: 4142, 871: 4001},
+        ),
+    ):
+        client = TestClient(app)
+        response = client.get("/speakers/all")
+
+    assert response.status_code == 200
+    speakers = response.json()["speakers"]
+    assert speakers[0]["recording_id"] == 4142
+    assert speakers[1]["recording_id"] == 4001  # same name, own preview
+
+
+@pytest.mark.asyncio
 async def test_get_day_recordings():
     """Dashboard recordings endpoint returns list for a date."""
     fake_recordings = [

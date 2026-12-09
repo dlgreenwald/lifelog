@@ -494,6 +494,28 @@ async def get_unknown_speakers(user_id: int) -> list[dict]:
         return [dict(row) for row in rows]
 
 
+async def get_speaker_preview_recordings(user_id: int) -> dict[int, int]:
+    """Map speaker_id -> most recent attributed recording id (audio preview).
+
+    The recording_embeddings attribution is id-keyed and retention-proof, so
+    this replaces the old name-keyed Python scan over every recording's
+    speaker_segments (which was O(speakers x segments) per page load and
+    mis-picked the preview for same-named speakers).
+    """
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT DISTINCT ON (re.speaker_id)
+                   re.speaker_id, re.recording_id
+            FROM recording_embeddings re
+            WHERE re.user_id = $1 AND re.speaker_id IS NOT NULL
+            ORDER BY re.speaker_id, re.recording_id DESC
+            """,
+            user_id,
+        )
+        return {row["speaker_id"]: row["recording_id"] for row in rows}
+
+
 async def get_all_recordings_with_speakers(user_id: int) -> list[dict]:
     """Get all recordings with their speaker segments for a user (#121: speaker_segments is canonical)."""
     async with pool.acquire() as conn:

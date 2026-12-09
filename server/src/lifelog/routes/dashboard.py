@@ -30,7 +30,6 @@ from lifelog.database import (
     delete_todo,
     end_session,
     get_active_session_recording,
-    get_all_recordings_with_speakers,
     get_daily_summary,
     get_decision_owner,
     get_decision_recording_id,
@@ -41,6 +40,7 @@ from lifelog.database import (
     get_recording_session_date,
     get_recordings_by_date,
     get_session_user_id,
+    get_speaker_preview_recordings,
     get_speakers,
     get_todo_owner,
     get_todo_recording_id,
@@ -576,17 +576,12 @@ async def get_unknown_speakers_route(user: dict = Depends(validate_oidc_token)):
 async def get_all_speakers_route(user: dict = Depends(validate_oidc_token)):
     """Get all enrolled speakers with voiceprint counts and a preview recording."""
     speakers = await get_speakers(user["id"])
-    recordings = await get_all_recordings_with_speakers(user["id"])
+    # Id-keyed preview pick off the embedding store (#210): O(speakers) with a
+    # covering index, instead of scanning every recording's speaker_segments
+    # per speaker in Python. Same-named speakers get their OWN preview.
+    previews = await get_speaker_preview_recordings(user["id"])
     for speaker in speakers:
-        speaker["recording_id"] = None
-        for rec in recordings:
-            if any(
-                (seg.get("speaker") or seg.get("name")) == speaker["name"]
-                for seg in rec.get("speaker_segments") or []
-                if isinstance(seg, dict)
-            ):
-                speaker["recording_id"] = rec["id"]
-                break
+        speaker["recording_id"] = previews.get(speaker["id"])
     return {"speakers": speakers}
 
 
