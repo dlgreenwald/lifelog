@@ -27,9 +27,8 @@ const LABELS: Record<QueueKey, string> = {
 
 interface Tracker {
   maxSeen: number;
-  lastCompleted: number | null;
-  lastTs: number | null;
-  rate: number | null; // items/min
+  samples: Array<{ ts: number; count: number }>;
+  rate: number | null; // items/min, averaged over RATE_WINDOW_MS
 }
 
 interface QueueView {
@@ -41,6 +40,9 @@ interface QueueView {
 }
 
 const POLL_MS = 5000;
+// Rate is averaged over this window so single-poll deltas (mostly 0 for
+// minute-scale queues) don't flicker the ETA between ~N min and stalled.
+const RATE_WINDOW_MS = 60_000;
 
 function formatEta(depth: number, rate: number | null): string {
   if (depth <= 0) return 'idle';
@@ -69,7 +71,10 @@ export default function QueueStatusSection() {
   const [views, setViews] = useState<QueueView[] | null>(null);
   const trackersRef = useRef<Record<QueueKey, Tracker>>(
     Object.fromEntries(
-      QUEUE_KEYS.map((key) => [key, { maxSeen: 0, lastCompleted: null, lastTs: null, rate: null }]),
+      QUEUE_KEYS.map((key) => [
+        key,
+        { maxSeen: 0, samples: [] as Array<{ ts: number; count: number }>, rate: null },
+      ]),
     ) as Record<QueueKey, Tracker>,
   );
 
@@ -95,11 +100,14 @@ export default function QueueStatusSection() {
           const depth = (q?.pending ?? 0) + (q?.assigned ?? 0);
           if (depth > t.maxSeen) t.maxSeen = depth;
           const completed = q?.completed_count ?? 0;
-          if (t.lastTs !== null && now > t.lastTs) {
-            t.rate = (completed - (t.lastCompleted ?? 0)) / ((now - t.lastTs) / 60_000);
-          }
-          t.lastCompleted = completed;
-          t.lastTs = now;
+          t.samples.push({ ts: now, count: completed });
+          t.samples = t.samples.filter((s) => now - s.ts <= RATE_WINDOW_MS);
+          const first = t.samples[0];
+          const last = t.samples[t.samples.length - 1];
+          t.rate =
+            t.samples.length >= 2 && last.ts > first.ts
+              ? ((last.count - first.count) * 60_000) / (last.ts - first.ts)
+              : null;
           return {
             key,
             depth,
@@ -148,8 +156,14 @@ export default function QueueStatusSection() {
                 <span data-testid={`queue-last-${v.key}`}>{formatRelative(v.lastCompletedAt)}</span>
               </span>
             </div>
-            <div data-testid={`queue-bar-${v.key}`} className="h-2 overflow-hidden rounded bg-muted">
-              <div className="h-full bg-primary" style={{ width: `${pct}%` }} />
+            <div
+              data-testid={`queue-bar-${v.key}`}
+              className="h-2 overflow-hidden rounded bg-[var(--muted)]"
+            >
+              <div
+                className="h-full bg-[var(--primary)]"
+                style={{ width: `${pct}%` }}
+              />
             </div>
           </div>
         );
