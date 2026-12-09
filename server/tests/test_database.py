@@ -281,6 +281,11 @@ async def test_merge_speakers(mock_conn):
     assert not any("DELETE FROM speakers" in sql for sql in execute_calls)  # #162
     rewrite = next(sql for sql in execute_calls if "UPDATE recordings" in sql)
     assert "'{speaker_id}'" in rewrite
+    # #212: speaker_id is stored as a JSON NUMBER (to_jsonb of the int param).
+    # The old $4::text::jsonb crashed asyncpg (int vs text codec) and stored a
+    # string id, which breaks the dashboard's number-typed self-bubble matching.
+    assert "to_jsonb($4::int)" in rewrite
+    assert "$4::text::jsonb" not in rewrite
     assert any("UPDATE todos SET speaker_id" in sql for sql in execute_calls)
     assert any("UPDATE decisions SET speaker_id" in sql for sql in execute_calls)
 

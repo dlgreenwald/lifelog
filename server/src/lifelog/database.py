@@ -648,7 +648,7 @@ async def merge_speakers(
                   speaker_segments = (SELECT COALESCE(jsonb_agg(
                       CASE WHEN elem->>'speaker' = $2 THEN jsonb_set(
                            jsonb_set(elem, '{speaker}', $3::jsonb),
-                           '{speaker_id}', $4::text::jsonb)
+                           '{speaker_id}', to_jsonb($4::int))
                            ELSE elem END), '[]'::jsonb)
                     FROM jsonb_array_elements(CASE WHEN jsonb_typeof(speaker_segments::jsonb) = 'array'
                          THEN speaker_segments::jsonb ELSE '[]'::jsonb END) elem)

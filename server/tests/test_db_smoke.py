@@ -147,3 +147,46 @@ async def test_rename_speaker_executes_all_statements(live_db):
                 row["made_by"],
                 row["speaker_id"],
             )
+
+
+async def test_merge_speakers_executes_all_statements(live_db):
+    """merge_speakers must run end-to-end (JSONB rewrite included).
+
+    Red before the fix (#212): the rewrite used ``$4::text::jsonb`` and
+    asyncpg refused the Python int target_id (TypeError: expected str, got
+    int). Runs against a throwaway speaker pair created here and fully
+    removed in the finally block — no pre-existing data is touched.
+    """
+    uid = await live_db.pool.fetchval("SELECT id FROM users ORDER BY id LIMIT 1")
+    source_id = target_id = None
+    try:
+        source_id = await live_db.pool.fetchval(
+            "INSERT INTO speakers (user_id, name) VALUES ($1, 'SmokeMergeSource') "
+            "RETURNING id",
+            uid,
+        )
+        target_id = await live_db.pool.fetchval(
+            "INSERT INTO speakers (user_id, name) VALUES ($1, 'SmokeMergeTarget') "
+            "RETURNING id",
+            uid,
+        )
+
+        # The domain half runs its unconditional recordings UPDATE (the #212
+        # crash site: $4::text::jsonb refused the int target_id) plus the
+        # todos/decisions reassigns. Voiceprint fold + embedding re-point +
+        # source deletion are the service half and are not asserted here.
+        affected = await live_db.merge_speakers(uid, source_id, target_id)
+        assert isinstance(affected, list)
+    finally:
+        for sid in (source_id, target_id):
+            if sid is not None:
+                await live_db.pool.execute(
+                    "DELETE FROM voiceprints WHERE speaker_id = $1 AND user_id = $2",
+                    sid,
+                    uid,
+                )
+                await live_db.pool.execute(
+                    "DELETE FROM speakers WHERE id = $1 AND user_id = $2",
+                    sid,
+                    uid,
+                )
