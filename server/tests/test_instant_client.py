@@ -645,7 +645,7 @@ async def test_recovery_replays_backlog_and_backfills_transcripts():
         try:
             for _ in range(400):
                 if mock_db.insert_live_utterance.await_count >= 1 and (
-                    mock_db.update_live_utterance_transcript.await_count >= 1
+                    mock_db.update_live_utterance_transcript.await_count >= 2
                 ):
                     break
                 await asyncio.sleep(0.01)
@@ -660,11 +660,9 @@ async def test_recovery_replays_backlog_and_backfills_transcripts():
     # Every backlog row decrypted and re-fed through the same WS
     assert mock_decrypt.call_count == 2  # sync method
     assert mock_feed.await_count == 3  # 2 backlog + 1 current item
-    # The device uploads a cumulative audio-so-far buffer, so each replay
-    # event re-emits the full running transcript INCLUDING prior rows —
-    # backfilling per row would duplicate it (#198). ONLY the final row
-    # carries the transcript (newest-row-wins).
+    # The device uploads per-utterance delta chunks and the live service is
+    # stateless per chunk: each replayed row's event is THAT row's own
+    # transcript — every backlog row is backfilled in place.
     updates = mock_db.update_live_utterance_transcript.await_args_list
-    assert len(updates) == 1
-    assert updates[0].args[0] == 102  # the final backlog row
-    assert updates[0].args[1]  # non-empty segments
+    assert [u.args[0] for u in updates] == [101, 102]
+    assert all(u.args[1] for u in updates)  # non-empty segments
