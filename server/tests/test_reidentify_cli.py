@@ -7,9 +7,9 @@ import pytest
 from lifelog.reidentify import _resolve_speaker_ids, reidentify_speakers
 
 SPEAKERS = [
-    {"id": 1996, "name": "Jennifer Greenwald", "is_self": False, "sample_count": 5},
-    {"id": 1727, "name": "Summer Greenwald", "is_self": False, "sample_count": 9},
-    {"id": 848, "name": "Felix Freeman", "is_self": False, "sample_count": 2},
+    {"id": 1996, "name": "Ada Ashford", "is_self": False, "sample_count": 5},
+    {"id": 1727, "name": "Ben Bramble", "is_self": False, "sample_count": 9},
+    {"id": 848, "name": "Cora Cole", "is_self": False, "sample_count": 2},
 ]
 
 MATCHES = [
@@ -40,20 +40,20 @@ def _mock_pipeline(match_result: dict | None = None):
 
 def test_resolve_speaker_ids_exact_case_insensitive():
     resolved, misses = _resolve_speaker_ids(
-        SPEAKERS, ["  summer greenwald ", "Jennifer Greenwald"]
+        SPEAKERS, ["  ben bramble ", "Ada Ashford"]
     )
     assert resolved == {
-        "  summer greenwald ": 1727,
-        "Jennifer Greenwald": 1996,
+        "  ben bramble ": 1727,
+        "Ada Ashford": 1996,
     }
     assert misses == []
 
 
 def test_resolve_speaker_ids_requires_exact_name():
     # substring matches must NOT resolve — apply hooks labels permanently
-    resolved, misses = _resolve_speaker_ids(SPEAKERS, ["Greenwald"])
+    resolved, misses = _resolve_speaker_ids(SPEAKERS, ["Ash"])
     assert resolved == {}
-    assert misses == ["Greenwald"]
+    assert misses == ["Ash"]
 
 
 @pytest.mark.asyncio
@@ -61,7 +61,7 @@ async def test_dry_run_makes_no_writes():
     """--dry-run: read-only preview. No claim, relabel, reindex, or regen."""
     get_sp, match, apply, ingest, regen = _mock_pipeline()
     with get_sp, match as m, apply as a, ingest as i, regen as r:
-        report = await reidentify_speakers(1, ["Jennifer Greenwald"], dry_run=True)
+        report = await reidentify_speakers(1, ["Ada Ashford"], dry_run=True)
 
     # preview ran as a store dry-run (no claim/absorb server-side)
     m.assert_awaited_once_with(1, 1996, dry_run=True)
@@ -85,7 +85,7 @@ async def test_apply_requires_confirmation():
         regen as r,
         patch("builtins.input", return_value="n"),
     ):
-        report = await reidentify_speakers(1, ["Jennifer Greenwald"])
+        report = await reidentify_speakers(1, ["Ada Ashford"])
 
     assert "Aborted — no database changes were made." in report
     # the preview matched twice (dry_run + none after decline)
@@ -107,7 +107,7 @@ async def test_apply_confirmed_runs_claim_relabel_reindex_regen():
     ):
         mock_apply.return_value = 2
         with patch("builtins.input", return_value="y"):
-            report = await reidentify_speakers(1, ["Jennifer Greenwald"])
+            report = await reidentify_speakers(1, ["Ada Ashford"])
 
     # preview (read-only) then the real claim
     assert m.await_args_list[0].kwargs == {"dry_run": True}
@@ -120,7 +120,7 @@ async def test_apply_confirmed_runs_claim_relabel_reindex_regen():
     ]
     assert sorted(mock_regen.await_args.args[1]) == [4141, 4142]
     assert (
-        "'Jennifer Greenwald' (#1996): 3 embedding(s) claimed, 2 recording(s) relabeled"
+        "'Ada Ashford' (#1996): 3 embedding(s) claimed, 2 recording(s) relabeled"
         in report
     )
 
@@ -137,7 +137,7 @@ async def test_yes_flag_skips_prompt():
         patch("builtins.input") as mock_input,
     ):
         mock_apply.return_value = 1
-        await reidentify_speakers(1, ["Jennifer Greenwald"], assume_yes=True)
+        await reidentify_speakers(1, ["Ada Ashford"], assume_yes=True)
 
     mock_input.assert_not_called()  # scripted runs never prompt
     mock_apply.assert_awaited_once()
@@ -154,7 +154,7 @@ async def test_nothing_to_apply_skips_confirmation():
         regen as mock_regen,
         patch("builtins.input") as mock_input,
     ):
-        report = await reidentify_speakers(1, ["Felix Freeman"])
+        report = await reidentify_speakers(1, ["Cora Cole"])
 
     assert "Nothing to apply." in report
     mock_input.assert_not_called()
@@ -173,7 +173,7 @@ async def test_unknown_names_skipped_but_known_still_run():
         regen,
         patch("builtins.input", return_value="y"),
     ):
-        report = await reidentify_speakers(1, ["Summer Greenwald", "Fionna Fletcher"])
+        report = await reidentify_speakers(1, ["Ben Bramble", "Fionna Fletcher"])
 
     assert "SKIP (no enrolled speaker with that name): Fionna Fletcher" in report
     assert m.await_args_list[0].args[1] == 1727  # only the known name ran

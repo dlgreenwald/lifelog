@@ -24,9 +24,9 @@ When confirmed, per named speaker, reusing the live pipeline's machinery:
 
 Run inside the server container (needs SPEAKER_ID_URL + DB reachability):
 
-    python -m lifelog.reidentify "Summer Greenwald" "Jennifer Greenwald"
-    python -m lifelog.reidentify --dry-run "Felix Freeman"
-    python -m lifelog.reidentify --yes --user-id 2 "Felix Freeman"
+    python -m lifelog.reidentify "Ben Bramble" "Ada Ashford"
+    python -m lifelog.reidentify --dry-run "Cora Cole"
+    python -m lifelog.reidentify --yes --user-id 2 "Cora Cole"
 
 Re-running (after a confirmed apply) is safe: claimed embeddings are skipped
 by the store, so a second pass only picks up rows that went unclaimed since.
