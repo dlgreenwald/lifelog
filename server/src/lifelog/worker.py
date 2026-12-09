@@ -2241,7 +2241,9 @@ async def _cleanup_audio() -> None:
     if settings.audio_retention_days == 0 and settings.audio_storage_limit_gb == 0:
         return
     async with db.pool.acquire() as conn:
-        rows = await conn.fetch("SELECT DISTINCT user_id FROM users")
+        # users' key column is `id` (#213: "user_id" never existed — the
+        # per-user retention sweep silently no-oped on every pass).
+        rows = await conn.fetch("SELECT DISTINCT id AS user_id FROM users")
     for row in rows:
         try:
             await _cleanup_user_audio(row["user_id"])

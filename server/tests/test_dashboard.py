@@ -1050,3 +1050,29 @@ async def test_age_purge_drops_utterance_manifest_rows(tmp_path):
         assert mock_clear.await_args.args[0] == mock_drop.await_args.args[0]
     finally:
         audio_crypto.storage_path = real_storage
+
+
+@pytest.mark.asyncio
+async def test_cleanup_audio_enumerates_users_by_id_column():
+    """#213: the per-user sweep reads users.id (AS user_id) — the old
+    "SELECT DISTINCT user_id FROM users" referenced a nonexistent column, so
+    the retention sweep silently no-oped on every pass (asyncpg fails at
+    statement-prepare time, which mock pools can't catch)."""
+    from lifelog import worker
+
+    mock_conn = AsyncMock()
+    mock_conn.fetch.return_value = [{"user_id": 1}, {"user_id": 2}]
+    with (
+        patch("lifelog.database.pool", _make_mock_pool(mock_conn)),
+        patch.object(worker.settings, "audio_retention_days", 7),
+        patch.object(worker.settings, "audio_storage_limit_gb", 0),
+        patch.object(worker, "_cleanup_dangling_audio_files", new_callable=AsyncMock),
+        patch.object(
+            worker, "_cleanup_user_audio", new_callable=AsyncMock
+        ) as mock_user_cleanup,
+    ):
+        await worker._cleanup_audio()
+
+    users_sql = mock_conn.fetch.call_args.args[0]
+    assert "SELECT DISTINCT id AS user_id FROM users" in users_sql
+    assert mock_user_cleanup.await_count == 2

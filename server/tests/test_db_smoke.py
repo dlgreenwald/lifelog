@@ -190,3 +190,11 @@ async def test_merge_speakers_executes_all_statements(live_db):
                     sid,
                     uid,
                 )
+
+
+async def test_users_enumeration_query_prepares(live_db):
+    """#213 read-only regression: _cleanup_audio's user enumeration must
+    prepare against the real schema (the old "SELECT DISTINCT user_id FROM
+    users" died at asyncpg prepare time — users' key column is id)."""
+    rows = await live_db.pool.fetch("SELECT DISTINCT id AS user_id FROM users")
+    assert isinstance(rows, list)
