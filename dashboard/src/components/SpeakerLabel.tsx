@@ -19,6 +19,9 @@ import type { SpeakerSummary } from '../types';
 type SortColumn = 'name' | 'recording_count' | 'is_self';
 type SortDirection = 'asc' | 'desc';
 
+const INITIAL_VISIBLE_ROWS = 50;
+const VISIBLE_ROWS_STEP = 100;
+
 export default function SpeakerLabel() {
   const navigate = useNavigate();
   const [speakers, setSpeakers] = useState<SpeakerSummary[] | null>(null);
@@ -29,6 +32,12 @@ export default function SpeakerLabel() {
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
   // Blob URLs per speaker ID — only created on first play
   const blobUrls = useRef(new Map<number, string>());
+  // Audio elements are expensive (~900 <audio controls> nodes made the
+  // page paint take seconds); mount at most one at a time, on demand.
+  const [activeAudioId, setActiveAudioId] = useState<number | null>(null);
+  // Render the table incrementally: one commit of 867 heavy rows blocks
+  // the main thread for seconds (#210).
+  const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_ROWS);
   const isMobile = useIsMobile();
 
   const handleAudioPlay = async (speaker: SpeakerSummary, audioEl: HTMLAudioElement) => {
@@ -152,7 +161,7 @@ export default function SpeakerLabel() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {sorted.map(speaker => (
+              {sorted.slice(0, visibleCount).map(speaker => (
                 <TableRow key={speaker.id} data-testid={`speaker-${speaker.id}`}>
                   <TableCell>
                     {renamingId === speaker.id ? (
@@ -216,15 +225,27 @@ export default function SpeakerLabel() {
                     </TableCell>
                   )}
                   <TableCell>
-                    {speaker.recording_id != null && (
-                      <audio
-                        controls
-                        preload="none"
-                        className="h-7 w-40"
-                        data-testid={`speaker-audio-${speaker.id}`}
-                        onPlay={e => handleAudioPlay(speaker, e.currentTarget)}
-                      />
-                    )}
+                    {speaker.recording_id != null &&
+                      (activeAudioId === speaker.id ? (
+                        <audio
+                          controls
+                          autoPlay
+                          preload="none"
+                          className="h-7 w-40"
+                          data-testid={`speaker-audio-${speaker.id}`}
+                          onPlay={e => handleAudioPlay(speaker, e.currentTarget)}
+                        />
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setActiveAudioId(speaker.id)}
+                          data-testid={`audio-play-${speaker.id}`}
+                          className="h-7 px-2 text-xs"
+                        >
+                          ▶ Preview
+                        </Button>
+                      ))}
                   </TableCell>
                   {!isMobile ? (
                     <TableCell>
@@ -310,6 +331,20 @@ export default function SpeakerLabel() {
                   )}
                 </TableRow>
               ))}
+              {visibleCount < sorted.length && (
+                <TableRow>
+                  <TableCell colSpan={isMobile ? 4 : 5} className="text-center">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleCount(c => c + VISIBLE_ROWS_STEP)}
+                      data-testid="show-more-speakers"
+                      className="text-sm text-muted-foreground hover:text-foreground py-2"
+                    >
+                      Show more ({sorted.length - visibleCount} remaining)
+                    </button>
+                  </TableCell>
+                </TableRow>
+              )}
             </TableBody>
           </Table>
         </div>
