@@ -219,7 +219,7 @@ async def test_rename_speaker(mock_conn):
     # Id-first (#210): duplicate names are legal, so speaker_id wins and the
     # name fallback fires only for legacy elements with no speaker_id.
     affected_sql = mock_conn.fetch.call_args.args[0]
-    assert "elem->>'speaker_id' = $4::text" in affected_sql
+    assert "(elem->>'speaker_id')::int = $3" in affected_sql
     assert "elem->>'speaker_id' IS NULL AND elem->>'speaker' = $2" in affected_sql
     assert "speaker_segments::jsonb @>" not in affected_sql
     execute_calls = [call.args[0] for call in mock_conn.execute.call_args_list]
@@ -227,7 +227,7 @@ async def test_rename_speaker(mock_conn):
         "UPDATE speakers" in sql for sql in execute_calls
     )  # #162: service owns the speakers row
     rewrite = next(sql for sql in execute_calls if "UPDATE recordings" in sql)
-    assert "elem->>'speaker_id' = $4::text" in rewrite
+    assert "(elem->>'speaker_id')::int = $4" in rewrite
     assert "elem->>'speaker_id' IS NULL AND elem->>'speaker' = $2" in rewrite
     assert "jsonb_set(elem, '{speaker}', $3::jsonb)" in rewrite
     rewrite_call = next(
@@ -1087,7 +1087,7 @@ async def test_claim_due_work_sql_contract(mock_conn):
     # claim scan: pending rows plus expired leases
     assert "status = 'pending'" in sql
     assert (
-        "status = 'assigned'\n                       AND assigned_at < now() - ($2::text || ' minutes')::interval"
+        "status = 'assigned'\n                       AND assigned_at < now() - make_interval(mins => $2::int)"
         in sql
     )
     assert "ORDER BY id" in sql
@@ -1217,11 +1217,11 @@ async def test_rename_speaker_duplicate_names_renames_only_target_id(mock_conn):
         for call in mock_conn.execute.call_args_list
         if "UPDATE recordings" in call.args[0]
     )
-    for sql in (affected_sql, rewrite_sql):
+    for sql, id_param in ((affected_sql, "$3"), (rewrite_sql, "$4")):
         # id-first: same-named other speakers never match — a match needs
         # this speaker's id; the bare name only counts when the element
         # carries no speaker_id (legacy rows).
-        assert "elem->>'speaker_id' = $4::text" in sql
+        assert f"(elem->>'speaker_id')::int = {id_param}" in sql
         assert "elem->>'speaker_id' IS NULL AND elem->>'speaker' = $2" in sql
         assert "jsonb_build_array(jsonb_build_object('speaker'" not in sql
     # speaker_id is a bind parameter of every rewrite statement

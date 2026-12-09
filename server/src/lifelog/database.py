@@ -557,7 +557,7 @@ async def rename_speaker(
                 FROM jsonb_array_elements(
                     CASE WHEN jsonb_typeof(speaker_segments::jsonb) = 'array'
                          THEN speaker_segments::jsonb ELSE '[]'::jsonb END) elem
-                WHERE elem->>'speaker_id' = $4::text
+                WHERE (elem->>'speaker_id')::int = $3
                    OR (elem->>'speaker_id' IS NULL AND elem->>'speaker' = $2)
               )
             """,
@@ -569,7 +569,7 @@ async def rename_speaker(
             """
                 UPDATE recordings SET
                   speaker_segments = (SELECT COALESCE(jsonb_agg(
-                      CASE WHEN elem->>'speaker_id' = $4::text
+                      CASE WHEN (elem->>'speaker_id')::int = $4
                                 OR (elem->>'speaker_id' IS NULL AND elem->>'speaker' = $2)
                            THEN jsonb_set(elem, '{speaker}', $3::jsonb)
                            ELSE elem END), '[]'::jsonb)
@@ -1129,7 +1129,7 @@ async def claim_due_work(limit: int, lease_minutes: int) -> list[dict]:
                 SELECT id FROM work_queue
                 WHERE status = 'pending'
                    OR (status = 'assigned'
-                       AND assigned_at < now() - ($2::text || ' minutes')::interval)
+                       AND assigned_at < now() - make_interval(mins => $2::int))
                 ORDER BY id
                 FOR UPDATE SKIP LOCKED
                 LIMIT $1
