@@ -124,16 +124,24 @@ async def service_mark_self(user_id: int, speaker_id: int, is_self: bool) -> boo
     return True
 
 
-async def match_stored_speaker(user_id: int, speaker_id: int) -> dict:
+async def match_stored_speaker(
+    user_id: int, speaker_id: int, dry_run: bool = False
+) -> dict:
     """Match a speaker's centroid against all stored recording embeddings.
 
     Pure vector math on the service side (no audio, no re-embedding, #159).
-    Returns {"matches": [{recording_id, label_key, similarity, ...}], "count": n}.
+    With ``dry_run`` the service computes the candidate matches but claims
+    nothing. Returns {"matches": [{recording_id, label_key, similarity, ...}],
+    "count": n}.
     """
     async with httpx.AsyncClient(timeout=300) as client:
         response = await client.post(
             f"{settings.speaker_id_url}/match-stored",
-            json={"user_id": user_id, "speaker_id": speaker_id},
+            json={
+                "user_id": user_id,
+                "speaker_id": speaker_id,
+                "dry_run": dry_run,
+            },
         )
         response.raise_for_status()
         return response.json()

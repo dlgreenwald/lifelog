@@ -254,5 +254,6 @@ async def match_stored(data: dict):
     if not isinstance(speaker_id, int):
         raise HTTPException(status_code=422, detail="speaker_id is required")
 
-    matches = await store.match_stored(user_id, speaker_id)
-    return {"matches": matches, "count": len(matches)}
+    dry_run = bool(data.get("dry_run", False))
+    matches = await store.match_stored(user_id, speaker_id, dry_run=dry_run)
+    return {"matches": matches, "count": len(matches), "dry_run": dry_run}

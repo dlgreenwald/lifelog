@@ -365,13 +365,19 @@ class VoiceprintStore:
                 similarity,
             )
 
-    async def match_stored(self, user_id: int, speaker_id: int) -> list[dict[str, Any]]:
+    async def match_stored(
+        self, user_id: int, speaker_id: int, dry_run: bool = False
+    ) -> list[dict[str, Any]]:
         """Match a speaker's centroid against all stored recording embeddings.
 
-        Pure vector math — no audio, no re-embedding. Matched embeddings are
-        duration-weighted absorbed into the centroid (same policy as resolve),
-        and returned so the caller can relabel the recordings.
+        Pure vector math — no audio, no re-embedding. Link-only (#185):
+        matched embeddings are CLAIMED (attribution moves to the speaker);
+        the centroid is never modified by matched history — it stays exactly
+        what resolve built from live audio, so old claims cannot feed a
+        polluted centroid back into itself.
 
+        With ``dry_run`` the store is read but left untouched: no claim —
+        the caller gets the candidate matches only (#185 CLI).
         Returns ``[{recording_id, label_key, similarity, speaker_id, name}]``.
         """
         async with self.pool.acquire() as conn:
@@ -382,34 +388,47 @@ class VoiceprintStore:
                            sp.name
                     FROM voiceprints vp JOIN speakers sp ON sp.id = vp.speaker_id
                     WHERE vp.user_id = $1 AND vp.speaker_id = $2
-                    FOR UPDATE
-                    """,
+                    """
+                    + ("" if dry_run else " FOR UPDATE"),
                     user_id,
                     speaker_id,
                 )
                 if centroid_row is None:
                     return []
                 centroid = _parse_vector(centroid_row["embedding"])
-                weight = float(centroid_row["weight"] or 1.0)
                 name = centroid_row["name"]
                 stored = await conn.fetch(
                     """
-                    SELECT recording_id, label_key,
-                           embedding::text AS embedding, duration,
-                           1 - (embedding <=> $2::vector) AS similarity
-                    FROM recording_embeddings
-                    WHERE user_id = $1 AND speaker_id IS NULL
+                    SELECT re.recording_id, re.label_key,
+                           re.embedding::text AS embedding, re.duration,
+                           1 - (re.embedding <=> $2::vector) AS similarity
+                    FROM recording_embeddings re
+                    WHERE re.user_id = $1 AND re.speaker_id IS NULL
                       AND 1 - (embedding <=> $2::vector) >= $3
+                      -- Best-match guard (#185): the target centroid must be
+                      -- the closest enrolled centroid, not merely past the
+                      -- threshold — a threshold-only claim misattributes
+                      -- embeddings to the named speaker when a better
+                      -- enrolled match exists.
+                      AND NOT EXISTS (
+                        SELECT 1 FROM voiceprints v2
+                        WHERE v2.user_id = re.user_id
+                          AND v2.speaker_id != $4
+                          AND 1 - (re.embedding <=> v2.embedding)
+                              > 1 - (re.embedding <=> $2::vector)
+                      )
                     """,
                     user_id,
                     _vector_literal(centroid),
                     settings.similarity_threshold,
+                    speaker_id,
                 )
+            # Link-only (#185): sweep/re-ID matches CLAIM attribution but the
+            # centroid stays exactly what resolve built from live audio —
+            # historical embeddings never blend into it, so a polluted
+            # centroid cannot be fed back into itself through old claims.
             matches: list[dict[str, Any]] = []
-            absorbed_weight = 0.0
-            absorbed_sum = [0.0] * len(centroid)
             for row in stored:
-                vec = _parse_vector(row["embedding"])
                 matches.append(
                     {
                         "recording_id": row["recording_id"],
@@ -419,35 +438,11 @@ class VoiceprintStore:
                         "name": name,
                     }
                 )
-                absorbed_weight += float(row["duration"])
-                for i, v in enumerate(vec):
-                    absorbed_sum[i] += v * float(row["duration"])
-        if matches and absorbed_weight > 0:
-            # Absorb the matched history into the centroid (duration-weighted
-            # pooled mean), mirroring resolve-time absorb semantics.
-            merged = [
-                (c * weight + s) / (weight + absorbed_weight)
-                for c, s in zip(centroid, absorbed_sum)
-            ]
-            merged = _l2_normalize(merged)
-            new_weight = weight + absorbed_weight
+        if not dry_run and matches:
             async with self.pool.acquire() as conn:
                 async with conn.transaction():
-                    await conn.execute(
-                        """
-                        UPDATE voiceprints
-                        SET embedding = $1::vector, weight = $2,
-                            sample_count = sample_count + $3, updated_at = NOW()
-                        WHERE user_id = $4 AND speaker_id = $5
-                        """,
-                        _vector_literal(merged),
-                        new_weight,
-                        len(matches),
-                        user_id,
-                        speaker_id,
-                    )
-                    # Claim the absorbed rows so future sweeps never
-                    # re-absorb the same history into the centroid.
+                    # Claim the matched rows so future sweeps never revisit
+                    # them.
                     await conn.execute(
                         """
                         UPDATE recording_embeddings
