@@ -465,15 +465,16 @@ a list of who said what.
 Produce a JSON object with a single key "daily_summary" containing the \
 entry divided into two sections:
 
-1. **Work**: one substantial paragraph (roughly 150-250 words) covering \
-   the work conversations that shaped the day — the projects, decisions, \
-   and outcomes that mattered. Skip routine updates and status pings \
-   unless the day was genuinely uneventful; then say so briefly.
+1. **Work**: one paragraph of at most ~180 words covering AT MOST FOUR \
+   threads — the work conversations that genuinely shaped the day. Skip \
+   routine updates and status pings; a crowded day is no excuse for a \
+   longer entry, so choose the few threads that define it and drop the \
+   rest without apology. Only if the day was truly uneventful, say so \
+   briefly.
 
-2. **Personal**: one substantial paragraph (roughly 150-250 words) covering \
-   the personal conversations that gave the day its character — family, \
-   plans, health, hobbies. Same rule: the threads that mattered, not an \
-   enumeration.
+2. **Personal**: one paragraph of at most ~180 words covering AT MOST \
+   FOUR threads — the personal conversations that gave the day its \
+   character. Same rule: the threads that mattered, not an enumeration.
 
 Mention decisions and tasks only when they were defining moments of the \
 day; the journal tracks those separately. Do not chain "X and Y \
@@ -534,13 +535,13 @@ You are a life journal assistant. Below are transcripts of {section} \
 conversations from part of a single day.
 
 This chunk feeds a diary entry for the whole day. Keep only what could \
-matter there: the few defining threads, significant decisions and their \
-outcomes, and anything a reader would want to remember. Write the notes \
-as complete sentences — never keyword lists or telegraphic fragments. \
-Route threads by their true nature (a personal exchange inside a work \
-transcript is still personal). Do not drop content that is present AND \
-significant; leave out routine exchanges and small talk. If there is \
-genuinely no real content, output exactly: \
+matter there: at most FOUR defining threads, significant decisions and \
+their outcomes, and anything a reader would want to remember. Write the \
+notes as complete sentences — never keyword lists or telegraphic \
+fragments. Route threads by their true nature (a personal exchange \
+inside a work transcript is still personal). Do not drop content that \
+is present AND significant; leave out routine exchanges and small talk. \
+If there is genuinely no real content, output exactly: \
 No {{section}} conversations recorded today.
 
 Format your response as valid JSON with this exact key: summary
