@@ -477,7 +477,14 @@ entry divided into two sections:
 
 Mention decisions and tasks only when they were defining moments of the \
 day; the journal tracks those separately. Do not chain "X and Y \
-discussed ..." sentences conversation-by-conversation — synthesize.
+discussed ..." sentences conversation-by-conversation — synthesize. The \
+material below is raw notes for your eyes only: never reuse its phrasing \
+or fragment lists — every sentence in the entry must be your own prose.
+
+Route each thread by its true nature, not by which transcript it came \
+from: a personal exchange that happened inside a work recording belongs \
+in Personal, and vice versa. Never open a section with a string of topic \
+names or titles — start with a narrative sentence.
 
 If one section has no content, state "No {{section}} conversations recorded today."
 
@@ -528,10 +535,12 @@ conversations from part of a single day.
 
 This chunk feeds a diary entry for the whole day. Keep only what could \
 matter there: the few defining threads, significant decisions and their \
-outcomes, and anything a reader would want to remember. Write tight \
-narrative notes — not a per-conversation listing. Do not drop content \
-that is present AND significant; leave out routine exchanges and small \
-talk. If there is genuinely no real content, output exactly: \
+outcomes, and anything a reader would want to remember. Write the notes \
+as complete sentences — never keyword lists or telegraphic fragments. \
+Route threads by their true nature (a personal exchange inside a work \
+transcript is still personal). Do not drop content that is present AND \
+significant; leave out routine exchanges and small talk. If there is \
+genuinely no real content, output exactly: \
 No {{section}} conversations recorded today.
 
 Format your response as valid JSON with this exact key: summary
