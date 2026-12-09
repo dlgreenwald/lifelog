@@ -34,7 +34,7 @@ export default function SettingsPage() {
   };
 
   return (
-    <div className="flex min-h-screen flex-col gap-6 p-6">
+    <div className="flex flex-1 min-h-0 flex-col gap-6 overflow-y-auto p-6">
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
       </div>
