@@ -241,15 +241,88 @@ def test_poll_returns_false_on_204():
 
 
 def test_poll_reports_per_job_failure_and_continues():
+    """Failure bookkeeping is _process_job's job: poll_once must NOT post a
+    second /fail report — the duplicate hit an already-failed job and always
+    failed ("Unable to report transcription job failure", job 11957)."""
     claim = MagicMock(status_code=200)
     claim.json.return_value = {"job_id": 7, "job_type": "full"}
     client = MagicMock()
-    client.post = AsyncMock(side_effect=[claim, MagicMock(status_code=200)])
+    client.post = AsyncMock(return_value=claim)
     with patch(
         "full._process_job",
         new_callable=AsyncMock,
         side_effect=RuntimeError("decode failed"),
     ):
         assert asyncio.run(poll_once(client))
-    assert client.post.call_count == 2
-    assert client.post.call_args_list[1].kwargs["json"] == {"error": "decode failed"}
+    # claim only — no duplicate fail report
+    assert client.post.call_count == 1
+    assert full_mod._oom_streak == 0  # non-OOM failure: normal cadence
+
+
+# ---------- OOM circuit breaker ----------
+
+
+def _oom_claim_client(job_id=9):
+    claim = MagicMock(status_code=200)
+    claim.json.return_value = {"job_id": job_id, "job_type": "full"}
+    client = MagicMock()
+    client.post = AsyncMock(return_value=claim)
+    return client
+
+
+def test_is_oom_detects_torch_and_generic():
+    class OutOfMemoryError(Exception):
+        pass
+
+    assert full_mod.is_oom(OutOfMemoryError("CUDA out of memory"))
+    assert full_mod.is_oom(RuntimeError("CUDA out of memory. Tried to allocate"))
+    assert not full_mod.is_oom(RuntimeError("decode failed"))
+    assert not full_mod.is_oom(ValueError("boom"))
+
+
+def test_oom_backoff_schedule():
+    assert full_mod.oom_backoff_seconds(0) == 0.0
+    assert full_mod.oom_backoff_seconds(1) == 60.0  # first OOM: 60 s
+    assert full_mod.oom_backoff_seconds(2) == 300.0  # then 5 min
+    assert full_mod.oom_backoff_seconds(5) == 300.0  # capped, not exponential
+
+
+def test_poll_backs_off_after_first_oom(monkeypatch):
+    monkeypatch.setattr(full_mod, "_oom_streak", 0)
+    sleeps = []
+
+    async def fake_sleep(s):
+        sleeps.append(s)
+
+    with (
+        patch("full._process_job", new_callable=AsyncMock) as proc,
+        patch("full.asyncio.sleep", side_effect=fake_sleep),
+    ):
+        proc.side_effect = RuntimeError("CUDA out of memory. Tried to allocate")
+        assert asyncio.run(poll_once(_oom_claim_client()))
+    assert full_mod._oom_streak == 1
+    assert sleeps == [60.0]
+
+
+def test_poll_backs_off_longer_on_consecutive_oom(monkeypatch):
+    monkeypatch.setattr(full_mod, "_oom_streak", 1)  # previous job OOM'd
+    sleeps = []
+
+    async def fake_sleep(s):
+        sleeps.append(s)
+
+    with (
+        patch("full._process_job", new_callable=AsyncMock) as proc,
+        patch("full.asyncio.sleep", side_effect=fake_sleep),
+    ):
+        proc.side_effect = RuntimeError("CUDA out of memory. Tried to allocate")
+        assert asyncio.run(poll_once(_oom_claim_client()))
+    assert full_mod._oom_streak == 2
+    assert sleeps == [300.0]
+
+
+def test_poll_success_resets_oom_streak(monkeypatch):
+    monkeypatch.setattr(full_mod, "_oom_streak", 3)
+    with patch("full._process_job", new_callable=AsyncMock):
+        assert asyncio.run(poll_once(_oom_claim_client()))
+    assert full_mod._oom_streak == 0

@@ -13,6 +13,12 @@ class Settings(BaseSettings):
     server_url: str = "http://server:8443"
     poll_interval: float = 5.0
 
+    # --- OOM circuit breaker (full service, shared GPU) ---
+    # CUDA OOM means no VRAM headroom right now (Ollama/speaker-id/live).
+    # First OOM backs off briefly; further consecutive OOMs back off long.
+    oom_backoff_first_s: float = 60.0
+    oom_backoff_max_s: float = 300.0
+
     # --- models ---
     parakeet_model: str = "nvidia/parakeet-tdt-0.6b-v3"
     diarization_model: str = "nvidia/Nemotron-3-Diarization"

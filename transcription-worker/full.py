@@ -70,6 +70,30 @@ logger = structlog.get_logger()
 SERVER_URL = settings.server_url.rstrip("/")
 POLL_INTERVAL = settings.poll_interval
 
+# OOM circuit breaker: a CUDA OOM means the shared GPU has no headroom for
+# this job right now — hammering it back immediately only thrashes the
+# allocator (job 11957, session 3945: hot-retry every 30 s under an Ollama
+# load). First OOM backs off briefly; every further consecutive OOM backs
+# off long. Any success or non-OOM failure resets the streak.
+OOM_BACKOFF_FIRST_S = float(settings.oom_backoff_first_s)
+OOM_BACKOFF_MAX_S = float(settings.oom_backoff_max_s)
+_oom_streak = 0
+
+
+def is_oom(exc: BaseException) -> bool:
+    """Detect CUDA OOM without importing torch (works with injected fakes)."""
+    if type(exc).__name__ == "OutOfMemoryError":
+        return True
+    return "cuda out of memory" in str(exc).lower()
+
+
+def oom_backoff_seconds(streak: int) -> float:
+    """Backoff after the Nth consecutive OOM: 60 s once, then 5 min."""
+    if streak <= 0:
+        return 0.0
+    return OOM_BACKOFF_FIRST_S if streak == 1 else OOM_BACKOFF_MAX_S
+
+
 MIN_NORMALIZE_WORDS = 4
 
 normalizer = Normalizer()
@@ -306,6 +330,7 @@ async def _process_job(client: httpx.AsyncClient, job: dict) -> None:
 
 
 async def poll_once(client: httpx.AsyncClient) -> bool:
+    global _oom_streak
     response = await client.post(f"{SERVER_URL}/internal/transcription/claim")
     if response.status_code == 204:
         return False
@@ -313,18 +338,25 @@ async def poll_once(client: httpx.AsyncClient) -> bool:
     job = response.json()
     try:
         await _process_job(client, job)
+        _oom_streak = 0  # success clears the circuit breaker
     except Exception as exc:
         logger.exception("Transcription job %s failed", job.get("job_id"))
-        try:
-            failed = await client.post(
-                f"{SERVER_URL}/internal/transcription/fail/{job['job_id']}",
-                json={"error": str(exc)},
+        # _process_job already reported the failure to the server; the old
+        # duplicate report here hit an already-failed job and always failed
+        # ("Unable to report transcription job failure" in the logs).
+        if is_oom(exc):
+            _oom_streak += 1
+            wait_s = oom_backoff_seconds(_oom_streak)
+            logger.warning(
+                "oom_backoff",
+                job_id=job.get("job_id"),
+                streak=_oom_streak,
+                wait_s=wait_s,
+                hint="VRAM contention on the shared GPU — backing off before the next claim",
             )
-            failed.raise_for_status()
-        except httpx.HTTPError:
-            logger.exception(
-                "Unable to report transcription job %s failure", job.get("job_id")
-            )
+            await asyncio.sleep(wait_s)
+        else:
+            _oom_streak = 0  # non-OOM failure: normal retry cadence
     return True
 
 
