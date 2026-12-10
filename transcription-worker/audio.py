@@ -75,9 +75,21 @@ def _timestamp(value: str | datetime) -> datetime:
 
 
 def concatenate_segments(
-    audio_segments: list[bytes], timestamps: list[str]
+    audio_segments: list[bytes],
+    timestamps: list[str],
+    voice_starts: list[str | None] | None = None,
 ) -> tuple[np.ndarray, int]:
     """Decode segments and place them at their relative timestamps.
+
+    Each segment is placed by its content start when its voice window is
+    known: with ``voice_starts`` supplied and a non-null entry, the segment
+    occupies ``[voice_start - start_time, ... + dur)`` in the returned
+    waveform's timebase (#223 — the device reports the exact voice start,
+    so the leading non-speech ramp no longer shifts the audio later).
+    Otherwise the segment is END-anchored to its timestamp, occupying
+    ``[ts - start_time - dur, ts - start_time)``: the timestamps are the
+    moments the chunks finished, so back-to-back chunks stay seamless
+    instead of leaving a ``dur``-sized hole. Overlaps write last-wins.
 
     Returns the assembled waveform and the detected sample rate. Segments
     start at 0.0 in the returned waveform's timebase; the server maps the
@@ -88,6 +100,8 @@ def concatenate_segments(
         raise ValueError("audio segments and timestamps are required")
     if len(audio_segments) != len(timestamps):
         raise ValueError("audio segments and timestamps must have equal lengths")
+    if voice_starts is not None and len(voice_starts) != len(timestamps):
+        raise ValueError("voice starts and timestamps must have equal lengths")
     decoded = [decode_audio(segment) for segment in audio_segments]
     sample_rate = decoded[0][1]
     if any(rate != sample_rate for _, rate in decoded):
@@ -96,8 +110,14 @@ def concatenate_segments(
     placements = []
     total_samples = 0
     for index, (samples, _) in enumerate(decoded):
-        sample_offset = (_timestamp(timestamps[index]) - start_time).total_seconds()
-        offset = max(0.0, sample_offset)
+        if voice_starts is not None and voice_starts[index] is not None:
+            content_start = (
+                _timestamp(voice_starts[index]) - start_time
+            ).total_seconds()
+            offset = max(0.0, content_start)
+        else:
+            end_offset = (_timestamp(timestamps[index]) - start_time).total_seconds()
+            offset = max(0.0, end_offset - len(samples) / sample_rate)
         begin = round(offset * sample_rate)
         placements.append((begin, samples))
         total_samples = max(total_samples, begin + len(samples))
