@@ -231,7 +231,7 @@ cd server && LLM_SMOKE=1 .venv/bin/python -m pytest tests/test_llm_smoke*.py -q
 # Regenerate goldens after a prompt/model change (invariants gate the re-pin):
 cd server && LLM_SMOKE=1 LLM_SMOKE_REGEN=1 .venv/bin/python -m pytest tests/test_llm_smoke*.py -q
 cd speaker-id && .venv/bin/python -m pytest tests/ -q    # 19 tests
-cd transcription-worker && python -m pytest -q           # 101 tests
+cd transcription-worker && python -m pytest -q           # 125 tests
 
 # Dashboard (119 tests pass)
 cd dashboard && npx vitest run                            # 119 tests
@@ -485,7 +485,7 @@ A failed build produces `conclusion: failure` for that component's job in `ci.ym
 
 ### Test counts
 
-Total: **~892 tests** across 5 components (435 server incl. 27 LLM-gated smoke skips + 39 speaker-id + 101 transcription-worker + 205 dashboard + 112 firmware-ota).
+Total: **~916 tests** across 5 components (435 server incl. 27 LLM-gated smoke skips + 39 speaker-id + 125 transcription-worker + 205 dashboard + 112 firmware-ota).
 
 ### LLM golden smoke suites (server)
 
@@ -518,7 +518,7 @@ Total: **~892 tests** across 5 components (435 server incl. 27 LLM-gated smoke s
 | Route endpoints | 10+ routes | FastAPI `TestClient` + `dependency_overrides` |
 | Dashboard components | 7 components | `vi.mock` API client, `render` + `screen` queries |
 | API client | 8 methods | `vi.stubGlobal('fetch')` with mock responses |
-| Transcription services | 101 tests | Injected fake NeMo models (lazy imports); deterministic unit tests for word→speaker join, turn assembly, S1-mini guard/fallback, WS guards, JobResult shape |
+| Transcription services | 125 tests | Injected fake NeMo models (lazy imports); deterministic unit tests for word→speaker join, turn assembly, S1-mini guard/fallback, WS guards, JobResult shape, merged-service invariants (#226), OOM breaker, triton SMEM pad-retry |
 | Firmware-OTA | 112 tests | Native Unity tests with full ESP32/FreeRTOS mock layer |
 
 ### Key testing patterns
@@ -605,7 +605,7 @@ Each component has a `build.sh` that runs its full verification pipeline. The to
 | `server/build.sh` | venv bootstrap (uv) → ruff lint → pytest (~435 tests) |
 | `speaker-id/build.sh` | venv bootstrap (uv) → ruff lint → pytest (39 tests) |
 | `dashboard/build.sh` | tsc type check → vite build → vitest (205 tests) → bundle size |
-| `transcription-worker/build.sh` | venv bootstrap (uv) → py_compile → ruff lint → format check → pip-audit → pytest (101 tests) |
+| `transcription-worker/build.sh` | venv bootstrap (uv) → py_compile → ruff lint → format check → pip-audit → pytest (125 tests) |
 
 **Run everything:**
 
