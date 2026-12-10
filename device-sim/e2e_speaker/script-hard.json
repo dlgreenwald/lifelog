@@ -1,0 +1,784 @@
+{
+ "profile": "hard",
+ "runtime_minutes": 15.7,
+ "lines": [
+  {
+   "id": "L001",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L001. Morning, Sam. I've got twenty minutes, so let's move through the board quickly and keep the tangents short.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L002",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L002. Morning. Ready when you are.",
+   "pause_after_s": 2.28
+  },
+  {
+   "id": "L003",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L003. First item, the uploader queue. It's been flaky since Tuesday and I want to understand the failure completely before we change anything else. My working theory is that the retry timer fires while the socket is still half-open, so the server sees two uploads for the same recording and stores both.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L004",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L004. That matches the logs.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L005",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L005. Good, then we agree on the mechanism. Yesterday I watched the dashboard while the queue backed up, and the duplicate count climbed exactly when the connection dropped. If that holds, the fix is simple: no retry until the socket is fully closed and the server has responded.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L006",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L006. I pushed something like that.",
+   "pause_after_s": 2.28
+  },
+  {
+   "id": "L007",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L007. Walk me through exactly what you changed, because the details matter here. I don't want a retry storm again like March, when the client re-sent the same file every two seconds until the disk filled up.",
+   "pause_after_s": 2.43
+  },
+  {
+   "id": "L008",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L008. Exponential backoff, capped at thirty.",
+   "pause_after_s": 2.13
+  },
+  {
+   "id": "L009",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L009. What's the base delay, and is there jitter? Without jitter a fleet of devices retries in lockstep and hammers the server.",
+   "pause_after_s": 2.28
+  },
+  {
+   "id": "L010",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L010. Two seconds, with jitter.",
+   "pause_after_s": 1.98
+  },
+  {
+   "id": "L011",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L011. Plus or minus how much? I want the number for the review notes.",
+   "pause_after_s": 2.13
+  },
+  {
+   "id": "L012",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L012. Twenty percent.",
+   "pause_after_s": 2.13
+  },
+  {
+   "id": "L013",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L013. Fine. And the reconnect path, is it under test? That's the piece that bit us in March, and I refuse to repeat it during a release week.",
+   "pause_after_s": 2.43
+  },
+  {
+   "id": "L014",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L014. Two tests. Happy path and timeout.",
+   "pause_after_s": 2.28
+  },
+  {
+   "id": "L015",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L015. What does the timeout test assert exactly? I've been burned by tests that only check that some exception happened somewhere.",
+   "pause_after_s": 2.28
+  },
+  {
+   "id": "L016",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L016. Five attempts, then the file marks failed.",
+   "pause_after_s": 2.28
+  },
+  {
+   "id": "L017",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L017. And the failed file stays on disk until the next session picks it up? Because deleting on failure is how we lost audio that week.",
+   "pause_after_s": 2.13
+  },
+  {
+   "id": "L018",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L018. It stays. Nothing deletes without an ack.",
+   "pause_after_s": 2.43
+  },
+  {
+   "id": "L019",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L019. That's exactly the behavior I wanted. I'll review the pull request after standup, I promise, not at five o'clock.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L020",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L020. Whenever works.",
+   "pause_after_s": 2.28
+  },
+  {
+   "id": "L021",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L021. Next, the sync backlog on the server. The alert cleared overnight, but alerts lie, so give me the real number this morning.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L022",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L022. Four minutes of lag. Was fifteen.",
+   "pause_after_s": 2.28
+  },
+  {
+   "id": "L023",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L023. That's a big improvement in one day. What did you change? And please tell me it wasn't something clever that will explode under load.",
+   "pause_after_s": 2.43
+  },
+  {
+   "id": "L024",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L024. Batch size. Ten instead of two.",
+   "pause_after_s": 2.43
+  },
+  {
+   "id": "L025",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L025. CPU cost?",
+   "pause_after_s": 0.4
+  },
+  {
+   "id": "L026",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L026. Flat.",
+   "pause_after_s": 0.4
+  },
+  {
+   "id": "L027",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L027. Memory?",
+   "pause_after_s": 0.3
+  },
+  {
+   "id": "L028",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L028. Ten megabytes.",
+   "pause_after_s": 0.4
+  },
+  {
+   "id": "L029",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L029. Latency per batch?",
+   "pause_after_s": 0.4
+  },
+  {
+   "id": "L030",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L030. Down sixty percent.",
+   "pause_after_s": 0.4
+  },
+  {
+   "id": "L031",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L031. Partial failure tested?",
+   "pause_after_s": 0.4
+  },
+  {
+   "id": "L032",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L032. Yes.",
+   "pause_after_s": 0.3
+  },
+  {
+   "id": "L033",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L033. Full failure?",
+   "pause_after_s": 0.4
+  },
+  {
+   "id": "L034",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L034. Not yet.",
+   "pause_after_s": 0.5
+  },
+  {
+   "id": "L035",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L035. Then that's the next thing, and I'll tell you why it matters. If a full batch fails mid-flight, the whole batch retries, and everything in it gets written twice. A slow queue is annoying; double-written data is a correctness bug and a data-loss bug at the same time.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L036",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L036. Agreed.",
+   "pause_after_s": 2.28
+  },
+  {
+   "id": "L037",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L037. So before we push past ten items, I want an idempotency key per item. Keyed on recording id, chunk index, and the capture timestamp, so two uploads of the same chunk from different captures stay distinct. The server then upserts on the key and the write path stays trivial.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L038",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L038. Upsert works.",
+   "pause_after_s": 2.13
+  },
+  {
+   "id": "L039",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L039. Can you write the design note this afternoon? Key format and the retry rule only, half a page, and link it from the ticket so QA can read it.",
+   "pause_after_s": 2.43
+  },
+  {
+   "id": "L040",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L040. This afternoon.",
+   "pause_after_s": 2.28
+  },
+  {
+   "id": "L041",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L041. While we're in this area: the duplicate climb on Tuesday went unalerted for an hour. I want a metric for duplicates per hour and a threshold alert, starting around three and tuned once we see normal traffic.",
+   "pause_after_s": 2.43
+  },
+  {
+   "id": "L042",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L042. I'll add the metric.",
+   "pause_after_s": 2.13
+  },
+  {
+   "id": "L043",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L043. And I'll take the alert wiring, since you built the exporter last time and I built nothing. While you're in the exporter, can you also surface the queue depth per device? I keep wanting that number in the incident review and it's never on the dashboard.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L044",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L044. Queue depth per device. Sure.",
+   "pause_after_s": 2.13
+  },
+  {
+   "id": "L045",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L045. Gauge, not counter, and tag it by device id so we can slice it later. And keep the cardinality sane, we only have a handful of devices anyway.",
+   "pause_after_s": 2.43
+  },
+  {
+   "id": "L046",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L046. Gauge, tagged. Fine.",
+   "pause_after_s": 2.13
+  },
+  {
+   "id": "L047",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L047. One more monitoring thought while we're in this area: the retry storm on Tuesday went unnoticed partly because the uploader logs are too quiet at info level. When a retry happens I want one line with the file, the attempt number, and the delay. Nothing more, nothing less.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L048",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L048. One line per retry. Easy.",
+   "pause_after_s": 2.13
+  },
+  {
+   "id": "L049",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L049. And when the cap is hit, a warning with the file name, because that's the moment a human should look. Silence is fine between those two points; I don't want a log line every second telling me the socket is half-open.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L050",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L050. Cap hit gets a warning.",
+   "pause_after_s": 2.13
+  },
+  {
+   "id": "L051",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L051. Same philosophy for the device side, by the way. The energy telemetry is already there, so the upload log just needs to correlate with it by timestamp.",
+   "pause_after_s": 2.43
+  },
+  {
+   "id": "L052",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L052. Timestamps already line up.",
+   "pause_after_s": 2.13
+  },
+  {
+   "id": "L053",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L053. Good, then this is mostly writing discipline, not new code. Let's also decide the release branch cut: Wednesday night, after the QA build passes, and anything not merged by then waits for next cycle.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L054",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L054. Wednesday night. Fine.",
+   "pause_after_s": 2.28
+  },
+  {
+   "id": "L055",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L055. And no exceptions, because last cycle we let one 'small' fix in at the last minute and it was the thing that broke the smoke test.",
+   "pause_after_s": 2.28
+  },
+  {
+   "id": "L056",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L056. No exceptions.",
+   "pause_after_s": 2.13
+  },
+  {
+   "id": "L057",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L057. Then the backlog topic is closed unless something's missing from your side. Speak now, because after this we're into Thursday territory and priorities harden.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L058",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L058. Nothing missing.",
+   "pause_after_s": 2.28
+  },
+  {
+   "id": "L059",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L059. One open question: did the nightly index job finish? I never checked after dinner.",
+   "pause_after_s": 40.0
+  },
+  {
+   "id": "L060",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L060. It did. Around two.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L061",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L061. Sorry, that was me checking the dashboard. Size looks right, no failed shards, so the corpus rebuild is done. Which matters because search relevance is blocked on it, and I want that ticket moving before the release.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L062",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L062. Got it.",
+   "pause_after_s": 2.43
+  },
+  {
+   "id": "L063",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L063. Meanwhile, QA needs a build by Thursday, and that is non-negotiable. Friday is the release, and they need a full day to run their pass properly instead of a rushed hour with one eye on lunch.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L064",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L064. Thursday understood.",
+   "pause_after_s": 2.28
+  },
+  {
+   "id": "L065",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L065. So the uploader fix lands today, ideally before lunch. Can the full-failure test be ready by then? Ninety minutes, maybe two hours, I'll take whatever is honest.",
+   "pause_after_s": 2.43
+  },
+  {
+   "id": "L066",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L066. Ninety minutes.",
+   "pause_after_s": 2.28
+  },
+  {
+   "id": "L067",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L067. Then that's the plan. I'll review your pull request while you write the test, and I'll fix the smoke test script's stale staging URL at the same time, because that bit us in the last dry run.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L068",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L068. One line plus config.",
+   "pause_after_s": 2.28
+  },
+  {
+   "id": "L069",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L069. Right, and you've already staged the config diff for review this morning, which I appreciate more than you know. Now, the release checklist, top to bottom, so we both know Friday's order.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L070",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L070. Migration first.",
+   "pause_after_s": 2.43
+  },
+  {
+   "id": "L071",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L071. And after the migration? Walk me through it, because this is exactly the moment we forget something and discover it on Friday night.",
+   "pause_after_s": 2.43
+  },
+  {
+   "id": "L072",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L072. Config diff.",
+   "pause_after_s": 0.4
+  },
+  {
+   "id": "L073",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L073. Staged?",
+   "pause_after_s": 0.3
+  },
+  {
+   "id": "L074",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L074. This morning.",
+   "pause_after_s": 0.4
+  },
+  {
+   "id": "L075",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L075. Feature flag?",
+   "pause_after_s": 0.3
+  },
+  {
+   "id": "L076",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L076. After migration.",
+   "pause_after_s": 0.4
+  },
+  {
+   "id": "L077",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L077. Smoke test?",
+   "pause_after_s": 0.3
+  },
+  {
+   "id": "L078",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L078. After the flag.",
+   "pause_after_s": 0.4
+  },
+  {
+   "id": "L079",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L079. Then canary uploads, then rollback notes, which I write every single time now.",
+   "pause_after_s": 0.5
+  },
+  {
+   "id": "L080",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L080. Last release I skipped those and paid for it dearly.",
+   "pause_after_s": 45.0
+  },
+  {
+   "id": "L081",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L081. You always skip them.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L082",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L082. Which is why they're on the checklist now, laminated in spirit. Anyway, let's shift gears for a minute. What's your plan for the weekend? I heard you mention a trail last week, and if the weather holds I'd genuinely like to come.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L083",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L083. Hiking. Past the ridge.",
+   "pause_after_s": 2.28
+  },
+  {
+   "id": "L084",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L084. The one with the fire tower? What time are you starting? I'd rather avoid the afternoon heat, and I still need to buy snacks, so a firm number helps me plan.",
+   "pause_after_s": 2.43
+  },
+  {
+   "id": "L085",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L085. Seven a.m. Back by eleven.",
+   "pause_after_s": 2.28
+  },
+  {
+   "id": "L086",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L086. Seven it is. Water and snacks on me. Do I need a jacket, or is a light layer enough? I remember you saying the tower gets windy, but I don't want to carry a coat for nothing.",
+   "pause_after_s": 2.43
+  },
+  {
+   "id": "L087",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L087. Light layer only.",
+   "pause_after_s": 2.28
+  },
+  {
+   "id": "L088",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L088. Perfect. And how did your sister's move go, by the way? You were dreading those stairs all week, and I've been curious whether it was as bad as you feared.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L089",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L089. Smooth. One crushed box.",
+   "pause_after_s": 2.28
+  },
+  {
+   "id": "L090",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L090. Every move has one sacrificial box, that's just physics. What was in it?",
+   "pause_after_s": 2.28
+  },
+  {
+   "id": "L091",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L091. Towels, luckily.",
+   "pause_after_s": 2.28
+  },
+  {
+   "id": "L092",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L092. Lucky indeed. Did the lamp shade turn up? Last time it took a month, and it was behind the fridge, which I still think about.",
+   "pause_after_s": 2.43
+  },
+  {
+   "id": "L093",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L093. Still missing.",
+   "pause_after_s": 2.28
+  },
+  {
+   "id": "L094",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L094. It'll surface. Where did they end up, the blue house on Cartwright? Two bedrooms and that big kitchen she kept talking about.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L095",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L095. That's the one.",
+   "pause_after_s": 2.28
+  },
+  {
+   "id": "L096",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L096. Good for her. Two bedrooms means your visits get a real guest room, which I fully intend to use whenever the hiking weather is good. When's the housewarming?",
+   "pause_after_s": 2.43
+  },
+  {
+   "id": "L097",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L097. Two weeks. Boxes first.",
+   "pause_after_s": 2.28
+  },
+  {
+   "id": "L098",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L098. Send me the date and I'll be there with something better than a lamp shade, which is a low bar now that hers has vanished. Okay, back to work for the last stretch: search relevance, since the rebuild finished overnight and that ticket has been parked for a month.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L099",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L099. Ready when you are.",
+   "pause_after_s": 2.43
+  },
+  {
+   "id": "L100",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L100. First step is re-running the relevance benchmark against the fresh index, same harness from last quarter, new corpus. It runs unattended for about an hour and drops the results in the shared doc. Can you kick it off after the failure test?",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L101",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L101. On my way out.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L102",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L102. Great. Then let's sync tomorrow at nine, before the QA build goes out. I'll send the invite, put the checklist in the doc, and take one more look at the config diff comments.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L103",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L103. Nine works.",
+   "pause_after_s": 2.43
+  },
+  {
+   "id": "L104",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L104. And Saturday, seven at the trailhead, snacks in hand, complaining about the hour but glad I came. I'll set two alarms so there's no excuse.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L105",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L105. Two alarms. Noted.",
+   "pause_after_s": 2.28
+  },
+  {
+   "id": "L106",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L106. Alright, that's everything I have, and I think we're actually in decent shape for Thursday. Thanks for keeping me honest on the small things this week.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L107",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L107. Anytime.",
+   "pause_after_s": 2.43
+  },
+  {
+   "id": "L108",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L108. Good meeting. Talk tomorrow \u2014 and wish me luck with the reviewer comments on your pull request, because I plan to agree with all of them in writing.",
+   "pause_after_s": 2.28
+  },
+  {
+   "id": "L109",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L109. You'll agree. They're good comments.",
+   "pause_after_s": 2.13
+  },
+  {
+   "id": "L110",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L110. I know they are, that's why I'm reviewing instead of rewriting. Alright, nine o'clock tomorrow, and seven on Saturday at the trailhead. Two clocks, both clear.",
+   "pause_after_s": 2.28
+  },
+  {
+   "id": "L111",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L111. Clear. Good meeting.",
+   "pause_after_s": 2.28
+  }
+ ],
+ "length_scale": 1.2
+}
