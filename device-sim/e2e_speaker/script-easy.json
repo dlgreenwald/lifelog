@@ -1,458 +1,1064 @@
 {
  "profile": "easy",
- "runtime_minutes": 15.5,
- "voices": {
-  "A": "/usr/share/piper-voices/en/en_US/joe/medium/en_US-joe-medium.onnx",
-  "B": "/usr/share/piper-voices/en/en_US/amy/medium/en_US-amy-medium.onnx"
- },
+ "runtime_minutes": 16.0,
  "lines": [
   {
-   "id": "L01",
+   "id": "L001",
    "speaker": "A",
    "volume": 1.0,
-   "text": "Marker L01. Morning, Sam \u2014 ready to run through the sprint board before standup?",
-   "pause_after_s": 15.5
+   "text": "Marker L001. Morning, Sam. Ready to run the sprint board before standup?",
+   "pause_after_s": 2.18
   },
   {
-   "id": "L02",
+   "id": "L002",
    "speaker": "B",
    "volume": 1.0,
-   "text": "Marker L02. Morning! Yeah, just let me grab my coffee. I think we're mostly unblocked this week.",
-   "pause_after_s": 17.5
+   "text": "Marker L002. Morning! Just let me grab my coffee. I think we're mostly unblocked.",
+   "pause_after_s": 2.5
   },
   {
-   "id": "L03",
+   "id": "L003",
    "speaker": "A",
    "volume": 1.0,
-   "text": "Marker L03. Good. I want to start with the uploader queue, since that's been flaky since Tuesday and I still don't fully trust the fix.",
-   "pause_after_s": 11.5
+   "text": "Marker L003. Good, because the uploader queue is first on my list and I want your read on it.",
+   "pause_after_s": 2.5
   },
   {
-   "id": "L04",
+   "id": "L004",
    "speaker": "B",
    "volume": 1.0,
-   "text": "Marker L04. Agreed. The retries were firing before the socket was even closed, right?",
-   "pause_after_s": 1.5
+   "text": "Marker L004. Fair. It's been the noisiest thing in the logs all week.",
+   "pause_after_s": 1.81
   },
   {
-   "id": "L05",
+   "id": "L005",
    "speaker": "A",
    "volume": 1.0,
-   "text": "Marker L05. Exactly, and that's why we saw those duplicate uploads in the dashboard on Tuesday morning.",
-   "pause_after_s": 18.5
+   "text": "Marker L005. Alright, screen share is up. Jump in anywhere you want.",
+   "pause_after_s": 2.5
   },
   {
-   "id": "L06",
+   "id": "L006",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L006. First item, the uploader queue. Flaky since Tuesday.",
+   "pause_after_s": 2.0
+  },
+  {
+   "id": "L007",
    "speaker": "B",
    "volume": 1.0,
-   "text": "Marker L06. I pushed a fix last night \u2014 exponential backoff, capped at thirty seconds.",
-   "pause_after_s": 1.5
+   "text": "Marker L007. The retries firing early, you mean? I saw that in the morning logs.",
+   "pause_after_s": 1.63
   },
   {
-   "id": "L07",
+   "id": "L008",
    "speaker": "A",
    "volume": 1.0,
-   "text": "Marker L07. Nice. Did you add a regression test for the reconnect path?",
-   "pause_after_s": 1.0
+   "text": "Marker L008. Exactly. The retry timer starts before the socket is fully closed.",
+   "pause_after_s": 2.36
   },
   {
-   "id": "L08",
+   "id": "L009",
    "speaker": "B",
    "volume": 1.0,
-   "text": "Marker L08. Two of them. One for the happy path and one for the timeout case.",
-   "pause_after_s": 1.0
-  },
-  {
-   "id": "L09",
-   "speaker": "A",
-   "volume": 1.0,
-   "text": "Marker L09. Perfect. I'll review it after standup, I promise.",
-   "pause_after_s": 13.5
-  },
-  {
-   "id": "L10",
-   "speaker": "B",
-   "volume": 1.0,
-   "text": "Marker L10. While you're in there, the logs still mention the old field name in two places.",
-   "pause_after_s": 16.5
-  },
-  {
-   "id": "L11",
-   "speaker": "A",
-   "volume": 1.0,
-   "text": "Marker L11. Those are just warnings, but fine, I'll clean them up while I'm in that file anyway.",
-   "pause_after_s": 12.5
-  },
-  {
-   "id": "L12",
-   "speaker": "B",
-   "volume": 1.0,
-   "text": "Marker L12. Thanks. It's confusing when the error text doesn't match the schema.",
-   "pause_after_s": 18.5
-  },
-  {
-   "id": "L13",
-   "speaker": "A",
-   "volume": 1.0,
-   "text": "Marker L13. Next up: the sync backlog on the server. How's it looking this morning?",
-   "pause_after_s": 14.5
-  },
-  {
-   "id": "L14",
-   "speaker": "B",
-   "volume": 1.0,
-   "text": "Marker L14. Down to about four minutes of lag. It was fifteen yesterday.",
-   "pause_after_s": 1.0
-  },
-  {
-   "id": "L15",
-   "speaker": "A",
-   "volume": 1.0,
-   "text": "Marker L15. What changed?",
+   "text": "Marker L009. So the server sees two uploads for the same recording.",
    "pause_after_s": 0.8
   },
   {
-   "id": "L16",
+   "id": "L010",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L010. Right, and that's why the dashboard showed duplicates Tuesday morning.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L011",
    "speaker": "B",
    "volume": 1.0,
-   "text": "Marker L16. The batch size bump. We're sending ten items per request now instead of two.",
+   "text": "Marker L011. I pushed a fix last night. Exponential backoff, capped at thirty seconds.",
+   "pause_after_s": 2.18
+  },
+  {
+   "id": "L012",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L012. Nice. What's the base delay?",
    "pause_after_s": 0.7
   },
   {
-   "id": "L17",
-   "speaker": "A",
-   "volume": 1.0,
-   "text": "Marker L17. And the CPU?",
-   "pause_after_s": 0.6
-  },
-  {
-   "id": "L18",
+   "id": "L013",
    "speaker": "B",
    "volume": 1.0,
-   "text": "Marker L18. Barely moved. It's I/O bound, so the bigger batches are basically free.",
+   "text": "Marker L013. Two seconds, doubling each retry.",
    "pause_after_s": 0.6
   },
   {
-   "id": "L19",
+   "id": "L014",
    "speaker": "A",
    "volume": 1.0,
-   "text": "Marker L19. Can we push it further, like fifty per batch?",
+   "text": "Marker L014. And jitter? Without jitter a herd of devices retries in lockstep.",
+   "pause_after_s": 2.0
+  },
+  {
+   "id": "L015",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L015. There's jitter. Plus or minus twenty percent.",
    "pause_after_s": 0.7
   },
   {
-   "id": "L20",
-   "speaker": "B",
-   "volume": 1.0,
-   "text": "Marker L20. Maybe, but let's not until we've tested the failure modes.",
-   "pause_after_s": 0.6
-  },
-  {
-   "id": "L21",
+   "id": "L016",
    "speaker": "A",
    "volume": 1.0,
-   "text": "Marker L21. Fair. What breaks when a batch fails mid-flight?",
+   "text": "Marker L016. Good. Did you cover the reconnect path with a test?",
+   "pause_after_s": 1.81
+  },
+  {
+   "id": "L017",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L017. Two tests. One for the happy path, one for the timeout.",
+   "pause_after_s": 1.63
+  },
+  {
+   "id": "L018",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L018. What does the timeout test actually assert?",
+   "pause_after_s": 2.18
+  },
+  {
+   "id": "L019",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L019. That the client gives up after five attempts and marks the file failed.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L020",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L020. And the file stays on disk until the next session picks it up?",
+   "pause_after_s": 2.0
+  },
+  {
+   "id": "L021",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L021. It stays. Nothing gets deleted until the server acks it.",
+   "pause_after_s": 1.81
+  },
+  {
+   "id": "L022",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L022. That's the behavior we wanted. I'll review it after standup.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L023",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L023. While you're in there, the logs still print the old field name twice.",
+   "pause_after_s": 2.18
+  },
+  {
+   "id": "L024",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L024. Just warnings, but I'll clean them up while I'm in that file.",
+   "pause_after_s": 1.63
+  },
+  {
+   "id": "L025",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L025. Thanks. The error text should match the schema or nobody trusts it.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L026",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L026. Agreed. What's on the board besides the uploader?",
+   "pause_after_s": 2.36
+  },
+  {
+   "id": "L027",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L027. The sync backlog ticket, the search relevance one, and my tech-debt item.",
+   "pause_after_s": 2.0
+  },
+  {
+   "id": "L028",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L028. Sync backlog first. How's the lag this morning?",
+   "pause_after_s": 1.81
+  },
+  {
+   "id": "L029",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L029. Four minutes, down from fifteen yesterday.",
    "pause_after_s": 0.8
   },
   {
-   "id": "L22",
+   "id": "L030",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L030. That's a big jump. What changed?",
+   "pause_after_s": 1.63
+  },
+  {
+   "id": "L031",
    "speaker": "B",
    "volume": 1.0,
-   "text": "Marker L22. Right now the whole batch retries, which could double-write everything.",
+   "text": "Marker L031. Batch size bump.",
+   "pause_after_s": 0.4
+  },
+  {
+   "id": "L032",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L032. From what to what?",
+   "pause_after_s": 0.4
+  },
+  {
+   "id": "L033",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L033. Ten per request, was two.",
+   "pause_after_s": 0.4
+  },
+  {
+   "id": "L034",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L034. CPU cost?",
+   "pause_after_s": 0.3
+  },
+  {
+   "id": "L035",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L035. Flat. It's I/O bound.",
+   "pause_after_s": 0.4
+  },
+  {
+   "id": "L036",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L036. Memory?",
+   "pause_after_s": 0.3
+  },
+  {
+   "id": "L037",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L037. Peak up ten megabytes. Fine.",
+   "pause_after_s": 0.4
+  },
+  {
+   "id": "L038",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L038. Failure modes tested?",
+   "pause_after_s": 0.4
+  },
+  {
+   "id": "L039",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L039. Partial batch only. Full-failure path is next.",
+   "pause_after_s": 0.5
+  },
+  {
+   "id": "L040",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L040. Do the full-failure path before we ship it.",
+   "pause_after_s": 0.6
+  },
+  {
+   "id": "L041",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L041. Because if a full batch fails mid-flight, the whole batch retries.",
+   "pause_after_s": 2.18
+  },
+  {
+   "id": "L042",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L042. Which could double-write everything in it.",
+   "pause_after_s": 1.63
+  },
+  {
+   "id": "L043",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L043. Exactly. So before we go past ten, I want an idempotency key per item.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L044",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L044. Keyed on what? Recording id plus chunk index?",
+   "pause_after_s": 1.81
+  },
+  {
+   "id": "L045",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L045. That's my instinct. Recording id, chunk index, and the capture timestamp.",
+   "pause_after_s": 2.36
+  },
+  {
+   "id": "L046",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L046. The timestamp adds safety. Two uploads of the same chunk from different captures stay distinct.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L047",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L047. Right, and the server just upserts on the key.",
+   "pause_after_s": 1.81
+  },
+  {
+   "id": "L048",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L048. Upsert keeps the write path simple. I can write the design note this afternoon.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L049",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L049. Just key format and the retry rule, nothing fancy.",
+   "pause_after_s": 2.0
+  },
+  {
+   "id": "L050",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L050. Half a page. I'll link it from the ticket.",
+   "pause_after_s": 1.81
+  },
+  {
+   "id": "L051",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L051. One more thing on the queue: the retry storm on Tuesday, did we alert on it?",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L052",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L052. No. The duplicate count climbed for an hour before anyone noticed.",
+   "pause_after_s": 2.18
+  },
+  {
+   "id": "L053",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L053. Add a metric for duplicates per hour and a threshold alert.",
+   "pause_after_s": 2.0
+  },
+  {
+   "id": "L054",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L054. Threshold at, say, three an hour?",
+   "pause_after_s": 0.8
+  },
+  {
+   "id": "L055",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L055. Start there and tune it once we see normal traffic.",
+   "pause_after_s": 2.18
+  },
+  {
+   "id": "L056",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L056. I'll add the metric exporter too, so the query stays cheap.",
+   "pause_after_s": 2.36
+  },
+  {
+   "id": "L057",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L057. Good. I'll take the alert wiring, since you built the exporter last time.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L058",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L058. Deal. That splits the ticket nicely.",
+   "pause_after_s": 1.81
+  },
+  {
+   "id": "L059",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L059. One more queue question while we're here: when the backoff caps at thirty seconds, how long can a file sit in the queue before we call it stuck?",
+   "pause_after_s": 2.36
+  },
+  {
+   "id": "L060",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L060. Five retries at two, four, eight, sixteen, thirty is about sixty seconds, then the next session retries the whole set.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L061",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L061. So worst case a file waits a minute before its first retry and up to five minutes across sessions. That's acceptable if the metrics are visible.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L062",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L062. The duplicate-per-hour metric will show it. I can add queue age too, oldest file in the queue.",
+   "pause_after_s": 2.18
+  },
+  {
+   "id": "L063",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L063. Queue age is the one I'd alert on. If the oldest file passes five minutes, something is wedged.",
+   "pause_after_s": 2.36
+  },
+  {
+   "id": "L064",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L064. Then I'll set the warning at three minutes and the page at ten.",
+   "pause_after_s": 2.0
+  },
+  {
+   "id": "L065",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L065. Sounds right. And the uploader test fixtures, are they recorded audio or synthetic tones?",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L066",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L066. Recorded audio from the sample device, about ten seconds per fixture.",
+   "pause_after_s": 2.0
+  },
+  {
+   "id": "L067",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L067. Keep it that way. Synthetic tones passed every test and still broke in production.",
+   "pause_after_s": 2.18
+  },
+  {
+   "id": "L068",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L068. Because the tones had no silence padding, so the VAD never triggered. I remember.",
+   "pause_after_s": 2.36
+  },
+  {
+   "id": "L069",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L069. Exactly that. Worst debugging week of the year.",
+   "pause_after_s": 1.81
+  },
+  {
+   "id": "L070",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L070. Mine was the timezone bug in the session splitter. Two days on a fifteen-minute offset.",
+   "pause_after_s": 2.18
+  },
+  {
+   "id": "L071",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L071. Don't remind me. I signed off that review.",
+   "pause_after_s": 1.81
+  },
+  {
+   "id": "L072",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L072. You did. I've let it go, mostly.",
+   "pause_after_s": 1.63
+  },
+  {
+   "id": "L073",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L073. Okay, enough war stories. The corpus rebuild, is it blocking anything this week?",
+   "pause_after_s": 2.18
+  },
+  {
+   "id": "L074",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L074. Not this week. Next week the relevance work needs it finished.",
+   "pause_after_s": 1.81
+  },
+  {
+   "id": "L075",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L075. Then the backlog is covered. Anything we're missing?",
+   "pause_after_s": 2.18
+  },
+  {
+   "id": "L076",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L076. Nothing on my side. QA was the last open thread.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L077",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L077. Let me check the rebuild status while we're here.",
    "pause_after_s": 40.0
   },
   {
-   "id": "L23",
+   "id": "L078",
    "speaker": "A",
    "volume": 1.0,
-   "text": "Marker L23. Sorry, got pulled into a message there. Yeah, we'd need an idempotency key per item before we go any bigger.",
-   "pause_after_s": 17.5
+   "text": "Marker L078. Okay, the rebuild finished around two in the morning. Index size looks right.",
+   "pause_after_s": 2.36
   },
   {
-   "id": "L24",
+   "id": "L079",
    "speaker": "B",
    "volume": 1.0,
-   "text": "Marker L24. I'll write up a small design note this afternoon, key format and the retry rule.",
-   "pause_after_s": 10.5
+   "text": "Marker L079. Good. I'll spot-check a few queries after this.",
+   "pause_after_s": 2.0
   },
   {
-   "id": "L25",
+   "id": "L080",
    "speaker": "A",
    "volume": 1.0,
-   "text": "Marker L25. Also, don't forget we promised QA a build by Thursday.",
-   "pause_after_s": 15.5
+   "text": "Marker L080. Meanwhile, QA needs a build by Thursday. That's non-negotiable.",
+   "pause_after_s": 2.18
   },
   {
-   "id": "L26",
+   "id": "L081",
    "speaker": "B",
    "volume": 1.0,
-   "text": "Marker L26. Thursday! I thought it was Friday.",
-   "pause_after_s": 1.0
+   "text": "Marker L081. Thursday? I thought Friday was the release.",
+   "pause_after_s": 1.63
   },
   {
-   "id": "L27",
+   "id": "L082",
    "speaker": "A",
    "volume": 1.0,
-   "text": "Marker L27. No, Friday is the release. QA needs a full day to actually run their pass.",
-   "pause_after_s": 1.5
+   "text": "Marker L082. Friday is the release. QA needs a full day to run their pass.",
+   "pause_after_s": 2.0
   },
   {
-   "id": "L28",
+   "id": "L083",
    "speaker": "B",
    "volume": 1.0,
-   "text": "Marker L28. Okay, that's tight but doable if the uploader fix lands today.",
-   "pause_after_s": 1.5
+   "text": "Marker L083. Right. So the uploader fix lands today at the latest.",
+   "pause_after_s": 1.81
   },
   {
-   "id": "L29",
+   "id": "L084",
    "speaker": "A",
    "volume": 1.0,
-   "text": "Marker L29. Then let's make that the priority. Anything else on the board?",
-   "pause_after_s": 18.5
+   "text": "Marker L084. Today, ideally before lunch. Can you get the full-failure test in by then?",
+   "pause_after_s": 2.18
   },
   {
-   "id": "L30",
+   "id": "L085",
    "speaker": "B",
    "volume": 1.0,
-   "text": "Marker L30. Just the search-relevance ticket, but that can slip to next week.",
-   "pause_after_s": 13.5
+   "text": "Marker L085. If I start right after this, yes. An hour, maybe ninety minutes.",
+   "pause_after_s": 2.36
   },
   {
-   "id": "L31",
+   "id": "L086",
    "speaker": "A",
    "volume": 1.0,
-   "text": "Marker L31. Agreed, it's blocked on the corpus rebuild anyway.",
-   "pause_after_s": 16.0
+   "text": "Marker L086. Then that's the plan. I'll review your pull request while you write the test.",
+   "pause_after_s": 2.5
   },
   {
-   "id": "L32",
+   "id": "L087",
    "speaker": "B",
    "volume": 1.0,
-   "text": "Marker L32. Which reminds me, did the nightly index job finish?",
+   "text": "Marker L087. Ping me when you start, I'll answer questions inline.",
+   "pause_after_s": 1.81
+  },
+  {
+   "id": "L088",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L088. Will do. Is the smoke test script still current?",
+   "pause_after_s": 2.36
+  },
+  {
+   "id": "L089",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L089. Mostly. It still hits the old staging URL in one spot.",
+   "pause_after_s": 2.0
+  },
+  {
+   "id": "L090",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L090. Fix that today too, it burned us in the last dry run.",
+   "pause_after_s": 1.81
+  },
+  {
+   "id": "L091",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L091. On it. It's a one-line change plus the config.",
+   "pause_after_s": 1.63
+  },
+  {
+   "id": "L092",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L092. Perfect. Now the checklist for Friday itself.",
+   "pause_after_s": 2.5
+  },
+  {
+   "id": "L093",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L093. Database migration first.",
+   "pause_after_s": 0.4
+  },
+  {
+   "id": "L094",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L094. Down script ready?",
+   "pause_after_s": 0.3
+  },
+  {
+   "id": "L095",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L095. Written and tested on staging.",
+   "pause_after_s": 0.4
+  },
+  {
+   "id": "L096",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L096. Config diff next?",
+   "pause_after_s": 0.3
+  },
+  {
+   "id": "L097",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L097. Staged for review this morning.",
+   "pause_after_s": 0.4
+  },
+  {
+   "id": "L098",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L098. Feature flag?",
+   "pause_after_s": 0.3
+  },
+  {
+   "id": "L099",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L099. Flip after the migration.",
+   "pause_after_s": 0.4
+  },
+  {
+   "id": "L100",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L100. Smoke test after the flag.",
+   "pause_after_s": 0.3
+  },
+  {
+   "id": "L101",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L101. Then the canary uploads.",
+   "pause_after_s": 0.4
+  },
+  {
+   "id": "L102",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L102. And rollback notes, which I write every time now.",
+   "pause_after_s": 0.5
+  },
+  {
+   "id": "L103",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L103. Last release I skipped those and paid for it.",
    "pause_after_s": 45.0
   },
   {
-   "id": "L33",
+   "id": "L104",
    "speaker": "A",
    "volume": 1.0,
-   "text": "Marker L33. Sorry, went to check the dashboard. It did, around two in the morning. Index size is back down to what we expected.",
-   "pause_after_s": 12.0
+   "text": "Marker L104. Sorry, I went to refill my coffee. Anyway. What's the plan for the weekend?",
+   "pause_after_s": 2.5
   },
   {
-   "id": "L34",
+   "id": "L105",
    "speaker": "B",
    "volume": 1.0,
-   "text": "Marker L34. Good. I'll spot-check a few queries after this.",
-   "pause_after_s": 17.0
+   "text": "Marker L105. Hiking, if the weather holds. The trail up past the ridge.",
+   "pause_after_s": 2.18
   },
   {
-   "id": "L35",
+   "id": "L106",
    "speaker": "A",
    "volume": 1.0,
-   "text": "Marker L35. On to something nicer \u2014 what's the plan for the weekend?",
-   "pause_after_s": 11.0
+   "text": "Marker L106. The one with the fire tower at the top?",
+   "pause_after_s": 1.63
   },
   {
-   "id": "L36",
+   "id": "L107",
    "speaker": "B",
    "volume": 1.0,
-   "text": "Marker L36. Hiking, if the weather holds. There's a trail up past the ridge I've been wanting to try for ages.",
-   "pause_after_s": 1.5
+   "text": "Marker L107. That's the one. Four hours round trip, they say.",
+   "pause_after_s": 1.81
   },
   {
-   "id": "L37",
+   "id": "L108",
    "speaker": "A",
    "volume": 1.0,
-   "text": "Marker L37. The one with the fire tower at the top?",
-   "pause_after_s": 1.0
+   "text": "Marker L108. I'm tempted. What time would you start?",
+   "pause_after_s": 1.81
   },
   {
-   "id": "L38",
+   "id": "L109",
    "speaker": "B",
    "volume": 1.0,
-   "text": "Marker L38. That's the one. Supposed to take about four hours round trip.",
-   "pause_after_s": 1.0
+   "text": "Marker L109. Seven, to be back before the afternoon heat.",
+   "pause_after_s": 1.63
   },
   {
-   "id": "L39",
+   "id": "L110",
    "speaker": "A",
    "volume": 1.0,
-   "text": "Marker L39. I'm in. What time are you thinking of starting?",
-   "pause_after_s": 1.0
+   "text": "Marker L110. Seven works for me. Should I bring anything?",
+   "pause_after_s": 1.63
   },
   {
-   "id": "L40",
+   "id": "L111",
    "speaker": "B",
    "volume": 1.0,
-   "text": "Marker L40. Seven, so we're back before the afternoon heat.",
-   "pause_after_s": 1.0
+   "text": "Marker L111. Just snacks. And a light layer, it's windy near the tower.",
+   "pause_after_s": 2.0
   },
   {
-   "id": "L41",
+   "id": "L112",
    "speaker": "A",
    "volume": 1.0,
-   "text": "Marker L41. Seven it is. Should I bring anything besides water?",
-   "pause_after_s": 1.0
+   "text": "Marker L112. Layer and snacks, noted. Are dogs allowed on that trail?",
+   "pause_after_s": 2.18
   },
   {
-   "id": "L42",
+   "id": "L113",
    "speaker": "B",
    "volume": 1.0,
-   "text": "Marker L42. Just snacks. And maybe a light layer, it gets windy near the tower.",
-   "pause_after_s": 18.0
+   "text": "Marker L113. On leash only. Which rules mine out, she's a runner.",
+   "pause_after_s": 2.18
   },
   {
-   "id": "L43",
+   "id": "L114",
    "speaker": "A",
    "volume": 1.0,
-   "text": "Marker L43. Will do. Oh \u2014 how did your sister's moving day go, by the way?",
-   "pause_after_s": 14.0
-  },
-  {
-   "id": "L44",
-   "speaker": "B",
-   "volume": 1.0,
-   "text": "Marker L44. Surprisingly smooth. Only one box got crushed and it was full of towels.",
-   "pause_after_s": 1.0
-  },
-  {
-   "id": "L45",
-   "speaker": "A",
-   "volume": 1.0,
-   "text": "Marker L45. Classic. Every move has one sacrificial box.",
-   "pause_after_s": 1.0
-  },
-  {
-   "id": "L46",
-   "speaker": "B",
-   "volume": 1.0,
-   "text": "Marker L46. Right? She still can't find the lamp shade though.",
-   "pause_after_s": 15.0
-  },
-  {
-   "id": "L47",
-   "speaker": "A",
-   "volume": 1.0,
-   "text": "Marker L47. It'll turn up in a month, somewhere ridiculous.",
-   "pause_after_s": 13.0
-  },
-  {
-   "id": "L48",
-   "speaker": "B",
-   "volume": 1.0,
-   "text": "Marker L48. Probably behind the fridge.",
-   "pause_after_s": 17.0
-  },
-  {
-   "id": "L49",
-   "speaker": "A",
-   "volume": 1.0,
-   "text": "Marker L49. Anyway, back to work for a second \u2014 I want to sanity-check the release checklist together before Thursday, since last time we forgot the rollback notes and paid for it.",
-   "pause_after_s": 12.0
-  },
-  {
-   "id": "L50",
-   "speaker": "B",
-   "volume": 1.0,
-   "text": "Marker L50. Sure. Database migration, config diff, and the smoke test script.",
-   "pause_after_s": 1.0
-  },
-  {
-   "id": "L51",
-   "speaker": "A",
-   "volume": 1.0,
-   "text": "Marker L51. So, seven for the trail?",
+   "text": "Marker L114. Ha, fair. So she stays home?",
    "pause_after_s": 0.8
   },
   {
-   "id": "L52",
+   "id": "L115",
    "speaker": "B",
    "volume": 1.0,
-   "text": "Marker L52. Seven a.m., yes.",
+   "text": "Marker L115. Home with a big bone. She'll survive.",
+   "pause_after_s": 1.81
+  },
+  {
+   "id": "L116",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L116. Oh, how did your sister's move go, by the way?",
+   "pause_after_s": 2.0
+  },
+  {
+   "id": "L117",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L117. Surprisingly smooth. One crushed box, and it was towels.",
+   "pause_after_s": 1.81
+  },
+  {
+   "id": "L118",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L118. Every move has a sacrificial box. What got lost besides the box?",
+   "pause_after_s": 2.18
+  },
+  {
+   "id": "L119",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L119. The lamp shade. Still missing.",
    "pause_after_s": 0.8
   },
   {
-   "id": "L53",
+   "id": "L120",
    "speaker": "A",
    "volume": 1.0,
-   "text": "Marker L53. And snacks covered?",
+   "text": "Marker L120. It'll turn up in a month, somewhere ridiculous.",
+   "pause_after_s": 1.63
+  },
+  {
+   "id": "L121",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L121. Last time it was behind the fridge.",
+   "pause_after_s": 1.63
+  },
+  {
+   "id": "L122",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L122. Behind the fridge is the classic spot. Where are they moving to again?",
+   "pause_after_s": 2.36
+  },
+  {
+   "id": "L123",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L123. The blue house on Cartwright. Two bedrooms, big kitchen.",
+   "pause_after_s": 2.0
+  },
+  {
+   "id": "L124",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L124. Nice. Big kitchen is the whole game.",
+   "pause_after_s": 1.63
+  },
+  {
+   "id": "L125",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L125. She's already planned the shelves.",
+   "pause_after_s": 0.8
+  },
+  {
+   "id": "L126",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L126. Of course she has. Any housewarming planned yet?",
+   "pause_after_s": 1.63
+  },
+  {
+   "id": "L127",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L127. In two weeks, once the boxes are down. You're invited.",
+   "pause_after_s": 1.81
+  },
+  {
+   "id": "L128",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L128. I'll bring something. One last work thing?",
+   "pause_after_s": 2.18
+  },
+  {
+   "id": "L129",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L129. Sure. What's left?",
+   "pause_after_s": 0.8
+  },
+  {
+   "id": "L130",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L130. Search relevance. It was blocked on the corpus rebuild, which is done.",
+   "pause_after_s": 2.18
+  },
+  {
+   "id": "L131",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L131. So we can unblock it. What's the first step?",
+   "pause_after_s": 1.63
+  },
+  {
+   "id": "L132",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L132. Re-run the relevance benchmark against the fresh index.",
+   "pause_after_s": 2.0
+  },
+  {
+   "id": "L133",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L133. The harness from last quarter?",
    "pause_after_s": 0.7
   },
   {
-   "id": "L54",
-   "speaker": "B",
-   "volume": 1.0,
-   "text": "Marker L54. Covered.",
-   "pause_after_s": 0.7
-  },
-  {
-   "id": "L55",
+   "id": "L134",
    "speaker": "A",
    "volume": 1.0,
-   "text": "Marker L55. Layers too?",
-   "pause_after_s": 0.7
+   "text": "Marker L134. Same harness, new corpus. Should take about an hour.",
+   "pause_after_s": 1.81
   },
   {
-   "id": "L56",
+   "id": "L135",
    "speaker": "B",
    "volume": 1.0,
-   "text": "Marker L56. Bring one, it's windy up top.",
-   "pause_after_s": 1.2
+   "text": "Marker L135. I can start it after the failure test. It runs unattended, right?",
+   "pause_after_s": 2.18
   },
   {
-   "id": "L57",
+   "id": "L136",
    "speaker": "A",
    "volume": 1.0,
-   "text": "Marker L57. Great. Let's sync again tomorrow morning before QA's build.",
-   "pause_after_s": 16.0
+   "text": "Marker L136. Unattended. Results land in the shared doc.",
+   "pause_after_s": 1.63
   },
   {
-   "id": "L58",
+   "id": "L137",
    "speaker": "B",
    "volume": 1.0,
-   "text": "Marker L58. Nine works for me. I'll send an invite.",
-   "pause_after_s": 18.0
+   "text": "Marker L137. Then I'll kick it off on my way out.",
+   "pause_after_s": 1.63
   },
   {
-   "id": "L59",
+   "id": "L138",
    "speaker": "A",
    "volume": 1.0,
-   "text": "Marker L59. Sounds good. Enjoy the trail on Saturday.",
-   "pause_after_s": 14.0
+   "text": "Marker L138. Good. And the config diff, still staged for review?",
+   "pause_after_s": 2.0
   },
   {
-   "id": "L60",
+   "id": "L139",
    "speaker": "B",
    "volume": 1.0,
-   "text": "Marker L60. You too \u2014 see you at seven.",
-   "pause_after_s": 15.0
+   "text": "Marker L139. Staged this morning. Two comments on it so far.",
+   "pause_after_s": 1.63
   },
   {
-   "id": "L61",
+   "id": "L140",
    "speaker": "A",
    "volume": 1.0,
-   "text": "Marker L61. Wait, seven a.m. for the trail or seven for the sync? I want to set the right alarm.",
-   "pause_after_s": 1.0
+   "text": "Marker L140. I'll take a look after your pull request. Anything else?",
+   "pause_after_s": 1.81
   },
   {
-   "id": "L62",
+   "id": "L141",
    "speaker": "B",
    "volume": 1.0,
-   "text": "Marker L62. The trail! The sync is nine. Try to keep up.",
-   "pause_after_s": 1.5
+   "text": "Marker L141. Nothing from me. I think we're covered.",
+   "pause_after_s": 1.63
   },
   {
-   "id": "L63",
+   "id": "L142",
    "speaker": "A",
    "volume": 1.0,
-   "text": "Marker L63. It's early, I'm allowed one confusing question per meeting.",
-   "pause_after_s": 13.0
+   "text": "Marker L142. Then let's sync tomorrow at nine, before the QA build.",
+   "pause_after_s": 2.0
   },
   {
-   "id": "L64",
+   "id": "L143",
    "speaker": "B",
    "volume": 1.0,
-   "text": "Marker L64. Duly noted. Talk tomorrow, then.",
-   "pause_after_s": 1.0
+   "text": "Marker L143. Nine works. I'll send the invite.",
+   "pause_after_s": 1.63
+  },
+  {
+   "id": "L144",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L144. And Saturday, seven at the trailhead.",
+   "pause_after_s": 1.81
+  },
+  {
+   "id": "L145",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L145. Seven a.m., don't be late. I know how you are with mornings.",
+   "pause_after_s": 2.0
+  },
+  {
+   "id": "L146",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L146. I'll be there, coffee in hand, complaining but present.",
+   "pause_after_s": 1.81
+  },
+  {
+   "id": "L147",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L147. That's the spirit. See you at standup.",
+   "pause_after_s": 1.63
+  },
+  {
+   "id": "L148",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L148. Actually wait, standup is in ten minutes, isn't it?",
+   "pause_after_s": 1.81
+  },
+  {
+   "id": "L149",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L149. It is. Good thing we did the board early.",
+   "pause_after_s": 1.63
+  },
+  {
+   "id": "L150",
+   "speaker": "A",
+   "volume": 1.0,
+   "text": "Marker L150. Very good thing. See you there.",
+   "pause_after_s": 1.81
+  },
+  {
+   "id": "L151",
+   "speaker": "B",
+   "volume": 1.0,
+   "text": "Marker L151. See you.",
+   "pause_after_s": 0.8
   }
- ]
+ ],
+ "length_scale": 1.2
 }

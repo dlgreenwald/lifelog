@@ -11,12 +11,13 @@ playback.
   `/usr/share/piper-voices/en/en_US/` — `joe/medium` for speaker A,
   `amy/medium` for speaker B (override per-script via the `voices` map).
 - **ffmpeg** on PATH (per-line volume gain).
-- **pw-play** (pipewire-alsa / PipeWire) on PATH — plays to the default sink in
-  real time; falls back to `aplay` if pw-play is missing (`--player` overrides;
-  note bare `aplay` may not finish in real time on this workstation). Set the
-  speaker volume knob BEFORE starting; both script profiles assume the knob
-  position is the same for A and B (the per-line gain, 0.9 vs 0.25 in the hard
-  profile, provides the loudness difference).
+- **pw-play** (pipewire-alsa / PipeWire) on PATH — plays OGG/Vorbis to the
+  default sink in real time. If pw-play is missing, play.py falls back to
+  `ffplay -nodisp -autoexit -loglevel quiet` (`--player` overrides; bare
+  `aplay` is NOT used — it cannot play OGG and does not run in real time on
+  this workstation). Set the speaker volume knob BEFORE starting; both script
+  profiles assume the knob position is the same for A and B (the per-line
+  gain, 0.9 vs 0.25 in the hard profile, provides the loudness difference).
 - **lifelog stack running** (`docker compose up -d` at repo root) and the
   device streaming — everything played is uploaded by the device.
 - Any Python ≥3.9, stdlib only. The repo's device-sim venv works:
@@ -25,18 +26,27 @@ playback.
 ## Files
 
 - `script-easy.json` / `script-hard.json` — conversation scripts (contract:
-  `{"profile", "runtime_minutes", "lines": [{"id","speaker","volume","text","pause_after_s"}]}`).
-  Every line begins with the spoken marker `Marker <ID>.` for ASR alignment.
-  Easy: both speakers at 1.0. Hard: A at 0.9, B (quiet voice) at 0.25.
-  Two >30s pauses per script split the run into separate sessions; a dense
-  burst of sub-1.5s exchanges stresses tight utterance grouping.
+  `{"profile", "runtime_minutes", "length_scale", "lines": [{"id","speaker","volume","text","pause_after_s"}]}`).
+  Every line's `text` begins with the marker `Marker <ID>.` — but that marker
+  is STRIPPED before synthesis and is never spoken. Alignment between the
+  truth file and the server transcript is by timing (truth
+  `actual_start_epoch`) plus content tokens, not by a spoken marker.
+  Gaps between lines are natural conversational pauses (0.3–2.5s); the two
+  deliberate 35–45s pauses per script split the run into 3 sessions, and a
+  dense burst of sub-1.5s exchanges stresses tight utterance grouping.
+  `length_scale` (1.2) sets Piper's speaking pace.
+  Easy: 151 lines, both speakers at 1.0 (~16 min). Hard: 111 lines, A at 0.9,
+  B (quiet voice) at 0.25 (~15.6 min).
 - `play.py` — synthesizes (cached), schedules, plays, and records truth.
+  ALL scheduled lines are synthesized up front (progress printed per line) so
+  no Piper/ffmpeg dead time sits inside the inter-line pauses during playback.
 - `runs/<profile>-<date>/` — outputs:
   - `truth-<profile>-<date>.jsonl` — one line per ACTUAL playback
     (`id, planned_start_s, actual_start_epoch, actual_end_epoch, volume, text`),
     flushed per line so a crash mid-run never loses the truth.
   - `report-<profile>-<date>.json` — planned-vs-actual drift per line + summary.
-  - `tts-cache/` — synthesized WAVs, reused across runs (delete to re-synthesize).
+  - `tts-cache/` — synthesized+gained OGG/Vorbis clips (`-q:a 4`), reused
+    across runs (delete to re-synthesize; durations are read back via ffprobe).
 
 ## Running
 

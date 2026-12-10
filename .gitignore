@@ -186,3 +186,4 @@ hardware/*_sklib*.py
 # KiCad per-user project settings
 *.kicad_prl
 scripts/rerun_pass2.py
+device-sim/e2e_speaker/runs/

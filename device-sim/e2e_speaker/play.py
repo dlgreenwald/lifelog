@@ -2,16 +2,17 @@
 """Playback harness for the e2e speaker test (lifelog device ingest).
 
 Reads a script-*.json (see repo contract), synthesizes each line with Piper
-TTS, applies the per-line volume as gain, plays each WAV through the default
-speaker at its scheduled time, and records the ACTUAL start/end wall-clock
-times of every played line.
+TTS (the 'Marker <ID>.' prefix stays in the JSON but is NOT spoken), applies
+the per-line volume as gain, transcodes to OGG/Vorbis, plays each clip through
+the default speaker at its scheduled time, and records the ACTUAL start/end
+wall-clock times of every played line.
 
 Outputs (under --out, default: runs/<profile>-<YYYY-MM-DD>/):
   truth-<profile>-<date>.jsonl   one line per ACTUAL playback, flushed per line
                                  {"id","planned_start_s","actual_start_epoch",
                                   "actual_end_epoch","volume","text"}
   report-<profile>-<date>.json   planned-vs-actual drift report (written live)
-  tts-cache/<id>.wav             synthesized+gained audio, reused across runs
+  tts-cache/<id>.ogg             synthesized+gained audio, reused across runs
 
 The device streams 24/7: everything played through the speaker IS ingested.
 Use --duration-limit 60 for a short dry-run.
@@ -24,11 +25,11 @@ Examples:
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
 import time
-import wave
 from datetime import date
 from pathlib import Path
 
@@ -36,7 +37,6 @@ DEFAULT_VOICES = {
     "A": "/usr/share/piper-voices/en/en_US/joe/medium/en_US-joe-medium.onnx",
     "B": "/usr/share/piper-voices/en/en_US/amy/medium/en_US-amy-medium.onnx",
 }
-SR = 22050  # piper medium voices are 22050 Hz mono 16-bit
 
 
 def which_or_die(name):
@@ -46,9 +46,16 @@ def which_or_die(name):
     return p
 
 
-def synth(line, voice, cache_dir, piper_bin, ffmpeg_bin):
-    """Synthesize one line (with volume gain) into cache_dir/<id>.wav."""
-    final = cache_dir / f"{line['id']}.wav"
+def spoken_text(line):
+    """Strip the 'Marker <ID>.' prefix — it stays in JSON for alignment but is
+    NOT spoken."""
+    return re.sub(r"^Marker\s+\S+\.\s*", "", line["text"])
+
+
+def synth(line, voice, cache_dir, piper_bin, ffmpeg_bin, length_scale):
+    """Synthesize one line (marker stripped, volume gain applied) into
+    cache_dir/<id>.ogg."""
+    final = cache_dir / f"{line['id']}.ogg"
     if final.exists():
         return final
     raw = cache_dir / f"{line['id']}.raw.wav"
@@ -61,34 +68,52 @@ def synth(line, voice, cache_dir, piper_bin, ffmpeg_bin):
         "-q",
         "--sentence_silence",
         "0.15",
+        "--length_scale",
+        str(length_scale),
         "-",
     ]
-    subprocess.run(cmd, input=line["text"].encode(), check=True)
+    subprocess.run(cmd, input=spoken_text(line).encode(), check=True)
     gain = line.get("volume", 1.0)
-    if abs(gain - 1.0) < 1e-3:
-        raw.replace(final)
-    else:
-        subprocess.run(
-            [
-                ffmpeg_bin,
-                "-y",
-                "-loglevel",
-                "error",
-                "-i",
-                str(raw),
-                "-af",
-                f"volume={gain}",
-                str(final),
-            ],
-            check=True,
-        )
-        raw.unlink()
+    af = f"volume={gain}" if abs(gain - 1.0) >= 1e-3 else "anull"
+    subprocess.run(
+        [
+            ffmpeg_bin,
+            "-y",
+            "-loglevel",
+            "error",
+            "-i",
+            str(raw),
+            "-af",
+            af,
+            "-c:a",
+            "libvorbis",
+            "-q:a",
+            "4",
+            str(final),
+        ],
+        check=True,
+    )
+    raw.unlink()
     return final
 
 
-def wav_duration(path):
-    with wave.open(str(path), "rb") as w:
-        return w.getnframes() / w.getframerate()
+def ogg_duration(path, ffprobe_bin):
+    out = subprocess.run(
+        [
+            ffprobe_bin,
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "csv=p=0",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    return float(out)
 
 
 def main():
@@ -119,12 +144,7 @@ def main():
     ap.add_argument(
         "--player",
         default=None,
-        help="playback command (default: pw-play if on PATH, else aplay)",
-    )
-    ap.add_argument(
-        "--player-device",
-        default="default",
-        help="device name passed to aplay when aplay is the player",
+        help="playback command (default: pw-play if on PATH, else ffplay)",
     )
     ap.add_argument("--gain-tool", default=None, help="ffmpeg binary (default: PATH)")
     args = ap.parse_args()
@@ -132,6 +152,7 @@ def main():
     script_path = args.script.resolve()
     s = json.loads(script_path.read_text())
     profile = s["profile"]
+    length_scale = float(s.get("length_scale", 1.0))
     voices = {**DEFAULT_VOICES, **s.get("voices", {})}
     lines = s["lines"]
     for l in lines:
@@ -148,8 +169,11 @@ def main():
 
     piper_bin = args.piper or which_or_die("piper-tts")
     ffmpeg_bin = args.gain_tool or which_or_die("ffmpeg")
+    ffprobe_bin = which_or_die("ffprobe")
 
-    # --- synthesis phase (cached; lazily bounded by --duration-limit) ---
+    # --- synthesis phase (cached; lazily bounded by --duration-limit).
+    # ALL scheduled lines are synthesized BEFORE playback starts, so no
+    # piper/ffmpeg dead time sits inside the inter-line pauses. ---
     durs, played_lines = {}, []
     limit_hit = None
     for i, l in enumerate(lines):
@@ -159,8 +183,8 @@ def main():
             if est >= args.duration_limit:
                 limit_hit = l["id"]
                 break
-        wav = synth(l, voices[l["speaker"]], cache, piper_bin, ffmpeg_bin)
-        durs[l["id"]] = wav_duration(wav)
+        ogg = synth(l, voices[l["speaker"]], cache, piper_bin, ffmpeg_bin, length_scale)
+        durs[l["id"]] = ogg_duration(ogg, ffprobe_bin)
         print(
             f"[synth {i + 1}/{len(lines)}] {l['id']} {durs[l['id']]:.1f}s "
             f"vol={l.get('volume', 1.0)}",
@@ -205,10 +229,12 @@ def main():
             rep["drift_start_max_abs_s"] = round(max(abs(v) for v in vals), 3)
         report_path.write_text(json.dumps(rep, indent=1))
 
-    player = args.player or ("pw-play" if shutil.which("pw-play") else "aplay")
+    # pw-play (PipeWire) plays ogg/vorbis natively; ffplay is the fallback
+    # (aplay cannot play ogg and is dropped).
+    player = args.player or ("pw-play" if shutil.which("pw-play") else "ffplay")
     player_cmd = player.split()
-    if player == "aplay":
-        player_cmd += ["-D", args.player_device]
+    if player == "ffplay":
+        player_cmd += ["-nodisp", "-autoexit", "-loglevel", "quiet"]
     results = []
     truth_f = truth_path.open("a")
     T0 = time.time()
@@ -226,7 +252,7 @@ def main():
                     break
                 time.sleep(min(remain, 0.5))
             start = time.time()
-            subprocess.run(player_cmd + [str(cache / f"{l['id']}.wav")], check=True)
+            subprocess.run(player_cmd + [str(cache / f"{l['id']}.ogg")], check=True)
             end = time.time()
             rec = {
                 "id": l["id"],
@@ -237,7 +263,7 @@ def main():
                 "text": l["text"],
                 "drift_start_s": round(start - target, 3),
                 "played_s": round(end - start, 2),
-                "wav_planned_s": round(durs[l["id"]], 2),
+                "ogg_planned_s": round(durs[l["id"]], 2),
             }
             results.append(rec)
             truth_f.write(

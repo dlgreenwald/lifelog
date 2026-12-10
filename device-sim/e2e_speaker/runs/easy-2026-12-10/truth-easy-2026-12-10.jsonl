@@ -1,3 +1,0 @@
-{"id": "L01", "planned_start_s": 0.0, "actual_start_epoch": 1796915276.925, "actual_end_epoch": 1796915282.712, "volume": 1.0, "text": "Marker L01. Morning, Sam \u2014 ready to run through the sprint board before standup?"}
-{"id": "L02", "planned_start_s": 21.19, "actual_start_epoch": 1796915298.112, "actual_end_epoch": 1796915307.061, "volume": 1.0, "text": "Marker L02. Morning! Yeah, just let me grab my coffee. I think we're mostly unblocked this week."}
-{"id": "L03", "planned_start_s": 47.58, "actual_start_epoch": 1796915324.502, "actual_end_epoch": 1796915332.88, "volume": 1.0, "text": "Marker L03. Good. I want to start with the uploader queue, since that's been flaky since Tuesday and I still don't fully trust the fix."}
