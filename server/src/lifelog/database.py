@@ -117,6 +117,8 @@ async def save_offline_recording(
     audio_filename: str,
     session_id: int,
     recorded_at: datetime,
+    voice_start_epoch: int | None = None,
+    voice_end_epoch: int | None = None,
 ) -> int:
     """Insert a recording with an explicit backdated timestamp for offline sessions.
 
@@ -149,15 +151,19 @@ async def save_offline_recording(
         recording_id = row["id"]
         # Insert session_utterances entry so transcription pipeline can find this audio.
         # Uses recording_id as utterance_id; created_at = backdated recorded_at.
+        # voice_start_epoch/voice_end_epoch (#223) carry the device-reported
+        # VAD window for content-anchored audio placement in the job assembler.
         await conn.execute(
             """
-            INSERT INTO session_utterances (session_id, utterance_id, audio_filename, transcript, named_segments, created_at)
-            VALUES ($1, $2, $3, '{}', '{}', $4)
+            INSERT INTO session_utterances (session_id, utterance_id, audio_filename, transcript, named_segments, created_at, voice_start_epoch, voice_end_epoch)
+            VALUES ($1, $2, $3, '{}', '{}', $4, $5, $6)
             """,
             session_id,
             recording_id,
             audio_filename,
             recorded_at.replace(tzinfo=None),
+            voice_start_epoch,
+            voice_end_epoch,
         )
         return recording_id
 
@@ -1700,6 +1706,8 @@ async def insert_live_utterance(
     audio_filename: str,
     transcript: dict,
     utterance_timestamp: datetime | None = None,
+    voice_start_epoch: int | None = None,
+    voice_end_epoch: int | None = None,
 ) -> int:
     """Live path: one row per chunk — audio manifest AND that chunk's own
     transcript.
@@ -1733,8 +1741,8 @@ async def insert_live_utterance(
             """
                 INSERT INTO session_utterances
                     (session_id, utterance_id, audio_filename, transcript,
-                     named_segments, created_at)
-                VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, COALESCE($6, NOW()))
+                     named_segments, created_at, voice_start_epoch, voice_end_epoch)
+                VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, COALESCE($6, NOW()), $7, $8)
                 RETURNING id
                 """,
             session_id,
@@ -1743,6 +1751,8 @@ async def insert_live_utterance(
             json.dumps(transcript),
             json.dumps([]),
             utterance_timestamp,
+            voice_start_epoch,
+            voice_end_epoch,
         )
         if duplicate:
             await conn.execute(
@@ -1766,11 +1776,15 @@ async def append_session_utterance(
     transcript: dict,
     named_segments: list,
     utterance_timestamp: datetime | None = None,
+    voice_start_epoch: int | None = None,
+    voice_end_epoch: int | None = None,
 ):
     """Store an utterance within a session.
 
     If utterance_timestamp is provided, it's used as created_at instead of NOW().
     This preserves the original timestamp from when the device sent the audio.
+    voice_start_epoch / voice_end_epoch (#223) carry the device-reported VAD
+    window when known.
     """
     async with pool.acquire() as conn:
         if utterance_timestamp is not None:
@@ -1778,8 +1792,8 @@ async def append_session_utterance(
                 """
                 INSERT INTO session_utterances
                     (session_id, utterance_id, audio_filename, transcript,
-                     named_segments, created_at)
-                VALUES ($1, $2, $3, $4, $5, $6)
+                     named_segments, created_at, voice_start_epoch, voice_end_epoch)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
                 """,
                 session_id,
                 utterance_id,
@@ -1787,20 +1801,24 @@ async def append_session_utterance(
                 transcript,
                 named_segments,
                 utterance_timestamp.replace(tzinfo=None),
+                voice_start_epoch,
+                voice_end_epoch,
             )
         else:
             await conn.execute(
                 """
                 INSERT INTO session_utterances
                     (session_id, utterance_id, audio_filename, transcript,
-                     named_segments)
-                VALUES ($1, $2, $3, $4, $5)
+                     named_segments, voice_start_epoch, voice_end_epoch)
+                VALUES ($1, $2, $3, $4, $5, $6, $7)
                 """,
                 session_id,
                 utterance_id,
                 audio_filename,
                 transcript,
                 named_segments,
+                voice_start_epoch,
+                voice_end_epoch,
             )
 
 
@@ -1878,12 +1896,16 @@ async def get_last_utterance_with_text_time(session_id: int) -> datetime | None:
 async def get_session_utterances_in_range(
     session_id: int, start_time: datetime, end_time: datetime
 ) -> list[dict]:
-    """Fetch utterances in a session within a time range, ordered by created_at."""
+    """Fetch utterances in a session within a time range, ordered by created_at.
+
+    Includes the device-reported voice window (#223) so the job assembler can
+    place each segment by content start when present.
+    """
     async with pool.acquire() as conn:
         rows = await conn.fetch(
             """
             SELECT utterance_id, audio_filename, transcript, named_segments,
-                   created_at
+                   created_at, voice_start_epoch, voice_end_epoch
             FROM session_utterances
             WHERE session_id = $1
               AND created_at >= $2
@@ -1913,11 +1935,13 @@ async def get_active_sessions_with_utterances() -> list[dict]:
 
 
 async def get_utterance_queue_entry(user_id: int, utterance_id: int) -> dict | None:
-    """Fetch utterance queue entry to get its timestamp."""
+    """Fetch utterance queue entry to get its timestamp (and, when known,
+    the device-reported voice window #223 for content-anchored placement)."""
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
             """
-            SELECT user_id, utterance_id, status, created_at, recorded_at
+            SELECT user_id, utterance_id, status, created_at, recorded_at,
+                   voice_start_epoch, voice_end_epoch
             FROM utterance_queue
             WHERE user_id = $1 AND utterance_id = $2
             """,

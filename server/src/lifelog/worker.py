@@ -664,9 +664,7 @@ async def process_utterance(user_id: int, utterance_id: int):
         else datetime.now(UTC).replace(tzinfo=None)
     )
     audio_filename = audio_filenames[0] if audio_filenames else ""
-    voice_start_epoch = (
-        queue_entry.get("voice_start_epoch") if queue_entry else None
-    )
+    voice_start_epoch = queue_entry.get("voice_start_epoch") if queue_entry else None
     voice_end_epoch = queue_entry.get("voice_end_epoch") if queue_entry else None
     active_session = await db.get_active_session(user_id)
     if active_session:

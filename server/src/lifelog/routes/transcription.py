@@ -1,4 +1,5 @@
 import base64
+from datetime import UTC, datetime
 
 import structlog
 from fastapi import APIRouter, HTTPException, Response
@@ -39,6 +40,14 @@ _ALLOWED_STAGES = {
 
 def _iso(value):
     return value.isoformat() if value is not None else None
+
+
+def _epoch_iso(value: int | None) -> str | None:
+    """Serialize a voice-window epoch (#223) like created_at: naive-UTC ISO,
+    or None when the device clock was unsynced and the window is absent."""
+    if value is None:
+        return None
+    return datetime.fromtimestamp(value, tz=UTC).replace(tzinfo=None).isoformat()
 
 
 def _json_value(value, default):
@@ -125,6 +134,8 @@ async def get_job_audio(job_id: int):
                 "utterance_id": utterance["utterance_id"],
                 "audio_filename": filename,
                 "created_at": _iso(created_at),
+                "voice_start_epoch": _epoch_iso(utterance.get("voice_start_epoch")),
+                "voice_end_epoch": _epoch_iso(utterance.get("voice_end_epoch")),
             }
         )
     if not audio_segments:

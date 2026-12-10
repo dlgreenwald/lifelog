@@ -1,6 +1,6 @@
 """Mock integration tests for upload route endpoint."""
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, patch
 
 import pytest
 from fastapi import FastAPI
@@ -376,3 +376,165 @@ async def test_upload_offline_without_duration_keeps_active_session():
 
     assert response.status_code == 200
     mock_end.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_upload_voice_window_threaded_into_queue_insert():
+    """#223: in-window voice_start/voice_end are stored in utterance_queue so
+    the job assembler can place audio by its content start."""
+    app = _app_with_mocks()
+
+    with (
+        patch("lifelog.routes.upload.save_utterance_chunk", new_callable=AsyncMock),
+        patch("lifelog.routes.upload._current_epoch", return_value=SERVER_UTT_ID),
+        patch("lifelog.worker.process_utterance", new_callable=AsyncMock),
+        patch("lifelog.routes.upload.database.pool") as mock_pool,
+    ):
+        mock_conn = AsyncMock()
+        mock_pool.acquire.return_value.__aenter__ = AsyncMock(return_value=mock_conn)
+        mock_pool.acquire.return_value.__aexit__ = AsyncMock(return_value=False)
+
+        client = TestClient(app)
+        response = client.post(
+            "/upload",
+            files={"file": ("final.opus", b"final-data", "audio/opus")},
+            data={
+                "utterance_id": 20,
+                "chunk_index": 0,
+                "is_final": "true",
+                "voice_start": str(SERVER_UTT_ID - 7),
+                "voice_end": str(SERVER_UTT_ID - 2),
+            },
+        )
+
+    assert response.status_code == 200
+    queue_calls = [
+        c
+        for c in mock_conn.execute.call_args_list
+        if "INSERT INTO utterance_queue" in c.args[0]
+    ]
+    assert len(queue_calls) == 1
+    sql, *args = queue_calls[0].args
+    assert "voice_start_epoch" in sql
+    assert "voice_end_epoch" in sql
+    assert list(args) == [1, SERVER_UTT_ID, None, SERVER_UTT_ID - 7, SERVER_UTT_ID - 2]
+
+
+@pytest.mark.asyncio
+async def test_upload_voice_window_out_of_window_stored_null():
+    """Voice-window values outside the recorded_at sanity window (older than
+    a week, or >5 min in the future) are rejected and stored as NULL."""
+    app = _app_with_mocks()
+
+    with (
+        patch("lifelog.routes.upload.save_utterance_chunk", new_callable=AsyncMock),
+        patch("lifelog.routes.upload._current_epoch", return_value=SERVER_UTT_ID),
+        patch("lifelog.worker.process_utterance", new_callable=AsyncMock),
+        patch("lifelog.routes.upload.database.pool") as mock_pool,
+    ):
+        mock_conn = AsyncMock()
+        mock_pool.acquire.return_value.__aenter__ = AsyncMock(return_value=mock_conn)
+        mock_pool.acquire.return_value.__aexit__ = AsyncMock(return_value=False)
+
+        client = TestClient(app)
+        response = client.post(
+            "/upload",
+            files={"file": ("final.opus", b"final-data", "audio/opus")},
+            data={
+                "utterance_id": 21,
+                "chunk_index": 0,
+                "is_final": "true",
+                "voice_start": str(SERVER_UTT_ID - 604801),  # > 1 week old
+                "voice_end": str(SERVER_UTT_ID + 301),  # > 5 min future
+            },
+        )
+
+    assert response.status_code == 200
+    queue_calls = [
+        c
+        for c in mock_conn.execute.call_args_list
+        if "INSERT INTO utterance_queue" in c.args[0]
+    ]
+    assert len(queue_calls) == 1
+    args = queue_calls[0].args[1:]
+    assert args == (1, SERVER_UTT_ID, None, None, None)
+
+
+@pytest.mark.asyncio
+async def test_upload_voice_window_absent_defaults_null():
+    """Firmware with unsynced clock omits the fields → queue columns NULL;
+    the job assembler falls back to end-anchored placement."""
+    app = _app_with_mocks()
+
+    with (
+        patch("lifelog.routes.upload.save_utterance_chunk", new_callable=AsyncMock),
+        patch("lifelog.routes.upload._current_epoch", return_value=SERVER_UTT_ID),
+        patch("lifelog.worker.process_utterance", new_callable=AsyncMock),
+        patch("lifelog.routes.upload.database.pool") as mock_pool,
+    ):
+        mock_conn = AsyncMock()
+        mock_pool.acquire.return_value.__aenter__ = AsyncMock(return_value=mock_conn)
+        mock_pool.acquire.return_value.__aexit__ = AsyncMock(return_value=False)
+
+        client = TestClient(app)
+        response = client.post(
+            "/upload",
+            files={"file": ("final.opus", b"final-data", "audio/opus")},
+            data={"utterance_id": 22, "chunk_index": 0, "is_final": "true"},
+        )
+
+    assert response.status_code == 200
+    queue_calls = [
+        c
+        for c in mock_conn.execute.call_args_list
+        if "INSERT INTO utterance_queue" in c.args[0]
+    ]
+    assert len(queue_calls) == 1
+    args = queue_calls[0].args[1:]
+    assert args == (1, SERVER_UTT_ID, None, None, None)
+
+
+@pytest.mark.asyncio
+async def test_upload_offline_voice_window_saved():
+    """Offline uploads carry the voice window through to save_offline_recording
+    (no sanity-window rejection — offline recordings are backdated by design)."""
+    app = _app_with_mocks()
+
+    with (
+        patch(
+            "lifelog.routes.upload.database.get_active_offline_session",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+        patch(
+            "lifelog.routes.upload.database.create_offline_session",
+            new_callable=AsyncMock,
+            return_value=79,
+        ),
+        patch(
+            "lifelog.routes.upload.database.save_offline_recording",
+            new_callable=AsyncMock,
+            return_value=902,
+        ) as mock_save,
+        patch(
+            "lifelog.routes.upload.audio_crypto.encrypt_audio",
+            return_value="c.enc",
+        ),
+    ):
+        client = TestClient(app)
+        response = client.post(
+            "/upload/offline",
+            files={"file": ("burst.opus", b"opus-bytes", "audio/opus")},
+            data={
+                "recorded_at": "1765113600",
+                "voice_start": "1765113590",
+                "voice_end": "1765113598",
+            },
+        )
+
+    assert response.status_code == 200
+    assert mock_save.await_args.args == (1, "c.enc", 79, ANY)
+    assert mock_save.await_args.kwargs == {
+        "voice_start_epoch": 1765113590,
+        "voice_end_epoch": 1765113598,
+    }
