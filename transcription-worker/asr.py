@@ -102,7 +102,13 @@ def transcribe_words(asr_model, audio_np, language: str | None = None) -> dict:
     except Exception as exc:
         if not _is_triton_smem_error(exc):
             raise
-        padded = np.pad(audio_np, (0, 8000))  # 0.5 s of silence at 16 kHz
+        # Pad to at least 2 s (32000 samples): the live surface transcribes
+        # chunks of this size successfully in the same process, so the
+        # inductor FX cache already holds a known-good compiled shape this
+        # length lands on. A bare +0.5 s pad was not enough of a shape
+        # change (job 11985 failed again on the padded call).
+        _pad = max(8000, 32000 - len(audio_np))
+        padded = np.pad(audio_np, (0, _pad))
         results = _transcribe_call(asr_model, padded)
     hypothesis = results[0]
     words = _normalize_words(_get(hypothesis, "timestamp", {}).get("word") or [])

@@ -94,6 +94,15 @@ services:
       # Curb cached-allocator fragmentation; release_gpu_cache() returns
       # the high-water mark to the driver after each session/job.
       - PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+      # Blackwell (RTX 5060 Ti) triton-template autotune can find NO valid
+      # config for some fused-matmul input shapes ("No valid triton configs
+      # ... Required: 131072 Hardware limit: 101376" — a shared-memory
+      # limit, not VRAM), deterministically failing those jobs
+      # (11985/11986, sessions 3728/3907). Silence torch.compile
+      # entirely: Parakeet runs eager — no triton, no autotune, no SMEM
+      # wall. Slower per job (measure via the job logs' rt_factor); the
+      # whole triton failure class goes away with it.
+      - TORCHDYNAMO_DISABLE=1
       - HF_TOKEN=${HF_TOKEN}
     volumes:
       # Shared HF cache with s1-mini. NOTE first-boot race: two services
