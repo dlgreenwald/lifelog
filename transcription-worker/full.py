@@ -237,13 +237,24 @@ async def _process_job(client: httpx.AsyncClient, job: dict) -> None:
     audio_response.raise_for_status()
     payload = audio_response.json()
     audio_segments = [base64.b64decode(value) for value in payload["audio_segments"]]
+    # Per-segment voice-start placement (#223): the server attaches
+    # voice_start_epoch to each utterance when the device reported the
+    # voice window; old-server payloads have no field at all, and
+    # concatenate_segments falls back to END-anchoring nulls.
+    voice_starts: list[str | None] | None = None
+    utterances = payload.get("utterances")
+    if isinstance(utterances, list):
+        voice_starts = [
+            entry.get("voice_start_epoch") if isinstance(entry, dict) else None
+            for entry in utterances
+        ]
     model_manager.begin_user()
     model_manager.record_activity()
     try:
         models = model_manager.load()
         await _post_stage(client, job_id, "concatenating")
         audio_np, sample_rate = concatenate_segments(
-            audio_segments, payload["timestamps"]
+            audio_segments, payload["timestamps"], voice_starts
         )
         await _post_stage(client, job_id, "transcribing")
         await _post_stage(client, job_id, "diarizing")

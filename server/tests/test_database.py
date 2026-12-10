@@ -1441,3 +1441,93 @@ async def test_get_queue_status_shape_and_sql(mock_conn):
     refinalize_sql = mock_conn.fetchval.call_args.args[0]
     assert "refinalize_after IS NOT NULL" in refinalize_sql
     assert "user_id = $1" in refinalize_sql
+
+
+@pytest.mark.asyncio
+async def test_insert_live_utterance_stores_voice_window(mock_conn):
+    """#223: the live insert carries the device-reported voice window so the
+    job assembler can place each row by content start."""
+    from lifelog.database import insert_live_utterance
+
+    with patch("lifelog.database.pool", _live_insert_mocks(mock_conn, None)):
+        await insert_live_utterance(
+            1,
+            99,
+            "chunk.enc",
+            {"segments": []},
+            None,
+            voice_start_epoch=1700000000,
+            voice_end_epoch=1700000010,
+        )
+    insert_call = mock_conn.fetchrow.call_args_list[1]
+    assert "voice_start_epoch" in insert_call.args[0]
+    assert "voice_end_epoch" in insert_call.args[0]
+    args = insert_call.args[1:]
+    assert args[6] == 1700000000
+    assert args[7] == 1700000010
+
+
+@pytest.mark.asyncio
+async def test_insert_live_utterance_voice_window_defaults_null(mock_conn):
+    """Absent window (unsynced clock) → NULL columns, placement falls back
+    to end-anchored created_at."""
+    from lifelog.database import insert_live_utterance
+
+    with patch("lifelog.database.pool", _live_insert_mocks(mock_conn, None)):
+        await insert_live_utterance(1, 99, "chunk.enc", {"segments": []}, None)
+    args = mock_conn.fetchrow.call_args_list[1].args[1:]
+    assert args[6] is None
+    assert args[7] is None
+
+
+@pytest.mark.asyncio
+async def test_save_offline_recording_stores_voice_window(mock_conn):
+    """Offline recordings persist the voice window on their
+    session_utterances manifest row (#223)."""
+    from lifelog.database import save_offline_recording
+
+    mock_conn.fetchrow.side_effect = [{"next_index": 0}, {"id": 5}]
+    with patch("lifelog.database.pool", _make_mock_pool(mock_conn)):
+        recording_id = await save_offline_recording(
+            1,
+            "a.enc",
+            2,
+            datetime(2025, 1, 1, 10),
+            voice_start_epoch=1735725590,
+            voice_end_epoch=1735725660,
+        )
+    assert recording_id == 5
+    sql, *args = mock_conn.execute.call_args.args
+    assert "INSERT INTO session_utterances" in sql
+    assert "voice_start_epoch" in sql
+    assert "voice_end_epoch" in sql
+    assert args[4] == 1735725590
+    assert args[5] == 1735725660
+
+
+@pytest.mark.asyncio
+async def test_get_session_utterances_in_range_selects_voice_window(mock_conn):
+    """get_job_audio relies on the voice window being in the row payload."""
+    from lifelog.database import get_session_utterances_in_range
+
+    mock_conn.fetch.return_value = []
+    with patch("lifelog.database.pool", _make_mock_pool(mock_conn)):
+        await get_session_utterances_in_range(
+            1, datetime(2025, 1, 1), datetime(2025, 1, 2)
+        )
+    sql = mock_conn.fetch.call_args.args[0]
+    assert "voice_start_epoch" in sql
+    assert "voice_end_epoch" in sql
+
+
+@pytest.mark.asyncio
+async def test_get_utterance_queue_entry_selects_voice_window(mock_conn):
+    """The worker's drain reads the window straight from the queue entry."""
+    from lifelog.database import get_utterance_queue_entry
+
+    mock_conn.fetchrow.return_value = None
+    with patch("lifelog.database.pool", _make_mock_pool(mock_conn)):
+        assert await get_utterance_queue_entry(1, 2) is None
+    sql = mock_conn.fetchrow.call_args.args[0]
+    assert "voice_start_epoch" in sql
+    assert "voice_end_epoch" in sql

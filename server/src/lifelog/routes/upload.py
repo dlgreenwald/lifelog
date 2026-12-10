@@ -92,20 +92,45 @@ def _current_epoch() -> int:
     return int(time.time())
 
 
+def _sane_voice_epoch(value: int, now: int) -> bool:
+    """Voice-window sanity window, identical to recorded_at: reject values
+    older than a week or more than 5 minutes in the future."""
+    return now - 604800 <= value <= now + 300
+
+
 async def _finalize_utterance(
-    user_id: int, server_utt_id: int, device_timestamp: datetime | None = None
+    user_id: int,
+    server_utt_id: int,
+    device_timestamp: datetime | None = None,
+    voice_start_epoch: int | None = None,
+    voice_end_epoch: int | None = None,
 ) -> None:
-    """Enqueue a completed utterance for processing if not already queued."""
+    """Enqueue a completed utterance for processing if not already queued.
+
+    voice_start_epoch / voice_end_epoch are the device-reported VAD window
+    (epoch seconds, #223) when known — the job assembler places the audio by
+    this content start instead of the end-anchored created_at fallback.
+    """
     async with database.pool.acquire() as conn:
         await conn.execute(
-            """INSERT INTO utterance_queue (user_id, utterance_id, status, recorded_at)
-               VALUES ($1, $2, 'pending', $3)
+            """INSERT INTO utterance_queue
+               (user_id, utterance_id, status, recorded_at,
+                voice_start_epoch, voice_end_epoch)
+               VALUES ($1, $2, 'pending', $3, $4, $5)
                ON CONFLICT (user_id, utterance_id) DO NOTHING""",
             user_id,
             server_utt_id,
             device_timestamp,
+            voice_start_epoch,
+            voice_end_epoch,
         )
-    logger.info("utterance_enqueued", user_id=user_id, utterance_id=server_utt_id)
+    logger.info(
+        "utterance_enqueued",
+        user_id=user_id,
+        utterance_id=server_utt_id,
+        voice_start_epoch=voice_start_epoch,
+        voice_end_epoch=voice_end_epoch,
+    )
     # Trigger transcription immediately — don't wait for the 60s poll loop.
     # Import lazily to avoid circular import.
     from lifelog.worker import process_utterance
@@ -120,6 +145,8 @@ async def upload_audio(
     chunk_index: int = Form(...),
     is_final: bool = Form(...),
     recorded_at: int | None = Form(None),
+    voice_start: int | None = Form(None),
+    voice_end: int | None = Form(None),
     user: dict = Depends(validate_upload_auth),
 ):
     """Accept Opus audio chunk. Store it; worker processes on is_final.
@@ -147,6 +174,25 @@ async def upload_audio(
             )
         else:
             logger.warning("device_time_rejected", recorded_at=recorded_at, now=now)
+
+    # Explicit voice-window chunk placement (#223): the device reports the
+    # VAD window (epoch seconds) it recorded this utterance for. Same sanity
+    # window as recorded_at; out-of-window values are dropped (stored NULL).
+    voice_start_epoch: int | None = None
+    voice_end_epoch: int | None = None
+    now = _current_epoch()
+    if voice_start is not None and _sane_voice_epoch(voice_start, now):
+        voice_start_epoch = voice_start
+    elif voice_start is not None:
+        logger.warning(
+            "voice_window_rejected", field="voice_start", value=voice_start, now=now
+        )
+    if voice_end is not None and _sane_voice_epoch(voice_end, now):
+        voice_end_epoch = voice_end
+    elif voice_end is not None:
+        logger.warning(
+            "voice_window_rejected", field="voice_end", value=voice_end, now=now
+        )
 
     # Evict stale utterance tracking entries
     _evict_stale_utterances()
@@ -236,7 +282,9 @@ async def upload_audio(
             size_bytes=len(audio_bytes),
             sample_rate=rate,
         )
-        await _finalize_utterance(user_id, server_utt_id, device_timestamp)
+        await _finalize_utterance(
+            user_id, server_utt_id, device_timestamp, voice_start_epoch, voice_end_epoch
+        )
         user_utterances.pop(device_utt, None)
         return {"status": "enqueued", "utterance_id": server_utt_id}
 
@@ -282,6 +330,8 @@ async def upload_offline(
     session_id: int | None = Form(None),
     recorded_at: int = Form(...),
     duration_s: float | None = Form(None),
+    voice_start: int | None = Form(None),
+    voice_end: int | None = Form(None),
     user: dict = Depends(validate_upload_auth),
 ):
     """Accept an offline-recorded Opus audio file.
@@ -374,12 +424,16 @@ async def upload_offline(
         bytes(user["key_salt"]),
     )
 
-    # Save recording with backdated timestamp
+    # Save recording with backdated timestamp.  The voice window (#223) is
+    # NOT sanity-window checked here: offline recordings are backdated by
+    # design, so the window is old along with recorded_at.
     recording_id = await database.save_offline_recording(
         user_id,
         audio_filename,
         session_id,
         recorded_at_dt,
+        voice_start_epoch=voice_start,
+        voice_end_epoch=voice_end,
     )
 
     # A client that knows the file's duration (the dashboard modal sends it)
@@ -399,6 +453,8 @@ async def upload_offline(
         session_id=session_id,
         recording_id=recording_id,
         recorded_at=recorded_at,
+        voice_start=voice_start,
+        voice_end=voice_end,
         size_bytes=len(audio_bytes),
     )
     return {"status": "ok", "session_id": session_id, "recording_id": recording_id}

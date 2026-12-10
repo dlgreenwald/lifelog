@@ -248,6 +248,8 @@ async def _session_worker(session_id: int) -> None:
         audio_opus = item["audio_opus"]
         utterance_time = item["utterance_timestamp"]
         audio_fn = item.get("audio_filename", "")
+        voice_start_epoch = item.get("voice_start_epoch")
+        voice_end_epoch = item.get("voice_end_epoch")
         done_event = item["done_event"]
 
         logger.info(
@@ -437,6 +439,8 @@ async def _session_worker(session_id: int) -> None:
                 audio_fn,
                 {"segments": segments},
                 utterance_timestamp=utterance_time,
+                voice_start_epoch=voice_start_epoch,
+                voice_end_epoch=voice_end_epoch,
             )
             logger.info(
                 "session_worker_row_inserted",
@@ -476,6 +480,8 @@ def _submit_to_session_queue(
     utterance_timestamp: datetime,
     language: str | None = None,
     audio_filename: str = "",
+    voice_start_epoch: int | None = None,
+    voice_end_epoch: int | None = None,
 ) -> tuple[dict, asyncio.Event]:
     """Submit an utterance to the session's ordered queue.
 
@@ -496,6 +502,8 @@ def _submit_to_session_queue(
         "language": language,
         "done_event": done_event,
         "audio_filename": audio_filename,
+        "voice_start_epoch": voice_start_epoch,
+        "voice_end_epoch": voice_end_epoch,
     }
     queue.put_nowait(item)
 
@@ -664,6 +672,8 @@ async def process_utterance(user_id: int, utterance_id: int):
         else datetime.now(UTC).replace(tzinfo=None)
     )
     audio_filename = audio_filenames[0] if audio_filenames else ""
+    voice_start_epoch = queue_entry.get("voice_start_epoch") if queue_entry else None
+    voice_end_epoch = queue_entry.get("voice_end_epoch") if queue_entry else None
     active_session = await db.get_active_session(user_id)
     if active_session:
         last_time = await db.get_last_utterance_time(active_session["id"])
@@ -677,7 +687,12 @@ async def process_utterance(user_id: int, utterance_id: int):
             # The active session would be left behind — before closing it,
             # check whether this utterance belongs to an earlier session.
             if await _attach_late_utterance(
-                user_id, utterance_id, utterance_time, audio_filename
+                user_id,
+                utterance_id,
+                utterance_time,
+                audio_filename,
+                voice_start_epoch=voice_start_epoch,
+                voice_end_epoch=voice_end_epoch,
             ):
                 await complete_utterance(user_id, utterance_id, None)
                 return
@@ -692,7 +707,12 @@ async def process_utterance(user_id: int, utterance_id: int):
             session_id = await db.create_session(user_id, utterance_time)
     else:
         if await _attach_late_utterance(
-            user_id, utterance_id, utterance_time, audio_filename
+            user_id,
+            utterance_id,
+            utterance_time,
+            audio_filename,
+            voice_start_epoch=voice_start_epoch,
+            voice_end_epoch=voice_end_epoch,
         ):
             await complete_utterance(user_id, utterance_id, None)
             return
@@ -715,6 +735,8 @@ async def process_utterance(user_id: int, utterance_id: int):
         utterance_timestamp=utterance_time,
         language=language,
         audio_filename=audio_filename,
+        voice_start_epoch=voice_start_epoch,
+        voice_end_epoch=voice_end_epoch,
     )
     logger.info(
         "utterance_queued_for_instant",
@@ -743,6 +765,8 @@ async def _attach_late_utterance(
     utterance_id: int,
     utterance_time: datetime,
     audio_filename: str,
+    voice_start_epoch: int | None = None,
+    voice_end_epoch: int | None = None,
 ) -> bool:
     """Attach a late utterance to an ended/processed session whose window contains it.
 
@@ -761,6 +785,8 @@ async def _attach_late_utterance(
         {},
         [],
         utterance_timestamp=utterance_time,
+        voice_start_epoch=voice_start_epoch,
+        voice_end_epoch=voice_end_epoch,
     )
     due = datetime.now(UTC).replace(tzinfo=None) + timedelta(
         minutes=settings.late_arrival_debounce_minutes

@@ -93,7 +93,9 @@ def test_concatenate_rejects_empty_input():
         concatenate_segments([], [])
 
 
-def test_concatenate_places_timestamp_gap():
+def test_concatenate_end_anchors_fallback():
+    """Without voice_starts, segments are END-anchored: each occupies
+    [ts - dur, ts), so back-to-back chunks stay seamless (#221)."""
     samples = np.ones(4, dtype=np.float32)
     with patch("audio.decode_audio", side_effect=[(samples, 4), (samples, 4)]):
         result, rate = concatenate_segments(
@@ -101,7 +103,8 @@ def test_concatenate_places_timestamp_gap():
             ["2025-01-01T00:00:00", "2025-01-01T00:00:02"],
         )
     assert rate == 4
-    assert result.tolist() == [1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1]
+    # 1 s chunks END-anchored at t=0 and t=+2 s → [0, 1) and [1, 2)
+    assert result.tolist() == [1, 1, 1, 1, 1, 1, 1, 1]
 
 
 def test_concatenate_offsets_are_chunk_relative():
@@ -114,9 +117,89 @@ def test_concatenate_offsets_are_chunk_relative():
             ["2025-01-01T00:05:00", "2025-01-01T00:05:03"],
         )
     assert rate == 2
+    # 1 s chunks END-anchored at +0 s and +3 s → [0, 1) and [2, 3)
     assert waveform[:2].tolist() == [3, 3]
-    assert waveform[6:8].tolist() == [3, 3]
-    assert waveform[2:6].tolist() == [0, 0, 0, 0]
+    assert waveform[4:6].tolist() == [3, 3]
+    assert waveform[2:4].tolist() == [0, 0]
+
+
+def test_concatenate_end_anchors_long_chunk_no_hole():
+    """Regression (#221): chunks whose duration matches the timestamp
+    spacing must butt seamlessly when END-anchored. Start-anchoring the
+    same chunks would leave a hole between them."""
+    samples = np.ones(12, dtype=np.float32)  # 3 s at 4 Hz
+    with patch("audio.decode_audio", side_effect=[(samples, 4), (samples, 4)]):
+        waveform, rate = concatenate_segments(
+            [b"a", b"b"],
+            ["2025-01-01T00:00:00", "2025-01-01T00:00:05"],
+        )
+    assert rate == 4
+    # END-anchored at +0 s and +5 s → [0, 3) and [2, 5): no hole
+    assert waveform.tolist() == [1.0] * 20
+
+
+def test_concatenate_places_by_voice_start():
+    """(#223) A known voice_start wins: the segment occupies
+    [voice_start, voice_start + dur) — neither start-anchored at its
+    timestamp nor END-anchored, which would both place it differently."""
+    samples = np.ones(24, dtype=np.float32)  # 6 s at 4 Hz
+    with patch("audio.decode_audio", side_effect=[(samples, 4)]):
+        result, rate = concatenate_segments(
+            [b"a"],
+            ["2025-01-01T00:00:00"],
+            ["2025-01-01T00:00:19"],
+        )
+    assert rate == 4
+    # content start +19 s → samples 76..100; start-anchoring the +26 s
+    # timestamp would be 104, END-anchoring it would be 80
+    assert result[76:100].tolist() == [1.0] * 24
+    assert result[:76].tolist() == [0.0] * 76
+    assert len(result) == 100
+
+
+def test_concatenate_voice_start_before_window_clamps():
+    """A voice_start earlier than the job's first timestamp is clamped to
+    the window start instead of producing a negative sample offset."""
+    samples = np.ones(4, dtype=np.float32)
+    with patch("audio.decode_audio", side_effect=[(samples, 4)]):
+        result, rate = concatenate_segments(
+            [b"a"],
+            ["2025-01-01T00:00:10"],
+            ["2025-01-01T00:00:02"],
+        )
+    assert rate == 4
+    assert result.tolist() == [1, 1, 1, 1]
+
+
+def test_concatenate_mixed_voice_start_and_fallback():
+    """(#223) Per-segment placement: a present voice_start places that
+    segment by content start, a null entry falls back to END-anchor."""
+    samples = np.ones(4, dtype=np.float32)  # 1 s at 4 Hz
+    with patch("audio.decode_audio", side_effect=[(samples, 4), (samples, 4)]):
+        result, rate = concatenate_segments(
+            [b"a", b"b"],
+            ["2025-01-01T00:00:00", "2025-01-01T00:00:20"],
+            ["2025-01-01T00:00:12", None],
+        )
+    assert rate == 4
+    # first: voice_start +12 s → [48, 52)
+    assert result[48:52].tolist() == [1, 1, 1, 1]
+    # second: no voice_start → END-anchor (20 − 1) s → [76, 80)
+    assert result[76:80].tolist() == [1, 1, 1, 1]
+    assert result[52:76].tolist() == [0] * 24
+
+
+def test_concatenate_rejects_mismatched_voice_starts():
+    samples = np.ones(4, dtype=np.float32)
+    with (
+        patch("audio.decode_audio", side_effect=[(samples, 4), (samples, 4)]),
+        pytest.raises(ValueError, match="equal lengths"),
+    ):
+        concatenate_segments(
+            [b"a", b"b"],
+            ["2025-01-01T00:00:00", "2025-01-01T00:00:01"],
+            ["2025-01-01T00:00:00"],
+        )
 
 
 def test_concatenate_rejects_mixed_sample_rates():
