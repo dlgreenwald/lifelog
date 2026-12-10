@@ -20,6 +20,8 @@ can match word stamps against absolute-timebase diarization data.
 
 from __future__ import annotations
 
+import numpy as np
+
 from audio import waveform_to_numpy
 
 
@@ -63,6 +65,20 @@ def _normalize_words(raw_words: list) -> list[dict]:
     return words
 
 
+def _is_triton_smem_error(exc: BaseException) -> bool:
+    """Triton shared-memory autotune failure (RTX 5060 Ti / Blackwell).
+
+    Inductor's fused-matmul template autotuner can find NO valid config for
+    a given input shape ("No valid triton configs ... out of resource:
+    triton_tem_fused_0 Required: 131072 Hardware limit: 101376"). The
+    failure is deterministic per shape but the shape boundary is fine —
+    padding the input by a fraction of a second re-derives the kernel and
+    usually compiles.
+    """
+    text = str(exc)
+    return "No valid triton configs" in text and "out of resource" in text
+
+
 def transcribe_words(asr_model, audio_np, language: str | None = None) -> dict:
     """Run one Parakeet pass over a mono float32 waveform.
 
@@ -74,14 +90,20 @@ def transcribe_words(asr_model, audio_np, language: str | None = None) -> dict:
     v3 auto-detects language and exposes no forcing mechanism in
     nemo-toolkit 3.0.0 (NVIDIA-NeMo/Speech #15097, discussion #14620), so
     ``None``/"auto" and any explicit code both mean auto-detect.
+
+    Triton SMEM autotune failures (``_is_triton_smem_error``) are retried
+    once with +0.5 s of silence appended: the appended samples shift the
+    fused-kernel shape, and the words come back 0-based from the audio
+    start either way, so the transcript is unaffected.
     """
     audio_np = waveform_to_numpy(audio_np)
-    results = asr_model.transcribe(
-        [audio_np],
-        batch_size=1,
-        timestamps=True,
-        chunking=_chunking_config(),
-    )
+    try:
+        results = _transcribe_call(asr_model, audio_np)
+    except Exception as exc:
+        if not _is_triton_smem_error(exc):
+            raise
+        padded = np.pad(audio_np, (0, 8000))  # 0.5 s of silence at 16 kHz
+        results = _transcribe_call(asr_model, padded)
     hypothesis = results[0]
     words = _normalize_words(_get(hypothesis, "timestamp", {}).get("word") or [])
     segments = _segments_from_hypothesis(hypothesis, words)
@@ -90,6 +112,15 @@ def transcribe_words(asr_model, audio_np, language: str | None = None) -> dict:
         "segments": segments,
         "language": language or "auto",
     }
+
+
+def _transcribe_call(asr_model, audio_np) -> list:
+    return asr_model.transcribe(
+        [audio_np],
+        batch_size=1,
+        timestamps=True,
+        chunking=_chunking_config(),
+    )
 
 
 def _segments_from_hypothesis(hypothesis, words: list[dict]) -> list[dict]:

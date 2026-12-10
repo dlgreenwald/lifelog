@@ -84,7 +84,14 @@ def is_oom(exc: BaseException) -> bool:
     """Detect CUDA OOM without importing torch (works with injected fakes)."""
     if type(exc).__name__ == "OutOfMemoryError":
         return True
-    return "cuda out of memory" in str(exc).lower()
+    text = str(exc).lower()
+    if "cuda out of memory" in text:
+        return True
+    # Triton shared-memory autotune failure: the same "no headroom for this
+    # kernel right now" class — the pad-retry in asr.transcribe_words
+    # usually recovers it, but if it propagates the breaker should pace the
+    # retries like any other resource exhaustion.
+    return "no valid triton configs" in text and "out of resource" in text
 
 
 def oom_backoff_seconds(streak: int) -> float:

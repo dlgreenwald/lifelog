@@ -116,3 +116,44 @@ def test_normalizes_strips_words_and_skips_empty():
     )
     result = transcribe_words(model, [0.0] * 16)
     assert result["words"] == [{"word": "hi", "start": 0.0, "end": 0.3}]
+
+
+def test_triton_smem_error_retries_with_silence_pad():
+    """Blackwell triton autotune failure (job 11985): the fused-kernel shape
+    has no valid config; retrying with +0.5 s silence re-derives the shape
+    and compiles. The retry result wins; word times stay 0-based."""
+    smem_error = RuntimeError(
+        "No valid triton configs. OutOfMemoryError: out of resource: "
+        "triton_tem_fused_0 Required: 131072 Hardware limit:101376"
+    )
+    model = MagicMock()
+    model.transcribe.side_effect = [
+        smem_error,
+        [
+            {"timestamp": {"word": [{"word": "hi", "start": 0.0, "end": 0.3}]}},
+        ],
+    ]
+    result = transcribe_words(model, np.zeros(16000, dtype=np.float32))
+    assert model.transcribe.call_count == 2
+    padded = model.transcribe.call_args.args[0][0]
+    assert len(padded) == 16000 + 8000  # +0.5 s silence at 16 kHz
+    assert padded[:16000].tolist() == [0.0] * 16000
+    assert result["words"] == [{"word": "hi", "start": 0.0, "end": 0.3}]
+
+
+def test_non_smem_error_is_not_retried():
+    model = MagicMock()
+    model.transcribe.side_effect = RuntimeError("decode failed")
+    with pytest.raises(RuntimeError, match="decode failed"):
+        transcribe_words(model, np.zeros(16, dtype=np.float32))
+    assert model.transcribe.call_count == 1
+
+
+def test_is_triton_smem_error_matches_only_the_class():
+    smem = RuntimeError(
+        "No valid triton configs. OutOfMemoryError: out of resource: "
+        "triton_tem_fused_0 Required: 131072"
+    )
+    assert asr_mod._is_triton_smem_error(smem)
+    assert not asr_mod._is_triton_smem_error(RuntimeError("CUDA out of memory."))
+    assert not asr_mod._is_triton_smem_error(RuntimeError("boom"))
