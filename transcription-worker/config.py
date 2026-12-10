@@ -40,8 +40,10 @@ class Settings(BaseSettings):
     guard_ratio_max: float = 1.2
 
     # --- idle lifecycle ---
-    # Full service: in-process unload, then process restart as insurance.
-    idle_unload_seconds: int = 300
+    # Merged service (#226): in-process unload only — no process restart,
+    # which would drop live WebSocket clients. 600s so a slow job stream
+    # doesn't saw-tooth Parakeet in and out of VRAM.
+    idle_unload_seconds: int = 600
     warm_keepalive_seconds: int = 60
     idle_process_restart_seconds: int = 900
     # Live service: unload only, NO process restart.

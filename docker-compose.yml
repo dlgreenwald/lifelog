@@ -67,85 +67,42 @@ services:
       speaker-id:
         condition: service_started
 
-  # Live instant transcription (WebSocket stream) — Parakeet only, no DB access
+  # Merged transcription service (#226): ONE process serving both the
+  # instant WS stream (Parakeet) and the full-job poller (Parakeet +
+  # Nemotron-3 diarization + S1-mini normalization), sharing a single
+  # Parakeet instance. The service keeps the transcription-live name so
+  # the server's TRANSCRIPTION_LIVE_URL is unchanged. No inbound API
+  # except WS + /health; full jobs are claimed over SERVER_URL. No DB
+  # access.
   transcription-live:
     build:
       context: ./transcription-worker
-      dockerfile: Dockerfile.live
+      dockerfile: Dockerfile
     ports:
       - "9000:9000"
-    environment:
-      - SERVER_URL=${TRANSCRIPTION_SERVER_URL:-http://server:8443}
-      - PARAKEET_MODEL=${TRANSCRIPTION_PARAKEET_MODEL:-nvidia/parakeet-tdt-0.6b-v3}
-      # Unload models once no WS session is active and no queued audio
-      # remains for this long. Live has NO process-restart machinery:
-      # unload-only, like the pre-split worker's IDLE_UNLOAD_SECONDS.
-      - LIVE_IDLE_GRACE_SECONDS=${TRANSCRIPTION_LIVE_IDLE_GRACE_SECONDS:-120}
-      # Curb cached-allocator fragmentation; release_gpu_cache() returns
-      # the high-water mark to the driver after each session.
-      - PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
-      - HF_TOKEN=${HF_TOKEN}
-    volumes:
-      # Shared HF cache with transcription-full (Parakeet is needed by
-      # both). NOTE first-boot race: both containers may download
-      # Parakeet into this volume concurrently; a corrupted partial
-      # download is fixed by `docker compose down` +
-      # `docker volume rm lifelog_hf-cache` and a restart.
-      - hf-cache:/root/.cache/huggingface
-    healthcheck:
-      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/health')"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 120s
-    depends_on:
-      server:
-        condition: service_healthy
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
-    # Resurrect after hard crashes (e.g. CUDA context corruption); live
-    # never exits itself (no restart machinery envs above).
-    restart: unless-stopped
-
-  # Full transcription (job-claiming poller) — Parakeet + Nemotron-3
-  # diarization + S1-mini normalization. No inbound API except /health
-  # on 9001; jobs are claimed over SERVER_URL. No DB access.
-  transcription-full:
-    build:
-      context: ./transcription-worker
-      dockerfile: Dockerfile.full
-    ports:
-      - "9001:9001"  # health endpoint only (Dockerfile.full binds 9001)
     environment:
       - SERVER_URL=${TRANSCRIPTION_SERVER_URL:-http://server:8443}
       - POLL_INTERVAL=${TRANSCRIPTION_WORKER_POLL_INTERVAL:-5}
       - PARAKEET_MODEL=${TRANSCRIPTION_PARAKEET_MODEL:-nvidia/parakeet-tdt-0.6b-v3}
       - DIARIZATION_MODEL=${TRANSCRIPTION_DIARIZATION_MODEL:-nvidia/Nemotron-3-Diarization}
       - S1MINI_URL=${S1MINI_URL:-http://s1-mini:8080}
-      # Curb cached-allocator fragmentation across full-session jobs;
-      # the post-job release_gpu_cache() call returns the high-water
-      # mark to the driver.
+      # Unload the shared models once neither the WS stream nor the job
+      # poller has been active for this long. NO process-restart
+      # machinery: a restart would drop connected live clients.
+      - IDLE_UNLOAD_SECONDS=${TRANSCRIPTION_IDLE_UNLOAD_SECONDS:-600}
+      - WARM_KEEPALIVE_SECONDS=${TRANSCRIPTION_WARM_KEEPALIVE_SECONDS:-60}
+      # Curb cached-allocator fragmentation; release_gpu_cache() returns
+      # the high-water mark to the driver after each session/job.
       - PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
       - HF_TOKEN=${HF_TOKEN}
-      - IDLE_UNLOAD_SECONDS=${TRANSCRIPTION_IDLE_UNLOAD_SECONDS:-300}
-      - WARM_KEEPALIVE_SECONDS=${TRANSCRIPTION_WARM_KEEPALIVE_SECONDS:-60}
-      # When set to >0 the worker exits itself after this many seconds of
-      # full idleness. Combined with the ``restart: unless-stopped``
-      # policy below, docker-compose will bring it back up so the
-      # pinned GPU buffers (which the in-process unload cannot free)
-      # are reclaimed on a clean cold start.
-      - IDLE_PROCESS_RESTART_SECONDS=${TRANSCRIPTION_IDLE_PROCESS_RESTART_SECONDS:-900}
     volumes:
-      # Shared HF cache with transcription-live and s1-mini (see the
-      # first-boot race note on the live service).
+      # Shared HF cache with s1-mini. NOTE first-boot race: two services
+      # downloading the same model into this volume concurrently can
+      # corrupt it; fixed by `docker compose down` +
+      # `docker volume rm lifelog_hf-cache` and a restart.
       - hf-cache:/root/.cache/huggingface
     healthcheck:
-      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9001/health')"]
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/health')"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -162,10 +119,8 @@ services:
             - driver: nvidia
               count: 1
               capabilities: [gpu]
-    # Required for the IDLE_PROCESS_RESTART_SECONDS self-exit path:
-    # docker-compose must resurrect the worker after it kills itself
-    # so the pinned GPU buffers (which ``unload_models`` cannot free
-    # from inside the process) are reclaimed on a clean cold start.
+    # Resurrect after hard crashes (e.g. CUDA context corruption); the
+    # service never exits itself (no restart machinery envs above).
     restart: unless-stopped
 
   # S1-mini transcript normalization (llama.cpp server) — CPU only,

@@ -1,15 +1,14 @@
 name: 'Main: Transcription Worker'
 
-# Per-component merge contract for the transcription-worker images.
+# Per-component merge contract for the transcription-worker image.
 # Triggers on push to main when files inside transcription-worker/** or the
 # shared merge-infra change. See main-server.yml for the design.
 #
-# The component ships TWO images built from one source tree:
-#   - transcription-live  (Dockerfile.live:  CUDA + Parakeet, WS instant)
-#   - transcription-full  (Dockerfile.full:  CUDA + Parakeet + Nemotron-3,
-#                          job-claiming poller)
+# Since #226 the component ships ONE image built from one source tree:
+#   - transcription-live  (Dockerfile: the MERGED service — WS instant
+#     stream + job-claiming poller sharing one Parakeet instance)
 #
-# Pipeline: test → publish (live, full) → retag-latest (live, full).
+# Pipeline: test → publish → retag-latest.
 
 on:
   push:
@@ -29,7 +28,7 @@ jobs:
     with:
       component: transcription-worker
 
-  publish-live:
+  publish:
     needs: test
     runs-on: ubuntu-latest
     outputs:
@@ -38,7 +37,7 @@ jobs:
       SHORT_SHA: '${{ github.sha }}'
       OWNER: '${{ github.repository_owner }}'
       SERVICE: transcription-live
-      DOCKERFILE: Dockerfile.live
+      DOCKERFILE: Dockerfile
     steps:
       - uses: actions/checkout@v5
 
@@ -65,44 +64,8 @@ jobs:
           docker push "${SOURCE_TAG}"
           echo "image-tag=${SOURCE_TAG}" >> "$GITHUB_OUTPUT"
 
-  publish-full:
-    needs: test
-    runs-on: ubuntu-latest
-    outputs:
-      image-tag: ${{ steps.push.outputs.image-tag }}
-    env:
-      SHORT_SHA: '${{ github.sha }}'
-      OWNER: '${{ github.repository_owner }}'
-      SERVICE: transcription-full
-      DOCKERFILE: Dockerfile.full
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: '${{ github.actor }}'
-          password: '${{ secrets.GITHUB_TOKEN }}'
-
-      - id: push
-        name: Build and push :main-${short_sha}
-        run: |
-          set -euo pipefail
-          SHORT_SHA="${SHORT_SHA:0:7}"
-          SOURCE_TAG="ghcr.io/${OWNER}/lifelog-${SERVICE}:main-${SHORT_SHA}"
-          docker build \
-            -t "${SOURCE_TAG}" \
-            -f "transcription-worker/${DOCKERFILE}" \
-            ./transcription-worker
-          docker push "${SOURCE_TAG}"
-          echo "image-tag=${SOURCE_TAG}" >> "$GITHUB_OUTPUT"
-
-  retag-latest-live:
-    needs: publish-live
+  retag-latest:
+    needs: publish
     runs-on: ubuntu-latest
     env:
       OWNER: '${{ github.repository_owner }}'
@@ -121,34 +84,7 @@ jobs:
       - name: Retag :main-${short_sha} as :latest
         run: |
           set -euo pipefail
-          SOURCE_TAG="${{ needs.publish-live.outputs.image-tag }}"
-          DST="ghcr.io/${OWNER}/lifelog-${SERVICE}:latest"
-          echo "Retagging ${SOURCE_TAG} -> ${DST}"
-          docker pull "${SOURCE_TAG}"
-          docker tag "${SOURCE_TAG}" "${DST}"
-          docker push "${DST}"
-
-  retag-latest-full:
-    needs: publish-full
-    runs-on: ubuntu-latest
-    env:
-      OWNER: '${{ github.repository_owner }}'
-      SERVICE: transcription-full
-    steps:
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: '${{ github.actor }}'
-          password: '${{ secrets.GITHUB_TOKEN }}'
-
-      - name: Retag :main-${short_sha} as :latest
-        run: |
-          set -euo pipefail
-          SOURCE_TAG="${{ needs.publish-full.outputs.image-tag }}"
+          SOURCE_TAG="${{ needs.publish.outputs.image-tag }}"
           DST="ghcr.io/${OWNER}/lifelog-${SERVICE}:latest"
           echo "Retagging ${SOURCE_TAG} -> ${DST}"
           docker pull "${SOURCE_TAG}"
