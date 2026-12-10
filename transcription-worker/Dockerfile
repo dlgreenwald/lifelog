@@ -55,7 +55,7 @@ RUN python3 -m pip install --no-cache-dir torch==2.8.0+cu128 \
 # resolves from pyproject.toml — the NeMo pin lives in ONE place.
 RUN python3 -m pip install --no-cache-dir .
 
-COPY audio.py config.py lifecycle.py models.py asr.py diarize.py normalize.py full.py ./
+COPY audio.py config.py lifecycle.py models.py asr.py diarize.py normalize.py live.py full.py service.py ./
 
-EXPOSE 9001
-CMD ["python3", "-m", "uvicorn", "full:app", "--host", "0.0.0.0", "--port", "9001"]
+EXPOSE 9000
+CMD ["python3", "-m", "uvicorn", "service:app", "--host", "0.0.0.0", "--port", "9000"]
