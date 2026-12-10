@@ -525,15 +525,19 @@ void setup() {
     // Runtime log levels — set early so all boot messages visible
     esp_log_level_set("*", ESP_LOG_DEBUG);
     esp_log_level_set("SD", ESP_LOG_DEBUG);
-    esp_log_level_set("AFE_FEED", ESP_LOG_INFO);
+    // e2e speaker-test build (#185 follow-up): UPLOAD/AFE_FEED/ENERGY at
+    // DEBUG so live-stream uploads, the voice lifecycle, and RMS telemetry
+    // appear on serial for the four-timeline correlation. USB-CDC serial is
+    // not rate-limited to 115200, so the extra traffic is cheap.
+    esp_log_level_set("AFE_FEED", ESP_LOG_DEBUG);
     esp_log_level_set("WRITER", ESP_LOG_INFO);
-    esp_log_level_set("UPLOAD", ESP_LOG_INFO);
+    esp_log_level_set("UPLOAD", ESP_LOG_DEBUG);
     esp_log_level_set("TOUCH", ESP_LOG_INFO);
     esp_log_level_set("CAMERA", ESP_LOG_INFO);
     esp_log_level_set("PHOTO", ESP_LOG_INFO);
     esp_log_level_set("WIFI", ESP_LOG_INFO);
     esp_log_level_set("ASYNC_TCP", ESP_LOG_ERROR);
-    esp_log_level_set("ENERGY", ESP_LOG_INFO);
+    esp_log_level_set("ENERGY", ESP_LOG_DEBUG);
 
 #ifdef SLOW_BOOT
     delay(10000);
