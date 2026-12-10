@@ -97,7 +97,15 @@ def concatenate_segments(
     total_samples = 0
     for index, (samples, _) in enumerate(decoded):
         sample_offset = (_timestamp(timestamps[index]) - start_time).total_seconds()
-        offset = max(0.0, sample_offset)
+        # END-anchor (#185): each chunk's timestamp is its server RECEIVE
+        # time (≈ voice END for live-stream chunks), while the decoded audio
+        # spans the chunk's whole capture window BEFORE that moment. Start-
+        # anchoring displaced long chunks forward by their own duration,
+        # where later chunks overwrote them — producing silent holes in the
+        # assembled audio exactly as wide as the displaced chunk (observed:
+        # a 24.2 s chunk leaving a 23.9 s transcript gap). Anchor at the
+        # END so the audio occupies [ts − dur, ts].
+        offset = max(0.0, sample_offset - len(samples) / sample_rate)
         begin = round(offset * sample_rate)
         placements.append((begin, samples))
         total_samples = max(total_samples, begin + len(samples))

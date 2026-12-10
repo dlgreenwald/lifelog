@@ -94,6 +94,9 @@ def test_concatenate_rejects_empty_input():
 
 
 def test_concatenate_places_timestamp_gap():
+    """END-anchored placement (#185): each chunk ends at its timestamp.
+    seg1 (ts +0s) occupies [0, 1s]; seg2 (ts +2s, 1s of audio) occupies
+    [1s, 2s] — contiguous, no gap."""
     samples = np.ones(4, dtype=np.float32)
     with patch("audio.decode_audio", side_effect=[(samples, 4), (samples, 4)]):
         result, rate = concatenate_segments(
@@ -101,7 +104,43 @@ def test_concatenate_places_timestamp_gap():
             ["2025-01-01T00:00:00", "2025-01-01T00:00:02"],
         )
     assert rate == 4
-    assert result.tolist() == [1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1]
+    assert result.tolist() == [1, 1, 1, 1, 1, 1, 1, 1]
+
+
+def test_concatenate_end_anchors_long_chunk_no_hole():
+    """#185 regression: a LONG chunk whose timestamp is its voice END must
+    occupy [ts − dur, ts], not [ts, ts + dur]. Start-anchoring left a
+    silent hole exactly as wide as the chunk (observed: 24.2 s chunk →
+    23.9 s transcript gap) and later chunks overwrote the displaced audio."""
+    # seg1: 1s of audio (4 samples @ 4Hz) at ts +0s
+    # seg2: 6s of audio (24 samples) at ts +26s  (voice spans [+20, +26])
+    # seg3: 1s of audio at ts +27s
+    with patch(
+        "audio.decode_audio",
+        side_effect=[
+            (np.full(4, 1.0, dtype=np.float32), 4),
+            (np.full(24, 2.0, dtype=np.float32), 4),
+            (np.full(4, 3.0, dtype=np.float32), 4),
+        ],
+    ):
+        result, rate = concatenate_segments(
+            [b"a", b"b", b"c"],
+            [
+                "2025-01-01T00:00:00",
+                "2025-01-01T00:00:26",
+                "2025-01-01T00:00:27",
+            ],
+        )
+    assert rate == 4
+    # 108 samples total: [0-1]=seg1, [20-26]=seg2, [26-27]=seg3, no holes
+    assert len(result) == 108
+    assert result[0:4].tolist() == [1.0] * 4
+    assert result[4:80].tolist() == [0.0] * 76  # silence before seg2's voice
+    assert result[80:104].tolist() == [2.0] * 24  # seg2 content in place
+    assert result[104:108].tolist() == [3.0] * 4  # seg3 after seg2
+    # the old start-anchor would have put seg2 at [104, 128] (overwritten by
+    # seg3) leaving [16, 80] silent — assert seg2 is NOT there
+    assert (result[16:80] == 2.0).sum() == 0
 
 
 def test_concatenate_offsets_are_chunk_relative():
@@ -115,8 +154,11 @@ def test_concatenate_offsets_are_chunk_relative():
         )
     assert rate == 2
     assert waveform[:2].tolist() == [3, 3]
-    assert waveform[6:8].tolist() == [3, 3]
-    assert waveform[2:6].tolist() == [0, 0, 0, 0]
+    # END-anchored: seg2 (1s of audio, ts +3s) occupies [2s, 3s] = samples [4, 6]
+    assert waveform[2:4].tolist() == [0, 0]
+    assert waveform[4:6].tolist() == [3, 3]
+    # END-anchored full waveform: seg1 [0, 2], silence [2, 4], seg2 [4, 6]
+    assert waveform.tolist() == [3, 3, 0, 0, 3, 3]
 
 
 def test_concatenate_rejects_mixed_sample_rates():
