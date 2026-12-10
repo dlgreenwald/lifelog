@@ -248,6 +248,8 @@ async def _session_worker(session_id: int) -> None:
         audio_opus = item["audio_opus"]
         utterance_time = item["utterance_timestamp"]
         audio_fn = item.get("audio_filename", "")
+        voice_start_epoch = item.get("voice_start_epoch")
+        voice_end_epoch = item.get("voice_end_epoch")
         done_event = item["done_event"]
 
         logger.info(
@@ -437,6 +439,8 @@ async def _session_worker(session_id: int) -> None:
                 audio_fn,
                 {"segments": segments},
                 utterance_timestamp=utterance_time,
+                voice_start_epoch=voice_start_epoch,
+                voice_end_epoch=voice_end_epoch,
             )
             logger.info(
                 "session_worker_row_inserted",
@@ -476,6 +480,8 @@ def _submit_to_session_queue(
     utterance_timestamp: datetime,
     language: str | None = None,
     audio_filename: str = "",
+    voice_start_epoch: int | None = None,
+    voice_end_epoch: int | None = None,
 ) -> tuple[dict, asyncio.Event]:
     """Submit an utterance to the session's ordered queue.
 
@@ -496,6 +502,8 @@ def _submit_to_session_queue(
         "language": language,
         "done_event": done_event,
         "audio_filename": audio_filename,
+        "voice_start_epoch": voice_start_epoch,
+        "voice_end_epoch": voice_end_epoch,
     }
     queue.put_nowait(item)
 
