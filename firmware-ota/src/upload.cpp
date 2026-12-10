@@ -281,6 +281,24 @@ bool uploadFile(const char* filename, uint32_t uttId, uint32_t chunkIdx, bool is
         prefix += "Content-Disposition: form-data; name=\"recorded_at\"\r\n\r\n";
         prefix += recordedAtStr;
         prefix += "\r\n";
+        // Explicit voice window (#223): recorded_at is the voice-START epoch;
+        // voice end = recorded_at + (end_ms − start_ms). Unambiguous chunk
+        // placement — the job-audio assembler places audio by content start.
+        if (endMs > startMs) {
+            char voiceStartStr[32];
+            char voiceEndStr[32];
+            snprintf(voiceStartStr, sizeof(voiceStartStr), "%ld", (long)recordedAt);
+            snprintf(voiceEndStr, sizeof(voiceEndStr), "%ld",
+                     (long)(recordedAt + (endMs - startMs) / 1000));
+            prefix += "--" + boundary + "\r\n";
+            prefix += "Content-Disposition: form-data; name=\"voice_start\"\r\n\r\n";
+            prefix += voiceStartStr;
+            prefix += "\r\n";
+            prefix += "--" + boundary + "\r\n";
+            prefix += "Content-Disposition: form-data; name=\"voice_end\"\r\n\r\n";
+            prefix += voiceEndStr;
+            prefix += "\r\n";
+        }
     }
 
     // File part header
@@ -732,6 +750,22 @@ bool uploadFileFromMemory(const uint8_t *data, uint32_t size,
         prefix += "Content-Disposition: form-data; name=\"recorded_at\"\r\n\r\n";
         prefix += recordedAtStr;
         prefix += "\r\n";
+        // Explicit voice window (#223) — same rule as the burst path above.
+        if (endMs > startMs) {
+            char voiceStartStr[32];
+            char voiceEndStr[32];
+            snprintf(voiceStartStr, sizeof(voiceStartStr), "%ld", (long)recordedAt);
+            snprintf(voiceEndStr, sizeof(voiceEndStr), "%ld",
+                     (long)(recordedAt + (endMs - startMs) / 1000));
+            prefix += "--" + boundary + "\r\n";
+            prefix += "Content-Disposition: form-data; name=\"voice_start\"\r\n\r\n";
+            prefix += voiceStartStr;
+            prefix += "\r\n";
+            prefix += "--" + boundary + "\r\n";
+            prefix += "Content-Disposition: form-data; name=\"voice_end\"\r\n\r\n";
+            prefix += voiceEndStr;
+            prefix += "\r\n";
+        }
     }
 
     // File part header (file field must be last before suffix per HTTP spec)
