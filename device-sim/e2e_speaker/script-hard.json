@@ -1,0 +1,388 @@
+{
+ "profile": "hard",
+ "runtime_minutes": 16.8,
+ "voices": {
+  "A": "/usr/share/piper-voices/en/en_US/joe/medium/en_US-joe-medium.onnx",
+  "B": "/usr/share/piper-voices/en/en_US/amy/medium/en_US-amy-medium.onnx"
+ },
+ "lines": [
+  {
+   "id": "L01",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L01. Morning, Sam. I've got about twenty minutes, so let's go through the sprint board quickly and keep the tangents short.",
+   "pause_after_s": 11.3
+  },
+  {
+   "id": "L02",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L02. Morning. Ready when you are.",
+   "pause_after_s": 14.9
+  },
+  {
+   "id": "L03",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L03. First item, the uploader queue. It's been flaky since Tuesday, and I want to understand exactly why before we touch anything else. My working theory is that the retry timer fires while the socket is still half-open, so the server sees two uploads for the same recording and happily stores both.",
+   "pause_after_s": 16.6
+  },
+  {
+   "id": "L04",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L04. That matches what I saw in the logs.",
+   "pause_after_s": 11.3
+  },
+  {
+   "id": "L05",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L05. Good, then we're on the same page. Yesterday I watched the dashboard while the queue was backing up, and the duplicate count went up exactly when the connection dropped. If that's confirmed, the fix is straightforward: no retry until the socket is fully closed and we've seen the server's response.",
+   "pause_after_s": 14.9
+  },
+  {
+   "id": "L06",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L06. I pushed something like that last night.",
+   "pause_after_s": 9.4
+  },
+  {
+   "id": "L07",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L07. Tell me exactly what you changed.",
+   "pause_after_s": 7.6
+  },
+  {
+   "id": "L08",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L08. Exponential backoff, capped at thirty seconds.",
+   "pause_after_s": 7.6
+  },
+  {
+   "id": "L09",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L09. And did you cover the reconnect path with a test? That's the part that bit us in March, when the wifi dropped and the client kept re-sending the same file every two seconds until someone noticed the disk filling up. I do not want a repeat of that during a release week.",
+   "pause_after_s": 11.3
+  },
+  {
+   "id": "L10",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L10. Two tests. Happy path and timeout.",
+   "pause_after_s": 9.4
+  },
+  {
+   "id": "L11",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L11. Great. Next, the sync backlog on the server. How does it look this morning? I saw the alert clear overnight, but alerts lie sometimes, so give me the real number.",
+   "pause_after_s": 11.3
+  },
+  {
+   "id": "L12",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L12. Four minutes of lag. Down from fifteen.",
+   "pause_after_s": 7.6
+  },
+  {
+   "id": "L13",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L13. That's a big improvement. What did you do, raise the batch size? I remember you wanted to, but I was nervous about partial failures, because if a batch fails halfway through we could end up writing everything twice, and that's a far worse failure mode than a slow queue.",
+   "pause_after_s": 11.3
+  },
+  {
+   "id": "L14",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L14. Ten per batch instead of two.",
+   "pause_after_s": 7.6
+  },
+  {
+   "id": "L15",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L15. And the CPU stayed flat?",
+   "pause_after_s": 1.5
+  },
+  {
+   "id": "L16",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L16. Basically. It's I/O bound.",
+   "pause_after_s": 7.6
+  },
+  {
+   "id": "L17",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L17. Then I'm tempted to go higher, maybe fifty per batch, but only if we have an idempotency key per item. Without that, a mid-flight failure means the whole batch retries and everything double-writes. Can you write up a short design note this afternoon? Just the key format and the retry rule, nothing fancy.",
+   "pause_after_s": 11.3
+  },
+  {
+   "id": "L18",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L18. Sure. This afternoon.",
+   "pause_after_s": 14.9
+  },
+  {
+   "id": "L19",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L19. Also, don't forget we promised QA a build by Thursday. Friday is the release, and they need a full day to run their pass. I know it feels tight, but if the uploader fix lands today, we should be fine. Any blockers on your side?",
+   "pause_after_s": 11.3
+  },
+  {
+   "id": "L20",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L20. None. Today, then Thursday.",
+   "pause_after_s": 11.3
+  },
+  {
+   "id": "L21",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L21. Good. Anything else on the board worth our time? The search-relevance ticket can slip to next week, it's blocked on the corpus rebuild anyway, and I don't want us context-switching before the release. Tell me if you disagree.",
+   "pause_after_s": 16.6
+  },
+  {
+   "id": "L22",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L22. No, I agree. Next week.",
+   "pause_after_s": 14.9
+  },
+  {
+   "id": "L23",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L23. One open question before we move on: did the nightly index job actually finish? I never checked after dinner.",
+   "pause_after_s": 26.6
+  },
+  {
+   "id": "L24",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L24. It did, around two.",
+   "pause_after_s": 35.0
+  },
+  {
+   "id": "L25",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L25. Sorry, that was me checking the dashboard. Size looks right?",
+   "pause_after_s": 1.0
+  },
+  {
+   "id": "L26",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L26. Back to normal.",
+   "pause_after_s": 0.8
+  },
+  {
+   "id": "L27",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L27. Any failed shards?",
+   "pause_after_s": 0.8
+  },
+  {
+   "id": "L28",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L28. None.",
+   "pause_after_s": 0.7
+  },
+  {
+   "id": "L29",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L29. Log clean?",
+   "pause_after_s": 0.8
+  },
+  {
+   "id": "L30",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L30. Clean.",
+   "pause_after_s": 0.8
+  },
+  {
+   "id": "L31",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L31. Good. Then let's shift gears for a minute and talk about the weekend. What's your plan? I heard you mention a trail last week, and if the weather holds I'd happily join. I've been stuck indoors all month and my legs are complaining about it.",
+   "pause_after_s": 11.3
+  },
+  {
+   "id": "L32",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L32. Hiking, up past the ridge.",
+   "pause_after_s": 9.4
+  },
+  {
+   "id": "L33",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L33. The one with the fire tower? What time are you starting? I'd rather avoid the afternoon heat, and I still need to buy snacks, so a firm number actually helps me plan the morning.",
+   "pause_after_s": 9.4
+  },
+  {
+   "id": "L34",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L34. Seven a.m. Back by eleven.",
+   "pause_after_s": 7.6
+  },
+  {
+   "id": "L35",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L35. Perfect, seven it is. I'll bring water and something to eat. Do I need a jacket? I remember you said the tower gets windy, but I don't want to carry a heavy layer for nothing.",
+   "pause_after_s": 9.4
+  },
+  {
+   "id": "L36",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L36. Light layer. That's all.",
+   "pause_after_s": 11.3
+  },
+  {
+   "id": "L37",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L37. Good. How did your sister's move go, by the way? You said it was last Saturday and you were dreading the stairs, so I've been curious all week whether it was as bad as you feared.",
+   "pause_after_s": 14.9
+  },
+  {
+   "id": "L38",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L38. Smooth. One crushed box.",
+   "pause_after_s": 45.0
+  },
+  {
+   "id": "L39",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L39. Sorry, coffee refill. So \u2014 every move has one sacrificial box, that's just physics. Back to work for a moment, though: I want to sanity-check the release checklist together before Thursday, because last time I skipped the rollback notes and paid for it. Walk me through the list as you have it.",
+   "pause_after_s": 11.3
+  },
+  {
+   "id": "L40",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L40. Migration, config diff, smoke test.",
+   "pause_after_s": 7.6
+  },
+  {
+   "id": "L41",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L41. And rollback notes, which I now write every single time. I'll draft them today while the uploader tests run. Anything else you'd add? Think for a second, because this is exactly the moment we usually forget something and discover it on Friday night.",
+   "pause_after_s": 11.3
+  },
+  {
+   "id": "L42",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L42. The feature flag flip.",
+   "pause_after_s": 7.6
+  },
+  {
+   "id": "L43",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L43. Yes, good catch, that goes second, right after the migration. Okay, I think we're in decent shape. Let's sync again tomorrow morning at nine, before the QA build goes out. I'll send the invite and put the checklist in the doc.",
+   "pause_after_s": 14.9
+  },
+  {
+   "id": "L44",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L44. Nine works. See you then.",
+   "pause_after_s": 7.6
+  },
+  {
+   "id": "L45",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L45. And enjoy the trail on Saturday, you've earned it. I'll be at the trailhead at seven, snacks in hand, complaining about the early hour but secretly glad I came.",
+   "pause_after_s": 7.6
+  },
+  {
+   "id": "L46",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L46. Seven. Don't be late.",
+   "pause_after_s": 9.4
+  },
+  {
+   "id": "L47",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L47. I won't. Although, hold on \u2014 is seven for the trail or for the sync? I want to get this right before I set two alarms and show up at the office at dawn.",
+   "pause_after_s": 7.6
+  },
+  {
+   "id": "L48",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L48. Trail is seven. Sync is nine.",
+   "pause_after_s": 7.6
+  },
+  {
+   "id": "L49",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L49. Right, yes, that's what I thought. It's early, I'm allowed one confusing question per meeting. Okay, anything else before we wrap up?",
+   "pause_after_s": 11.3
+  },
+  {
+   "id": "L50",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L50. Just the rollback notes.",
+   "pause_after_s": 7.6
+  },
+  {
+   "id": "L51",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L51. Already on my list, first thing after the uploader review. Thanks for keeping me honest on all of this, by the way. It's easy to let the small things slide during a release week.",
+   "pause_after_s": 14.9
+  },
+  {
+   "id": "L52",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L52. Anytime.",
+   "pause_after_s": 11.3
+  },
+  {
+   "id": "L53",
+   "speaker": "A",
+   "volume": 0.9,
+   "text": "Marker L53. Alright, that's everything I have. Good meeting.",
+   "pause_after_s": 11.3
+  },
+  {
+   "id": "L54",
+   "speaker": "B",
+   "volume": 0.25,
+   "text": "Marker L54. Good meeting.",
+   "pause_after_s": 7.6
+  }
+ ]
+}
