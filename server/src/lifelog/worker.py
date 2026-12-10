@@ -78,6 +78,10 @@ _NAIVE_MIN = datetime(1900, 1, 1)
 POLL_INTERVAL = 60.0
 CLEANUP_INTERVAL = 3600.0
 MAX_RETRY_COUNT = 3
+# A session whose TOTAL speech is under this is garbage — stray VAD
+# fragments, not conversations. Discarded at finalize before any LLM work
+# (no recordings, no Stage M, no summary queue items).
+TINY_SESSION_DISCARD_SECONDS = 30.0
 # Cap on consecutive finalize-time failures per session (#64/#113 backstop):
 # finalize exceptions leave the job status 'done', so the job retry machinery
 # never engages and the session would otherwise re-fire its LLM calls every
@@ -1670,6 +1674,26 @@ async def _finalize_completed_sessions() -> None:
             session_start = session["started_at"]
             if session_start is None:
                 session_start = datetime.now(tz=UTC)
+
+            # ── Tiny-session discard: total speech under 30 s is garbage ──
+            # A stray VAD fragment ("I need the ID bottom.", 1.9 s) is not
+            # worth a recording, a Stage-M call, or a summary queue item —
+            # discard before any of that work happens. The mechanical
+            # density gates would reject it anyway, but this also skips the
+            # GPU job's downstream cost and keeps the dashboard clean.
+            speech_seconds = max(
+                _partition_speech_seconds(transcript_segments),
+                _partition_speech_seconds(speaker_segments),
+            )
+            if speech_seconds < TINY_SESSION_DISCARD_SECONDS:
+                logger.info(
+                    "session_discarded_tiny",
+                    session_id=session["id"],
+                    speech_seconds=round(speech_seconds, 1),
+                    threshold=TINY_SESSION_DISCARD_SECONDS,
+                )
+                await db.mark_session_processed(session["id"])
+                continue
 
             # ── Pre-filter: solo speaker + short OR single utterance → skip LLM ──
             unique_speakers = {seg.get("speaker") for seg in speaker_segments}

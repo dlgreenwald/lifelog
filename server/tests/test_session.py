@@ -604,13 +604,13 @@ class TestHourlyReprocessing:
                     "segments": [
                         {
                             "start": 0,
-                            "end": 1,
+                            "end": 20,
                             "text": "hello",
                             "speaker": "SPEAKER_00",
                         },
                         {
-                            "start": 1,
-                            "end": 2,
+                            "start": 20,
+                            "end": 40,
                             "text": "world",
                             "speaker": "SPEAKER_01",
                         },
@@ -620,14 +620,14 @@ class TestHourlyReprocessing:
                         {
                             "speaker": "SPEAKER_00",
                             "start": 0,
-                            "end": 1,
+                            "end": 20,
                             "text": "hello",
                             "audio": "YQ==",
                         },
                         {
                             "speaker": "SPEAKER_01",
-                            "start": 1,
-                            "end": 2,
+                            "start": 20,
+                            "end": 40,
                             "text": "world",
                             "audio": "YQ==",
                         },
@@ -696,15 +696,15 @@ class TestHourlyReprocessing:
             {
                 "speaker": "SPEAKER_00",
                 "start": 0.0,
-                "end": 1.0,
+                "end": 20.0,
                 "text": "hello",
                 "audio_filename": "segment.enc",
                 "chunk_idx": 0,
             },
             {
                 "speaker": "SPEAKER_01",
-                "start": 1.0,
-                "end": 2.0,
+                "start": 20.0,
+                "end": 40.0,
                 "text": "world",
                 "audio_filename": "segment.enc",
                 "chunk_idx": 0,
@@ -743,14 +743,14 @@ class TestHourlyReprocessing:
                         {
                             "speaker": "SPEAKER_00",
                             "start": 0,
-                            "end": 1,
+                            "end": 20,
                             "text": "hello",
                             "audio": "YQ==",
                         },
                         {
                             "speaker": "SPEAKER_01",
-                            "start": 1,
-                            "end": 2,
+                            "start": 20,
+                            "end": 40,
                             "text": "world",
                             "audio": "YQ==",
                         },
@@ -846,14 +846,14 @@ class TestHourlyReprocessing:
                         {
                             "speaker": "SPEAKER_00",
                             "start": 0,
-                            "end": 1,
+                            "end": 20,
                             "text": "hello",
                             "audio": "YQ==",
                         },
                         {
                             "speaker": "SPEAKER_01",
-                            "start": 1,
-                            "end": 2,
+                            "start": 20,
+                            "end": 40,
                             "text": "world",
                             "audio": "YQ==",
                         },
@@ -1453,11 +1453,13 @@ class TestHourlyReprocessing:
         audited note (verified on Dec 6 drifting sessions)."""
         from lifelog.worker import _finalize_completed_sessions
 
-        # Two 5s fragments across a 400s span: 10s speech, 2% density.
+        # Two fragments across a 400s span: 35s speech (above the 30s
+        # tiny-session discard floor, below the 40s ambient floor), 8.75%
+        # density (below the 20% ambient ceiling).
         frag_0 = {
             "speaker": "SPEAKER_00",
             "start": 0,
-            "end": 5,
+            "end": 30,
             "text": "They can't they can't",
             "audio": "YQ==",
         }
@@ -1558,7 +1560,7 @@ class TestHourlyReprocessing:
         assert "ambient" in llm_result["summary"].lower()
         assert llm_result["todos"] == [] and llm_result["decisions"] == []
         assert "auto-classified" in llm_result["notes"]
-        assert "2%" in llm_result["notes"]
+        assert "9%" in llm_result["notes"]
 
     @pytest.mark.asyncio
     async def test_finalize_retroactive_match_only_on_enrollment(self):
@@ -1799,8 +1801,8 @@ class TestDailyReprocessing:
                             "speaker": "SPEAKER_00",
                         },
                         {
-                            "start": 1,
-                            "end": 2,
+                            "start": 20,
+                            "end": 40,
                             "text": "world",
                             "speaker": "SPEAKER_01",
                         },
@@ -1810,14 +1812,14 @@ class TestDailyReprocessing:
                         {
                             "speaker": "SPEAKER_00",
                             "start": 0,
-                            "end": 1,
+                            "end": 20,
                             "text": "hello",
                             "audio": "YQ==",
                         },
                         {
                             "speaker": "SPEAKER_01",
-                            "start": 1,
-                            "end": 2,
+                            "start": 20,
+                            "end": 40,
                             "text": "world",
                             "audio": "YQ==",
                         },
@@ -2484,3 +2486,89 @@ class TestLateArrivalContainment:
             await _session_recovery_sweep()
 
         mock_db.reset_session_for_reprocessing.assert_awaited_once_with(7)
+
+    @pytest.mark.asyncio
+    async def test_finalize_discards_tiny_session(self):
+        """A session whose total speech is under 30 s is garbage (#226
+        follow-up): marked processed with NO recordings, no Stage-M call,
+        no summary queue items."""
+        from lifelog.worker import _finalize_completed_sessions
+
+        fragment = {
+            "speaker": "SPEAKER_00",
+            "start": 0,
+            "end": 2,
+            "text": "I need the ID bottom",
+            "audio": "YQ==",
+        }
+        session = {
+            "id": 1,
+            "user_id": 1,
+            "started_at": datetime(2026, 12, 4, 1, 3, 36, tzinfo=UTC),
+            "ended_at": datetime(2026, 12, 4, 1, 4, 30, tzinfo=UTC),
+            "retry_count": 0,
+        }
+        jobs = [
+            {
+                "id": 10,
+                "session_id": 1,
+                "job_type": "full",
+                "status": "completed",
+                "window_start": datetime(2026, 12, 4, 1, 3, 36, tzinfo=UTC),
+                "window_end": datetime(2026, 12, 4, 1, 4, 30, tzinfo=UTC),
+                "result": {
+                    "segments": [fragment],
+                    "speaker_map": {},
+                    "speaker_segments": [fragment],
+                },
+            }
+        ]
+
+        with (
+            patch("lifelog.worker.db") as mock_db,
+            patch("lifelog.ingest.db", mock_db),
+            patch("lifelog.ingest.ingest_recording", new_callable=AsyncMock),
+            patch(
+                "lifelog.worker.get_user_secret",
+                new_callable=AsyncMock,
+                return_value={"encryption_secret": "s", "key_salt": b"salt"},
+            ),
+            patch(
+                "lifelog.worker.classify_meaningfulness", new_callable=AsyncMock
+            ) as mock_stage_m,
+            patch(
+                "lifelog.worker.summarize_partition", new_callable=AsyncMock
+            ) as mock_summarize,
+            patch(
+                "lifelog.worker.detect_splits", new_callable=AsyncMock
+            ) as mock_splits,
+            patch(
+                "lifelog.worker.classify_media_dialogue", new_callable=AsyncMock
+            ) as mock_media,
+            patch("lifelog.worker._reidentify_recording", new_callable=AsyncMock),
+            patch("lifelog.worker._daily_reprocess_user", new_callable=AsyncMock),
+        ):
+            mock_db.get_sessions_for_finalization = AsyncMock(return_value=[session])
+            mock_db.get_transcription_jobs = AsyncMock(return_value=jobs)
+            mock_db.get_recording_audio_filenames = AsyncMock(return_value=["full.enc"])
+            mock_db.save_session_recording = AsyncMock(return_value=99)
+            mock_db.update_session_utterances_transcript_by_session = AsyncMock()
+            mock_db.mark_session_processed = AsyncMock()
+            mock_db.enqueue_work = AsyncMock()
+            mock_db.get_unknown_speakers = AsyncMock(return_value=[])
+            mock_db.get_user_settings = AsyncMock(
+                return_value={"language": "auto", "llm_context": ""}
+            )
+            mock_db.check_and_end_inactive_session = AsyncMock(return_value=False)
+            await _finalize_completed_sessions()
+
+        mock_db.mark_session_processed.assert_awaited_once_with(1)
+        mock_db.save_session_recording.assert_not_awaited()
+        mock_db.save_partition_recording = getattr(
+            mock_db, "save_partition_recording", None
+        )
+        mock_stage_m.assert_not_awaited()
+        mock_summarize.assert_not_awaited()
+        mock_splits.assert_not_awaited()
+        mock_media.assert_not_awaited()
+        mock_db.enqueue_work.assert_not_awaited()
