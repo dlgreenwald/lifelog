@@ -80,3 +80,18 @@ def test_lifespan_warms_and_starts_poller():
         asyncio.run(asyncio.wait_for(run(), timeout=5))
     assert warmup_calls == ["warmup"]
     shutdown_mock.assert_called_once()
+
+
+def test_shutdown_stops_watchdog_thread():
+    """The mechanism service.py relies on: an unloaded manager's
+    shutdown() must terminate its watchdog thread. full.py's standalone
+    manager carries allow_process_restart=True — a live orphan watchdog
+    os._exit(0)s the merged process 15 minutes after boot (82 container
+    restarts overnight, 2026-12-10/11)."""
+    from lifecycle import ModelManager
+
+    m = ModelManager(dict, idle_unload_seconds=0, label="shutdown-test")
+    thread = m._watchdog_thread
+    assert thread is not None and thread.is_alive()
+    m.shutdown()
+    assert not thread.is_alive()

@@ -91,6 +91,13 @@ services:
       # machinery: a restart would drop connected live clients.
       - IDLE_UNLOAD_SECONDS=${TRANSCRIPTION_IDLE_UNLOAD_SECONDS:-600}
       - WARM_KEEPALIVE_SECONDS=${TRANSCRIPTION_WARM_KEEPALIVE_SECONDS:-60}
+      # MUST stay 0: the merged service runs full.py's ModelManager as an
+      # unused module-level singleton whose watchdog has
+      # allow_process_restart=True — with the 900s default it exits the
+      # whole process 15 minutes after every boot (82 container restarts
+      # overnight, killing in-flight full jobs). The merged manager itself
+      # has allow_process_restart=False (live's no-restart invariant).
+      - IDLE_PROCESS_RESTART_SECONDS=0
       # Curb cached-allocator fragmentation; release_gpu_cache() returns
       # the high-water mark to the driver after each session/job.
       - PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
