@@ -61,8 +61,12 @@ model_manager = ModelManager(
 # Both surfaces run against the shared manager: the WS handler reads
 # live.model_manager and the poller reads full.model_manager — point both
 # names at the one instance so a single Parakeet serves everything. The
-# per-module managers constructed at import keep their (harmless) watchdog
-# threads but are never used to load models.
+# per-module managers constructed at import are STOPPED immediately: their
+# watchdog threads are NOT harmless — full.py's manager carries
+# allow_process_restart=True (its standalone self-restart insurance), and
+# 15 minutes after boot its idle check calls os._exit(0), killing the
+# whole merged process (82 container restarts overnight, 2026-12-10/11).
+# shutdown() on an unloaded manager only stops the watchdog thread.
 import full as _full
 import live as _live
 from full import model_manager as _full_standalone_manager
@@ -70,7 +74,9 @@ from live import model_manager as _live_standalone_manager
 
 _live.model_manager = model_manager
 _full.model_manager = model_manager
-del _live_standalone_manager, _full_standalone_manager
+_full_standalone_manager.shutdown()
+_live_standalone_manager.shutdown()
+del _full_standalone_manager, _live_standalone_manager
 
 
 async def _start_poller() -> asyncio.Task:
