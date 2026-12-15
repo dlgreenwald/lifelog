@@ -3,6 +3,10 @@
 These tests override auth to bypass OIDC JWT validation and hit the real
 Meilisearch index running at MEILI_HOST.  They require a live PostgreSQL
 connection (app lifespan) so are skipped when the DB is unreachable.
+
+Meilisearch has no published host port: host-side runs need MEILI_HOST
+pointed at a reachable instance (e.g. run the suite inside the compose
+network, or add a temporary ports: override — never a standing one).
 """
 
 import os

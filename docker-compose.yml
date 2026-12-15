@@ -78,8 +78,9 @@ services:
     build:
       context: ./transcription-worker
       dockerfile: Dockerfile
-    ports:
-      - "9000:9000"
+    # Internal-network only: WS + /health reachable only inside the compose
+    # network (server is the sole WS client). No host publish — the service
+    # has no auth on its inbound surface.
     environment:
       - SERVER_URL=${TRANSCRIPTION_SERVER_URL:-http://server:8443}
       - POLL_INTERVAL=${TRANSCRIPTION_WORKER_POLL_INTERVAL:-5}
@@ -197,8 +198,10 @@ services:
   meilisearch:
     image: getmeili/meilisearch:v1.12
     container_name: lifelog-meilisearch
-    ports:
-      - "7700:7700"
+    # Internal-network only: the server (MEILI_HOST) is the sole client.
+    # No host publish — dev access via `docker compose exec meilisearch …`
+    # or a temporary ports: override, never a standing one (indexes hold
+    # user transcripts; master key is optional in dev).
     volumes:
       - meilisearch_data:/meili_data
     environment:

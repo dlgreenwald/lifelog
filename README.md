@@ -130,8 +130,6 @@ services:
 
   meilisearch:
     image: getmeili/meilisearch:v1.12
-    ports:
-      - "7700:7700"
     volumes:
       - meilisearch-data:/meili_data
     environment:
@@ -271,10 +269,10 @@ Services started:
 |---------|-----|-------|
 | **Dashboard** | `http://localhost:3000` | React SPA |
 | **Orchestrator** | `https://localhost:8444` | FastAPI, HTTPS |
-| **Transcription worker** | `http://localhost:9001/health` | WhisperX transcription + diarization, GPU |
+| **Transcription worker** | internal only (no published port) | Instant WS stream + full-job transcription, GPU |
 | **Speaker ID** | internal only (no published port) | ECAPA-TDNN + voiceprint store, GPU |
 | **PostgreSQL** | `localhost:5432` | SSL enabled |
-| **Meilisearch** | `localhost:7700` | Full-text search index |
+| **Meilisearch** | internal only (no published port) | Full-text search index; dev access via `docker compose exec meilisearch` |
 
 Check service health:
 
